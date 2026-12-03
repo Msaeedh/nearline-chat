@@ -1,0 +1,2 @@
+// ID 1 is the primary Windows Explorer/application icon.
+1 ICON "@CMAKE_CURRENT_SOURCE_DIR@/packaging/windows/nearline.ico"

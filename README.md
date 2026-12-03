@@ -1,5 +1,7 @@
 # Nearline Chat
 
+<img src="docs/nearline-app-icon.svg" width="72" alt="Nearline Chat mint N and radar logo">
+
 **Chat nearby in seconds, or join a private room from another network.**
 
 On the same Wi-Fi, Nearline finds other people automatically. Nobody has to host, sign in, or look up an IP address. For people on different networks, connect to the same optional HTTPS relay room. Nearline is a separate project inspired by [ChatRoom](https://github.com/Msaeedh/Sample-projects/tree/master/ChatRoom), which stays separate and unchanged.
@@ -10,6 +12,7 @@ On the same Wi-Fi, Nearline finds other people automatically. Nobody has to host
 
 | Version | Changes |
 | --- | --- |
+| **v0.3.0** | Custom Nearline launcher icon and a permanent Android release signing setup. Upgrading from a debug-signed APK requires a one-time reinstall. |
 | [**v0.2.0**](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.2.0) | Voice notes and file sharing, invite-only Internet rooms with reconnect, an Android keyboard-aware composer, and expanded connection, appearance, and chat settings. [Server setup](docs/relay.md). |
 | [**v0.1.1**](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.1.1) | Android patch to reserve space for the system status and navigation bars. |
 | [**v0.1.0**](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.1.0) | First release: automatic LAN discovery, direct text chat, light and dark modes, and three palettes. |
@@ -28,7 +31,7 @@ Captured from the running app with a real local conversation at phone width. The
 2. Open Nearline on two devices connected to the same Wi-Fi or LAN. Pick display names you’ll recognize.
 3. Choose a person and send a text, attach a file, or record a voice note. Voice notes are drafts until you send them. Open **Settings** to customize appearance, motion, and the keyboard.
 
-On Windows, extract the **x64 ZIP** before opening the executable. On Android, install the **arm64 APK** on a device you control; Android may ask you to allow installation from the app that opened the file. The APK is signed for preview distribution, not distributed through Google Play.
+On Windows, extract the **x64 ZIP** before opening the executable. On Android, install the **arm64 APK** on a device you control; Android may ask you to allow installation from the app that opened the file. GitHub APKs are sideloaded, not distributed through Google Play. Once you install a release signed with the permanent Nearline key, later releases signed by that same key can install over it. If you have the older debug-signed v0.2.0 or earlier, uninstall it once before installing the first permanently signed release; that clears its local settings.
 
 If nobody appears, check that Nearline is open on both devices, that they're on the same trusted private network, and that your network allows devices to see each other. Guest Wi-Fi often blocks this. On Windows, if asked, allow access on **Private networks** only. Reopen or refresh the nearby list after changing networks.
 

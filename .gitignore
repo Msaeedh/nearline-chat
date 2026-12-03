@@ -6,3 +6,5 @@
 *.apk
 *.keystore
 *.jks
+*.p12
+*.pfx

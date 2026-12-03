@@ -12,6 +12,8 @@
     <application
         android:name="org.qtproject.qt.android.bindings.QtApplication"
         android:label="Nearline Chat"
+        android:icon="@mipmap/nearline_launcher"
+        android:roundIcon="@mipmap/nearline_launcher"
         android:allowBackup="false"
         android:hardwareAccelerated="true">
         <activity

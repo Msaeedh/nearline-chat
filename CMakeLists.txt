@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(NearlineChat VERSION 0.2.0 LANGUAGES CXX)
+project(NearlineChat VERSION 0.3.0 LANGUAGES CXX)
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network Multimedia QuickDialogs2)
 qt_standard_project_setup(REQUIRES 6.8)
@@ -16,12 +16,19 @@ qt_add_executable(NearlineChat MANUAL_FINALIZATION src/main.cpp src/preferences.
 target_link_libraries(NearlineChat PRIVATE nearline-network Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2
     Qt6::Multimedia Qt6::QuickDialogs2)
 set_target_properties(NearlineChat PROPERTIES WIN32_EXECUTABLE ON MACOSX_BUNDLE ON)
+if(WIN32)
+    enable_language(RC)
+    configure_file(packaging/windows/nearline.rc.in nearline.rc @ONLY)
+    target_sources(NearlineChat PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/nearline.rc")
+    set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/nearline.rc" PROPERTIES
+        OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/packaging/windows/nearline.ico")
+endif()
 file(GLOB_RECURSE nearline_qml CONFIGURE_DEPENDS
     RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "qml/*.qml" "qml/*.js" "qml/*.svg" "qml/*.png" "qml/qmldir")
 qt_add_resources(NearlineChat nearline_qml PREFIX "/nearline" FILES ${nearline_qml})
 
 if(MSVC)
-    target_compile_options(NearlineChat PRIVATE /utf-8)
+    target_compile_options(NearlineChat PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/utf-8>)
     target_compile_options(nearline-network PRIVATE /utf-8)
 endif()
 

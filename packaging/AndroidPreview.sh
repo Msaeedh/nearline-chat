@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build and verify an arm64-v8a app preview. Gradle generates its debug signer.
+# Build and verify an arm64-v8a debug preview or an unsigned release candidate.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -15,6 +15,17 @@ if [[ ! "${version}" =~ ^[0-9A-Za-z][0-9A-Za-z.-]*$ ]]; then
     echo "Invalid version label" >&2
     exit 2
 fi
+kind="${NEARLINE_ANDROID_PACKAGE_KIND:-preview}"
+case "$kind" in
+    preview) build_type=Debug; gradle_variant=debug ;;
+    unsigned)
+        [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "Unsigned publication candidates need an exact vX.Y.Z label." >&2; exit 2;
+        }
+        build_type=Release
+        gradle_variant=release ;;
+    *) echo "Invalid Android package kind." >&2; exit 2 ;;
+esac
 build="${NEARLINE_ANDROID_BUILD_DIR:-"$root/build-android"}"
 # Avoid packaging stale/multiple outputs. Store local builds per version if needed.
 if [[ -d "$build/android-build/build/outputs/apk" ]]; then
@@ -22,7 +33,7 @@ if [[ -d "$build/android-build/build/outputs/apk" ]]; then
     exit 2
 fi
 "$QT_ANDROID_ROOT/bin/qt-cmake" -S "$root" -B "$build" -G Ninja \
-    -DCMAKE_BUILD_TYPE=Debug \
+    -DCMAKE_BUILD_TYPE="$build_type" \
     -DBUILD_TESTING=OFF \
     -DQT_HOST_PATH="$QT_HOST_PATH" \
     -DANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" \
@@ -33,16 +44,25 @@ fi
     -DQT_ANDROID_SDK_BUILD_TOOLS_REVISION=35.0.0
 cmake --build "$build" --target apk --parallel 2
 
-mapfile -t apks < <(find "$build" -type f -path '*/build/outputs/apk/debug/*.apk' -print)
+mapfile -t apks < <(find "$build" -type f -path "*/build/outputs/apk/$gradle_variant/*.apk" -print)
 if (( ${#apks[@]} != 1 )); then
-    printf 'Expected one signed debug APK, found %s\n' "${#apks[@]}" >&2
+    printf 'Expected one %s APK, found %s\n' "$gradle_variant" "${#apks[@]}" >&2
     exit 1
 fi
 
 apk="${apks[0]}"
-"$build_tools/apksigner" verify --verbose --print-certs "$apk"
+if [[ "$kind" == preview ]]; then
+    "$build_tools/apksigner" verify --verbose --print-certs "$apk"
+elif "$build_tools/apksigner" verify "$apk" >/dev/null 2>&1; then
+    echo "Expected an unsigned release candidate, not an already-signed APK." >&2
+    exit 1
+fi
 badging="$("$build_tools/aapt" dump badging "$apk")"
 grep -q "^package: name='com.saeed.nearlinechat'" <<< "$badging"
+if [[ "$kind" == unsigned ]] && grep -q '^application-debuggable' <<< "$badging"; then
+    echo "The release candidate is debuggable." >&2
+    exit 1
+fi
 grep -q "^uses-permission: name='android.permission.INTERNET'" <<< "$badging"
 grep -q "^launchable-activity: " <<< "$badging"
 if ! [[ "$badging" == *"versionName='${version#v}'"* ]] && [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -51,6 +71,7 @@ if ! [[ "$badging" == *"versionName='${version#v}'"* ]] && [[ "$version" =~ ^v[0
 fi
 resources="$("$build_tools/aapt2" dump resources "$apk")"
 grep -Fq 'style/NearlineTheme' <<< "$resources"
+grep -Fq 'mipmap/nearline_launcher' <<< "$resources"
 grep -Eq "^native-code: 'arm64-v8a'[[:space:]]*$" <<< "$badging"
 entries="$(unzip -Z1 "$apk")"
 grep -q '^lib/arm64-v8a/libQt6Quick_' <<< "$entries"
@@ -64,7 +85,7 @@ grep -q '^assets/ThirdPartyNotices.txt$' <<< "$entries"
 grep -q '^assets/licenses/LGPL-3.0-only.txt$' <<< "$entries"
 
 mkdir -p "$output"
-name="NearlineChat-$version-android-arm64-preview.apk"
+name="NearlineChat-$version-android-arm64-$kind.apk"
 cp "$apk" "$output/$name"
 (cd "$output" && sha256sum -- "$name" > "$name.sha256")
-printf 'Signed arm64 preview: %s\n' "$output/$name"
+printf 'Android arm64 %s package: %s\n' "$kind" "$output/$name"
