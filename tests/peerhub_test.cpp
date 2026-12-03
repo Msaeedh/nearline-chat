@@ -1,0 +1,103 @@
+#include "peerhub.h"
+
+#include <QCoreApplication>
+#include <QEventLoop>
+#include <QSettings>
+#include <QTemporaryDir>
+#include <QThread>
+#include <QUdpSocket>
+#include <iostream>
+#include <memory>
+
+namespace {
+template <typename Predicate> bool until(Predicate predicate, int timeoutMs = 2200) {
+    QElapsedTimer timer;
+    timer.start();
+    while (!predicate() && timer.elapsed() < timeoutMs) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        QThread::msleep(2);
+    }
+    return predicate();
+}
+QString peerId(PeerHub &hub, const QString &name) {
+    for (const auto &row : hub.peers()) {
+        const auto peer = row.toMap();
+        if (peer.value("name").toString() == name && peer.value("online").toBool())
+            return peer.value("id").toString();
+    }
+    return {};
+}
+QVariantMap message(PeerHub &hub, int number) {
+    const auto list = hub.messages();
+    return list.size() > number ? list.at(number).toMap() : QVariantMap{};
+}
+#define CHECK(condition) do { if (!(condition)) { \
+    std::cerr << "Failed at line " << __LINE__ << ": " #condition << '\n'; return 1; \
+} } while (false)
+}
+
+int main(int argc, char **argv) {
+    QCoreApplication app(argc, argv);
+    app.setApplicationName("Nearline Chat Test");
+    app.setOrganizationName("Nearline Test");
+    QTemporaryDir preferences;
+    CHECK(preferences.isValid());
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, preferences.path());
+
+    PeerHub::DiscoveryOptions aSettings, bSettings;
+    const bool runBroadcast = app.arguments().contains("--broadcast");
+    if (!runBroadcast) {
+        QUdpSocket aPort, bPort;
+        CHECK(aPort.bind(QHostAddress::LocalHost, 0, QUdpSocket::DontShareAddress));
+        CHECK(bPort.bind(QHostAddress::LocalHost, 0, QUdpSocket::DontShareAddress));
+        aSettings.bindPort = aPort.localPort();
+        bSettings.bindPort = bPort.localPort();
+        aSettings.loopbackTargets = {bSettings.bindPort};
+        bSettings.loopbackTargets = {aSettings.bindPort};
+    }
+    aSettings.heartbeatMs = bSettings.heartbeatMs = 90;
+    aSettings.expiryMs = bSettings.expiryMs = 480;
+    aSettings.savePreferences = true;
+    bSettings.savePreferences = false;
+    PeerHub a(aSettings);
+    auto b = std::make_unique<PeerHub>(bSettings);
+    a.setDisplayName(" Alice ");
+    b->setDisplayName("بهرام");
+    CHECK(a.displayName() == "Alice");
+    CHECK(QSettings().value("discovery/displayName").toString() == "Alice");
+    CHECK(until([&] { return !peerId(a, "بهرام").isEmpty() && !peerId(*b, "Alice").isEmpty(); }));
+    CHECK(a.peers().size() == 1 && b->peers().size() == 1);
+
+    const QString aId = peerId(*b, "Alice");
+    const QString bId = peerId(a, "بهرام");
+    CHECK(!a.send("no peer selected"));
+    a.selectPeer(bId);
+    b->selectPeer(aId);
+    CHECK(a.selectedPeerName() == "بهرام" && b->selectedPeerName() == "Alice");
+    CHECK(a.send("Hello from Alice 🖐"));
+    CHECK(until([&] { return message(a, 0).value("delivery").toString() == "sent"
+        && message(*b, 0).value("text").toString() == "Hello from Alice 🖐"; }));
+    CHECK(message(a, 0).value("outgoing").toBool());
+    CHECK(!message(*b, 0).value("outgoing").toBool());
+    CHECK(b->send("سلام، دریافت شد.\nخط دوم"));
+    CHECK(until([&] { return message(*b, 1).value("delivery").toString() == "sent"
+        && message(a, 1).value("text").toString() == "سلام، دریافت شد.\nخط دوم"; }));
+    CHECK(a.messages().size() == 2 && b->messages().size() == 2);
+    CHECK(!a.send(QString(3073, 'x')) && !a.send("   "));
+    CHECK(!a.send(QString("hidden") + QChar(0x001b)));
+
+    b->setDisplayName("New name");
+    CHECK(until([&] { return a.selectedPeerName() == "New name"; }));
+    a.selectPeer("");
+    CHECK(a.selectedPeerId().isEmpty() && a.messages().isEmpty());
+    a.selectPeer(bId);
+    CHECK(a.messages().size() == 2);
+    b.reset();
+    CHECK(until([&] { return a.statusText().contains("offline"); }));
+    CHECK(!a.send("Offline test"));
+    CHECK(a.messages().size() == 2 && a.peers().size() == 1);
+    std::cout << (runBroadcast ? "Default IPv4 LAN broadcast" : "Deterministic loopback UDP")
+              << ", peer naming, bidirectional delivery, bounds and offline pruning passed\n";
+    return 0;
+}

@@ -1,0 +1,8 @@
+/build*/
+/out/
+/release/
+/CMakeUserPresets.json
+*.user
+*.apk
+*.keystore
+*.jks

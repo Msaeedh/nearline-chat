@@ -1,0 +1,44 @@
+cmake_minimum_required(VERSION 3.21)
+project(NearlineChat VERSION 0.1.0 LANGUAGES CXX)
+
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network)
+qt_standard_project_setup(REQUIRES 6.8)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+add_library(nearline-network STATIC src/peerhub.cpp src/peerhub.h)
+target_link_libraries(nearline-network PUBLIC Qt6::Core Qt6::Network)
+target_include_directories(nearline-network PUBLIC src)
+target_compile_features(nearline-network PUBLIC cxx_std_17)
+
+qt_add_executable(NearlineChat MANUAL_FINALIZATION src/main.cpp src/preferences.h)
+target_link_libraries(NearlineChat PRIVATE nearline-network Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2)
+set_target_properties(NearlineChat PROPERTIES WIN32_EXECUTABLE ON MACOSX_BUNDLE ON)
+file(GLOB_RECURSE nearline_qml CONFIGURE_DEPENDS
+    RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "qml/*.qml" "qml/*.js" "qml/*.svg" "qml/*.png" "qml/qmldir")
+qt_add_resources(NearlineChat nearline_qml PREFIX "/nearline" FILES ${nearline_qml})
+
+if(MSVC)
+    target_compile_options(NearlineChat PRIVATE /utf-8)
+    target_compile_options(nearline-network PRIVATE /utf-8)
+endif()
+
+if(ANDROID)
+    include(android/Setup.cmake)
+endif()
+qt_finalize_executable(NearlineChat)
+
+include(CTest)
+if(BUILD_TESTING AND NOT ANDROID)
+    add_executable(NearlinePeerTest tests/peerhub_test.cpp)
+    target_link_libraries(NearlinePeerTest PRIVATE nearline-network)
+    if(MSVC)
+        target_compile_options(NearlinePeerTest PRIVATE /utf-8)
+    endif()
+    add_test(NAME nearline-peer-exchange COMMAND NearlinePeerTest)
+    add_test(NAME nearline-qml-window COMMAND NearlineChat --smoke)
+    set_tests_properties(nearline-qml-window PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 15)
+    set_tests_properties(nearline-peer-exchange PROPERTIES TIMEOUT 20)
+endif()

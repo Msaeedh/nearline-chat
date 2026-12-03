@@ -1,0 +1,19 @@
+Nearline Chat third-party notices
+
+Qt 6.8.3 is provided as dynamically linked shared libraries under the GNU LGPL
+version 3 for the components covered by that license. Qt and the Qt logo are
+trademarks of The Qt Company Ltd.; Nearline Chat is not affiliated with it.
+See the included LGPL and GPL license texts and the Qt module attributions:
+  https://doc.qt.io/qt-6.8/licenses-used-in-qt.html
+
+Corresponding upstream Qt 6.8.3 sources:
+  https://download.qt.io/official_releases/qt/6.8/6.8.3/single/
+The complete application source and build instructions accompany the GitHub
+release as Source code. For Windows you can replace the Qt DLLs and plugins
+with compatible rebuilt versions. For Android you can rebuild with a compatible
+modified Qt kit, then repackage and debug-sign using packaging/AndroidPreview.sh;
+uninstall the previous app if Android refuses an update signed by a different key.
+
+The Windows package also includes Microsoft Visual C++ Redistributable runtime
+files deployed app-locally from Visual Studio Build Tools. They are subject to
+Microsoft's applicable redistribution terms.

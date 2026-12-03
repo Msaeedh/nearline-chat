@@ -1,0 +1,191 @@
+name: Package Nearline Chat
+
+on:
+  push:
+    branches: [master]
+    paths: ['packaging/release-version.txt']
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nearline-package-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  QT_VERSION: '6.8.3'
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      label: ${{ steps.version.outputs.label }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          release_event=true
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            label="$GITHUB_REF_NAME"
+          elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/master ]]; then
+            label="$(cat packaging/release-version.txt)"
+          else
+            label="preview-${GITHUB_SHA:0:12}"
+            release_event=false
+          fi
+          if [[ "$release_event" == true ]]; then
+            if [[ ! "$label" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]; then
+              echo "Expected a version like v0.1.0 or v0.1.0-rc.1" >&2
+              exit 2
+            fi
+            cmake_version="$(sed -nE 's/^project\(NearlineChat VERSION ([0-9]+\.[0-9]+\.[0-9]+).*$/\1/p' CMakeLists.txt)"
+            core="${label#v}"
+            if [[ "${core%%-*}" != "$cmake_version" ]]; then
+              echo "Release version $label does not match CMake project version $cmake_version" >&2
+              exit 2
+            fi
+          fi
+          printf 'label=%s\n' "$label" >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: version
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install Qt for MSVC 2022 x64
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          aqtversion: '==3.3.*'
+          cache: true
+      - name: Build, deploy dependencies, and smoke-test the portable folder
+        shell: pwsh
+        env:
+          PACKAGE_VERSION: ${{ needs.version.outputs.label }}
+        run: ./packaging/WindowsPortable.ps1 -Version $env:PACKAGE_VERSION
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nearline-windows
+          path: out/release/*
+          if-no-files-found: error
+          retention-days: 10
+
+  android:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Set up Java 17
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          java-version: '17'
+          distribution: temurin
+      - name: Install Android SDK and NDK components
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${ANDROID_HOME:?Expected the hosted runner Android SDK}"
+          sdkmanager --sdk_root="$ANDROID_HOME" --install \
+            'platform-tools' 'platforms;android-35' 'build-tools;35.0.0' 'ndk;26.1.10909125'
+          test -x "$ANDROID_HOME/build-tools/35.0.0/aapt"
+          test -f "$ANDROID_HOME/ndk/26.1.10909125/build/cmake/android.toolchain.cmake"
+          printf 'ANDROID_SDK_ROOT=%s\n' "$ANDROID_HOME" >> "$GITHUB_ENV"
+          printf 'ANDROID_NDK_ROOT=%s/ndk/26.1.10909125\n' "$ANDROID_HOME" >> "$GITHUB_ENV"
+      - name: Install Qt for Android ARM64 and its Linux host tools
+        id: qt
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        with:
+          version: ${{ env.QT_VERSION }}
+          target: android
+          arch: android_arm64_v8a
+          aqtversion: '==3.3.*'
+          cache: true
+      - name: Build and verify the debug-signed APK
+        shell: bash
+        env:
+          PACKAGE_VERSION: ${{ needs.version.outputs.label }}
+          QT_ANDROID_ROOT: ${{ steps.qt.outputs.qt-root-dir }}
+          QT_HOST_PATH: ${{ steps.qt.outputs.qt-host-path }}
+        run: bash packaging/AndroidPreview.sh "$PACKAGE_VERSION"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nearline-android
+          path: out/release/*
+          if-no-files-found: error
+          retention-days: 10
+
+  publish:
+    if: github.event_name == 'push' && (github.ref_type == 'tag' || github.ref == 'refs/heads/master')
+    needs: [version, windows, android]
+    concurrency:
+      group: nearline-publish-${{ needs.version.outputs.label }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: nearline-*
+          merge-multiple: true
+          path: packages
+      - name: Verify all assets and create the release
+        shell: bash
+        working-directory: packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION_LABEL: ${{ needs.version.outputs.label }}
+        run: |
+          set -euo pipefail
+          windows="NearlineChat-$VERSION_LABEL-windows-x64.zip"
+          android="NearlineChat-$VERSION_LABEL-android-arm64-preview.apk"
+          sha256sum --strict --check "$windows.sha256" "$android.sha256"
+          cat > notes.md <<'NOTES'
+          - **Windows x64:** unzip the whole folder and run NearlineChat.exe. The app is not code-signed.
+          - **Android arm64:** installable debug-signed preview, not a Play Store build. Installing a preview signed by a different key may require uninstalling the old version first, which removes its local app settings.
+          - Verify each download against its adjacent SHA-256 file. See the repository's packaging instructions and third-party notices for the build and dependency details.
+          NOTES
+          if draft="$(gh release view "$VERSION_LABEL" --json isDraft --jq .isDraft 2>/dev/null)"; then
+            if [[ "$draft" == true ]]; then
+              echo "A draft already exists for $VERSION_LABEL. Review it rather than replacing it automatically." >&2
+              exit 1
+            fi
+            echo "Release $VERSION_LABEL already exists; leaving it unchanged."
+            exit 0
+          fi
+          options=()
+          [[ "$VERSION_LABEL" != *-* ]] || options+=(--prerelease)
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            options+=(--verify-tag)
+          else
+            # An existing tag must never be repointed to a different commit.
+            ref_count="$(gh api "repos/$GH_REPO/git/matching-refs/tags/$VERSION_LABEL" --jq "[.[] | select(.ref == \"refs/tags/$VERSION_LABEL\")] | length")"
+            if [[ "$ref_count" == 1 ]]; then
+              tagged_sha="$(gh api "repos/$GH_REPO/commits/$VERSION_LABEL" --jq .sha)"
+              if [[ "$tagged_sha" != "$GITHUB_SHA" ]]; then
+                echo "Tag $VERSION_LABEL points to another commit." >&2
+                exit 1
+              fi
+              options+=(--verify-tag)
+            else
+              options+=(--target "$GITHUB_SHA")
+            fi
+          fi
+          gh release create "$VERSION_LABEL" "$windows" "$windows.sha256" "$android" "$android.sha256" \
+            --title "Nearline Chat $VERSION_LABEL" --notes-file notes.md "${options[@]}"

@@ -1,0 +1,76 @@
+param(
+    [Parameter(Mandatory = $true)][ValidatePattern('^[0-9A-Za-z][0-9A-Za-z.-]*$')][string]$Version,
+    [string]$OutputDirectory,
+    [switch]$SkipLaunchCheck
+)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+if (-not $OutputDirectory) { $OutputDirectory = Join-Path $root 'out/release' }
+if (-not $env:QT_ROOT_DIR) { throw 'Set QT_ROOT_DIR to the Qt 6.8.3 msvc2022_64 kit.' }
+$qt = (Resolve-Path $env:QT_ROOT_DIR).Path
+$build = Join-Path $root 'build-windows'
+$stage = Join-Path $root 'build-windows/portable/NearlineChat'
+if (Test-Path $stage) { throw 'Use a fresh build directory or remove the previous portable stage.' }
+
+& cmake -S $root -B $build -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_PREFIX_PATH=$qt" -DBUILD_TESTING=OFF
+if ($LASTEXITCODE) { throw 'Configure failed' }
+& cmake --build $build --config Release --target NearlineChat --parallel
+if ($LASTEXITCODE) { throw 'Build failed' }
+$binaries = @(Get-ChildItem -Path $build -Filter NearlineChat.exe -File -Recurse)
+if ($binaries.Count -ne 1) { throw "Expected one NearlineChat.exe, found $($binaries.Count)" }
+New-Item -ItemType Directory -Force -Path $stage, $OutputDirectory | Out-Null
+$exe = Join-Path $stage 'NearlineChat.exe'
+Copy-Item $binaries[0].FullName $exe
+& (Join-Path $qt 'bin/windeployqt.exe') --release --no-compiler-runtime --qmldir (Join-Path $root 'qml') $exe
+if ($LASTEXITCODE) { throw 'windeployqt failed' }
+
+$vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+$vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+if ($LASTEXITCODE -or -not $vs) { throw 'MSVC x64 runtime was not located' }
+$runtime = Get-ChildItem (Join-Path $vs 'VC/Redist/MSVC') -Directory |
+    Where-Object { Test-Path (Join-Path $_.FullName 'x64/Microsoft.VC143.CRT') } |
+    Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+if (-not $runtime) { throw 'MSVC 143 app-local redistributables are missing' }
+Copy-Item (Join-Path $runtime.FullName 'x64/Microsoft.VC143.CRT/*.dll') $stage
+foreach ($required in @('Qt6Core.dll','Qt6Network.dll','Qt6Qml.dll','Qt6Quick.dll','platforms/qwindows.dll','msvcp140.dll','vcruntime140.dll')) {
+    if (-not (Test-Path (Join-Path $stage $required))) { throw "Missing runtime file: $required" }
+}
+foreach ($document in @('README.md','LICENSE')) {
+    if (Test-Path (Join-Path $root $document)) { Copy-Item (Join-Path $root $document) $stage }
+}
+Copy-Item (Join-Path $PSScriptRoot 'ThirdPartyNotices.txt') $stage
+Copy-Item (Join-Path $PSScriptRoot 'licenses') $stage -Recurse
+
+if (-not $SkipLaunchCheck) {
+    $oldPath = $env:PATH
+    $oldQpa = $env:QT_PLUGIN_PATH
+    $oldQuickBackend = $env:QT_QUICK_BACKEND
+    $oldQml = $env:QML_IMPORT_PATH
+    $oldQml2 = $env:QML2_IMPORT_PATH
+    try {
+        $env:PATH = "$env:SystemRoot/System32;$env:SystemRoot"
+        $env:QT_PLUGIN_PATH = ''
+        $env:QT_QUICK_BACKEND = 'software'
+        $env:QML_IMPORT_PATH = ''
+        $env:QML2_IMPORT_PATH = ''
+        $process = Start-Process -FilePath $exe -ArgumentList '--smoke' -WorkingDirectory $stage -PassThru
+        if (-not $process.WaitForExit(15000)) {
+            Stop-Process -Id $process.Id -ErrorAction SilentlyContinue
+            throw 'Portable app smoke check timed out.'
+        }
+        if ($process.ExitCode -ne 0) { throw "Portable app failed its QML startup check (code $($process.ExitCode))." }
+    } finally {
+        $env:PATH = $oldPath
+        $env:QT_PLUGIN_PATH = $oldQpa
+        $env:QT_QUICK_BACKEND = $oldQuickBackend
+        $env:QML_IMPORT_PATH = $oldQml
+        $env:QML2_IMPORT_PATH = $oldQml2
+    }
+}
+$name = "NearlineChat-$Version-windows-x64.zip"
+$zip = Join-Path $OutputDirectory $name
+Compress-Archive -LiteralPath $stage -DestinationPath $zip -Force
+$hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+Set-Content -LiteralPath "$zip.sha256" -Encoding ascii -Value "$hash  $name"
+Write-Output "Portable x64 ZIP: $zip"
