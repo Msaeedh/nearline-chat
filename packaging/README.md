@@ -2,7 +2,7 @@
 
 The **Package Nearline Chat** workflow builds both binaries on GitHub-hosted runners. For a build without publication, run it manually from a branch using **Actions → Package Nearline Chat → Run workflow** and download the Windows and Android artifacts. Manual builds use a preview label derived from the source commit.
 
-To publish, commit a new value such as `v0.1.1` in [release-version.txt](release-version.txt) on `main` and update the CMake project version on the same commit. A matching manually pushed tag works too. The publishing job runs only after both platform builds succeed, verifies the downloaded checksums, and creates the release from the exact triggering commit or existing tag. An existing published release is left alone. No personal access token or signing secrets are needed.
+To publish, commit a new value such as `v0.1.1` in [release-version.txt](release-version.txt) on `master` and update the CMake project version on the same commit. A matching manually pushed tag works too. The publishing job runs only after both platform builds succeed, verifies the downloaded checksums, and creates the release from the exact triggering commit or existing tag. An existing published release is left alone. No personal access token or signing secrets are needed.
 
 ## Windows x64 portable ZIP
 
@@ -25,7 +25,7 @@ export ANDROID_SDK_ROOT="$HOME/Android/Sdk"
 bash packaging/AndroidPreview.sh v0.1.0
 ```
 
-The APK targets API 35 and requires an ARM64 Android device on API 28 or newer. It is an installable **debug-signed preview**, not a Play Store build. The script verifies signing, package name, ARM64 ABI, launchable activity, Internet permission, Qt libs, and bundled notices. Use the same Wi-Fi network for the desktop and phone, then enter the host's LAN IP and port in the client. A public server is not required. Android device runtime and keyboard behavior have not been verified.
+The APK targets API 35 and requires an ARM64 Android device on API 28 or newer. It is an installable **debug-signed preview**, not a Play Store build. The script verifies signing, package name, ARM64 ABI, launchable activity, Internet permission, Qt libs, and bundled notices. Use the same Wi-Fi network for the desktop and phone, then open Nearline on both devices and select the other device when it appears. A public server is not required. Android device runtime and keyboard behavior have not been verified.
 
 If Android refuses an upgrade because the preview signer's key changed, uninstall the earlier preview before installing the new one; this deletes its local app settings. Build inputs are version-pinned where practical, but the APK and ZIP are not promised to be bit-for-bit reproducible: hosted images, ZIP metadata, and the ephemeral Android debug key may vary.
 

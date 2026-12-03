@@ -100,7 +100,13 @@ jobs:
         run: |
           set -euo pipefail
           : "${ANDROID_HOME:?Expected the hosted runner Android SDK}"
-          sdkmanager --sdk_root="$ANDROID_HOME" --install \
+          # The hosted image installs cmdline-tools under ANDROID_HOME, not always on PATH.
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then
+            sdkmanager="$(find -L "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print | sort -Vr | sed -n '1p')"
+          fi
+          [[ -n "$sdkmanager" && -x "$sdkmanager" ]] || { echo 'Android SDK Manager not found' >&2; exit 1; }
+          "$sdkmanager" --sdk_root="$ANDROID_HOME" --install \
             'platform-tools' 'platforms;android-35' 'build-tools;35.0.0' 'ndk;26.1.10909125'
           test -x "$ANDROID_HOME/build-tools/35.0.0/aapt"
           test -f "$ANDROID_HOME/ndk/26.1.10909125/build/cmake/android.toolchain.cmake"
