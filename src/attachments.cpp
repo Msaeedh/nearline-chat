@@ -1,0 +1,275 @@
+#include "attachments.h"
+#include "attachmentpayload.h"
+
+#include <QAudioDevice>
+#include <QAudioInput>
+#include <QAudioOutput>
+#include <QCoreApplication>
+#include <QFile>
+#include <QDir>
+#include <QFileInfo>
+#include <QMediaCaptureSession>
+#include <QMediaDevices>
+#include <QMediaFormat>
+#include <QMediaPlayer>
+#include <QMediaRecorder>
+#include <QPermissions>
+#include <QSaveFile>
+#include <QTemporaryDir>
+#include <QTemporaryFile>
+
+namespace {
+constexpr int kVoiceSeconds = 30;
+QString filePath(const QUrl &url) {
+    if (url.isLocalFile()) return url.toLocalFile();
+#ifdef Q_OS_ANDROID
+    if (url.scheme() == QStringLiteral("content")) return url.toString(QUrl::FullyEncoded);
+#endif
+    return {};
+}
+QVariantMap packet(const QString &kind, const QString &name, const QByteArray &bytes) {
+    return {{"kind",kind}, {"name",name}, {"data",QString::fromLatin1(bytes.toBase64())}};
+}
+QString originalName(const QUrl &url, const QString &path) {
+    auto name = QFileInfo(path).fileName();
+    if (!NearlineAttachment::validName(name)) name = url.fileName();
+    return NearlineAttachment::validName(name) ? name : QStringLiteral("Attachment");
+}
+QByteArray readBounded(const QString &path) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return {};
+    if (f.size() > NearlineAttachment::maxBytes) return {};
+    auto bytes = f.read(NearlineAttachment::maxBytes + 1);
+    return bytes.size() <= NearlineAttachment::maxBytes ? bytes : QByteArray{};
+}
+} // namespace
+
+Attachments::Attachments(QObject *parent) : QObject(parent) {
+    tick_.setInterval(200);
+    connect(&tick_, &QTimer::timeout, this, [this] {
+        if (!recording_) return;
+        const QString path = recorder_->actualLocation().toLocalFile();
+        if (elapsed_.elapsed() >= kVoiceSeconds * 1000
+            || (!path.isEmpty() && QFileInfo(path).size() >= NearlineAttachment::maxBytes - 128 * 1024)) {
+            stopRecording();
+        } else {
+            emit stateChanged();
+        }
+    });
+    startDeadline_.setSingleShot(true);
+    connect(&startDeadline_, &QTimer::timeout, this, [this] {
+        if (!starting_) return;
+        discard_ = true;
+        starting_ = false;
+        recorder_->stop();
+        notice(tr("The microphone did not start."));
+    });
+}
+
+Attachments::~Attachments() {
+    if (player_) {
+        player_->stop();
+        player_->setSource({});
+    }
+    if (recorder_) {
+        recorder_->disconnect(this);
+        recorder_->stop();
+    }
+}
+
+void Attachments::notice(const QString &message) {
+    status_ = message;
+    emit stateChanged();
+}
+
+QVariantMap Attachments::prepareFile(const QUrl &url) {
+    const auto path = filePath(url);
+    const auto bytes = path.isEmpty() ? QByteArray{} : readBounded(path);
+    if (bytes.isEmpty()) {
+        notice(tr("Choose a readable, non-empty file of up to 5 MiB."));
+        return {};
+    }
+    notice({});
+    return packet("file", originalName(url, path), bytes);
+}
+
+void Attachments::startRecording() {
+    if (starting_ || recording_ || permissionPending_) return;
+    const QMicrophonePermission permission;
+    switch (qApp->checkPermission(permission)) {
+    case Qt::PermissionStatus::Undetermined:
+        permissionPending_ = true;
+        qApp->requestPermission(permission, this, [this](const QPermission &result) {
+            if (!permissionPending_) return;
+            permissionPending_ = false;
+            if (result.status() == Qt::PermissionStatus::Granted) recordAuthorized();
+            else notice(tr("Microphone access was not granted."));
+        });
+        return;
+    case Qt::PermissionStatus::Denied:
+        notice(tr("Enable microphone access for Nearline in system settings."));
+        return;
+    case Qt::PermissionStatus::Granted:
+        recordAuthorized();
+        return;
+    }
+}
+
+void Attachments::recordAuthorized() {
+    if (QMediaDevices::defaultAudioInput().isNull()) {
+        notice(tr("No microphone was found."));
+        return;
+    }
+    if (!recorder_) {
+        input_ = new QAudioInput(this);
+        capture_ = new QMediaCaptureSession(this);
+        recorder_ = new QMediaRecorder(this);
+        capture_->setAudioInput(input_);
+        capture_->setRecorder(recorder_);
+        connect(recorder_, &QMediaRecorder::recorderStateChanged, this, [this](QMediaRecorder::RecorderState state) {
+            if (state == QMediaRecorder::RecordingState && !discard_) {
+                starting_ = false;
+                recording_ = true;
+                elapsed_.start();
+                startDeadline_.stop();
+                tick_.start();
+                notice(tr("Recording…"));
+            } else if (state == QMediaRecorder::StoppedState && (recording_ || starting_)) {
+                completeRecording();
+            }
+        });
+        connect(recorder_, &QMediaRecorder::errorOccurred, this, [this](QMediaRecorder::Error, const QString &) {
+            discard_ = true;
+            const bool active = starting_ || recording_;
+            recorder_->stop();
+            if (active && (starting_ || recording_)) completeRecording();
+            notice(tr("The microphone could not record a voice note."));
+        });
+    }
+    QMediaFormat format(QMediaFormat::Mpeg4Audio);
+    format.setAudioCodec(QMediaFormat::AudioCodec::AAC);
+    recordingName_ = QStringLiteral("Voice note.m4a");
+    if (!format.isSupported(QMediaFormat::Encode)) {
+        format.setFileFormat(QMediaFormat::Wave);
+        format.setAudioCodec(QMediaFormat::AudioCodec::Wave);
+        recordingName_ = QStringLiteral("Voice note.wav");
+    }
+    if (!format.isSupported(QMediaFormat::Encode)) {
+        notice(tr("No supported voice recorder is available on this device."));
+        return;
+    }
+    recordingDir_ = std::make_unique<QTemporaryDir>();
+    if (!recordingDir_->isValid()) {
+        recordingDir_.reset();
+        notice(tr("Could not create temporary storage for a voice note."));
+        return;
+    }
+    recorder_->setMediaFormat(format);
+    recorder_->setAudioBitRate(64000);
+    recorder_->setAudioChannelCount(1);
+    recorder_->setAudioSampleRate(44100);
+    recorder_->setOutputLocation(QUrl::fromLocalFile(recordingDir_->filePath(recordingName_)));
+    voiceDraft_.clear();
+    discard_ = false;
+    starting_ = true;
+    startDeadline_.start(3000);
+    notice(tr("Starting microphone…"));
+    recorder_->record();
+}
+
+void Attachments::stopRecording() {
+    if (!recorder_ || (!starting_ && !recording_)) return;
+    if (starting_) discard_ = true;
+    recorder_->stop();
+    if (recorder_->recorderState() == QMediaRecorder::StoppedState && (starting_ || recording_))
+        completeRecording();
+}
+
+void Attachments::cancelRecording() {
+    permissionPending_ = false;
+    discard_ = true;
+    stopRecording();
+    clearVoiceDraft();
+}
+
+void Attachments::completeRecording() {
+    tick_.stop();
+    startDeadline_.stop();
+    const bool captured = recording_ && !discard_ && elapsed_.isValid() && elapsed_.elapsed() >= 350;
+    starting_ = recording_ = false;
+    QByteArray bytes;
+    if (captured) {
+        QString path = recorder_->actualLocation().toLocalFile();
+        if (path.isEmpty() && recordingDir_) path = recordingDir_->filePath(recordingName_);
+        bytes = readBounded(path);
+    }
+    recordingDir_.reset();
+    if (!NearlineAttachment::voiceContainerMatches(recordingName_, bytes)) {
+        notice(discard_ ? QString{} : tr("No voice note was captured. Hold the recording a little longer."));
+        return;
+    }
+    voiceDraft_ = packet("voice", recordingName_, bytes);
+    notice(tr("Voice note ready to send."));
+}
+
+void Attachments::clearVoiceDraft() {
+    voiceDraft_.clear();
+    notice({});
+}
+
+void Attachments::play(const QVariantMap &payload) {
+    const auto name = payload.value("name").toString();
+    if (payload.value("kind").toString() != "voice" || !NearlineAttachment::validVoiceName(name)) {
+        notice(tr("This is not a supported voice note."));
+        return;
+    }
+    const auto bytes = NearlineAttachment::decode(payload.value("data").toString());
+    if (!NearlineAttachment::voiceContainerMatches(name, bytes)) {
+        notice(tr("This voice note is unavailable or uses an unsupported format."));
+        return;
+    }
+    if (!player_) {
+        output_ = new QAudioOutput(this);
+        player_ = new QMediaPlayer(this);
+        player_->setAudioOutput(output_);
+        connect(player_, &QMediaPlayer::errorOccurred, this, [this](QMediaPlayer::Error, const QString &) {
+            notice(tr("This voice note could not be played."));
+        });
+    }
+    player_->stop();
+    player_->setSource({});
+    const auto suffix = name.endsWith(".wav", Qt::CaseInsensitive) ? ".wav" : ".m4a";
+    playbackFile_ = std::make_unique<QTemporaryFile>(QDir::temp().filePath(QStringLiteral("nearline-XXXXXX") + suffix));
+    if (!playbackFile_->open() || playbackFile_->write(bytes) != bytes.size() || !playbackFile_->flush()) {
+        playbackFile_.reset();
+        notice(tr("Could not prepare this voice note for playback."));
+        return;
+    }
+    const auto url = QUrl::fromLocalFile(playbackFile_->fileName());
+    playbackFile_->close();
+    notice({});
+    player_->setSource(url);
+    player_->play();
+}
+
+bool Attachments::save(const QVariantMap &payload, const QUrl &url) {
+    const auto path = filePath(url);
+    const auto bytes = NearlineAttachment::decode(payload.value("data").toString());
+    if (path.isEmpty() || bytes.isEmpty()) {
+        notice(tr("Choose a destination for an available attachment."));
+        return false;
+    }
+    bool written = false;
+#ifdef Q_OS_ANDROID
+    if (url.scheme() == QStringLiteral("content")) {
+        QFile f(path);
+        written = f.open(QIODevice::WriteOnly | QIODevice::Truncate) && f.write(bytes) == bytes.size() && f.flush();
+    } else
+#endif
+    {
+        QSaveFile f(path);
+        written = f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size() && f.commit();
+    }
+    notice(written ? tr("Attachment saved.") : tr("Could not save this attachment."));
+    return written;
+}

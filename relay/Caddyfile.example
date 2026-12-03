@@ -1,0 +1,10 @@
+# Replace this with the hostname that points to your VPS.
+chat.example.com {
+    @nearline path /v1/sync /healthz
+    handle @nearline {
+        reverse_proxy 127.0.0.1:8765
+    }
+    handle {
+        respond "Not found" 404
+    }
+}

@@ -17,3 +17,10 @@ uninstall the previous app if Android refuses an update signed by a different ke
 The Windows package also includes Microsoft Visual C++ Redistributable runtime
 files deployed app-locally from Visual Studio Build Tools. They are subject to
 Microsoft's applicable redistribution terms.
+
+Qt Multimedia uses FFmpeg from the Qt 6.8.3 Online Installer. FFmpeg is
+distributed under the GNU LGPL version 2.1 or later for this Qt configuration.
+Per-file attributions and the upstream FFmpeg 7.1 source:
+  https://doc.qt.io/qt-6.8/qtmultimedia-attribution-ffmpeg.html
+  https://ffmpeg.org/releases/ffmpeg-7.1.tar.xz
+See the included LGPL 2.1 text. FFmpeg is linked via the Qt Multimedia plugin.

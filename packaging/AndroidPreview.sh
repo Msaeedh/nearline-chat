@@ -28,6 +28,7 @@ fi
     -DANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" \
     -DANDROID_NDK_ROOT="$ndk" \
     -DANDROID_PLATFORM=android-28 \
+    -DNEARLINE_ANDROID_OPENSSL_DIR="${NEARLINE_ANDROID_OPENSSL_DIR:?Set the path to the built Android OpenSSL libraries}" \
     -DQT_ANDROID_BUILD_ALL_ABIS=OFF \
     -DQT_ANDROID_SDK_BUILD_TOOLS_REVISION=35.0.0
 cmake --build "$build" --target apk --parallel 2
@@ -54,6 +55,11 @@ grep -Eq "^native-code: 'arm64-v8a'[[:space:]]*$" <<< "$badging"
 entries="$(unzip -Z1 "$apk")"
 grep -q '^lib/arm64-v8a/libQt6Quick_' <<< "$entries"
 grep -q '^lib/arm64-v8a/libQt6Network_' <<< "$entries"
+grep -q '^lib/arm64-v8a/libQt6Multimedia_' <<< "$entries"
+grep -Fxq 'lib/arm64-v8a/libssl_3.so' <<< "$entries"
+grep -Fxq 'lib/arm64-v8a/libcrypto_3.so' <<< "$entries"
+grep -Fxq 'assets/licenses/OpenSSL-3.5.10.txt' <<< "$entries"
+grep -q "^uses-permission: name='android.permission.RECORD_AUDIO'" <<< "$badging"
 grep -q '^assets/ThirdPartyNotices.txt$' <<< "$entries"
 grep -q '^assets/licenses/LGPL-3.0-only.txt$' <<< "$entries"
 

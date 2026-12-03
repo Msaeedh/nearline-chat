@@ -87,17 +87,39 @@ int main(int argc, char **argv) {
     CHECK(!a.send(QString(3073, 'x')) && !a.send("   "));
     CHECK(!a.send(QString("hidden") + QChar(0x001b)));
 
+    CHECK(!a.sendPayload({{"kind","file"},{"name","../sample.zip"},{"data","YQ=="}}));
+    CHECK(!a.sendPayload({{"kind","file"},{"name","sample.zip"},{"data","!!=="}}));
+    CHECK(!a.sendPayload({{"kind","voice"},{"name","program.exe"},{"data","YQ=="}}));
+    const auto sample = QString::fromLatin1(QByteArray(5 * 1024 * 1024, 'x').toBase64());
+    CHECK(a.sendPayload({{"kind","file"},{"name","sample.zip"},{"data",sample}}));
+    CHECK(until([&] { return message(a,2).value("delivery").toString() == "sent"
+        && message(*b,2).value("kind").toString() == "file"; }, 8000));
+    CHECK(message(*b,2).value("name").toString() == "sample.zip");
+    CHECK(message(*b,2).value("data").toString() == sample);
+    const QString voice = QString::fromLatin1(QByteArray::fromHex(
+        "524946462600000057415645666d74201000000001000100401f0000401f00000100080064617461020000008080").toBase64());
+    CHECK(b->sendPayload({{"kind","voice"},{"name","Voice note.wav"},{"data",voice}}));
+    CHECK(until([&] { return message(a,3).value("kind").toString() == "voice"
+        && message(*b,3).value("delivery").toString() == "sent"; }));
+    CHECK(message(a,3).value("data").toString() == voice);
+
+    a.setActive(false);
+    CHECK(!a.active() && a.discoveryPort() == 0 && !a.send("LAN paused"));
+    CHECK(until([&] { return peerId(*b, "Alice").isEmpty(); }));
+    a.setActive(true);
+    CHECK(until([&] { return peerId(a, "بهرام") == bId && peerId(*b, "Alice") == aId; }));
+
     b->setDisplayName("New name");
     CHECK(until([&] { return a.selectedPeerName() == "New name"; }));
     a.selectPeer("");
     CHECK(a.selectedPeerId().isEmpty() && a.messages().isEmpty());
     a.selectPeer(bId);
-    CHECK(a.messages().size() == 2);
+    CHECK(a.messages().size() == 4);
     b.reset();
     CHECK(until([&] { return a.statusText().contains("offline"); }));
     CHECK(!a.send("Offline test"));
-    CHECK(a.messages().size() == 2 && a.peers().size() == 1);
+    CHECK(a.messages().size() == 4 && a.peers().size() == 1);
     std::cout << (runBroadcast ? "Default IPv4 LAN broadcast" : "Deterministic loopback UDP")
-              << ", peer naming, bidirectional delivery, bounds and offline pruning passed\n";
+              << ", peer naming, bidirectional delivery, maximum-size attachment, LAN privacy toggle, bounds and offline pruning passed\n";
     return 0;
 }

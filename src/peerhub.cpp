@@ -1,4 +1,5 @@
 #include "peerhub.h"
+#include "attachmentpayload.h"
 
 #include <QDateTime>
 #include <QJsonDocument>
@@ -6,7 +7,6 @@
 #include <QNetworkDatagram>
 #include <QNetworkInterface>
 #include <QSettings>
-#include <QStringDecoder>
 #include <QUuid>
 #include <algorithm>
 #include <utility>
@@ -14,7 +14,13 @@
 
 namespace {
 constexpr int kMaxDiscovery = 512;
-constexpr int kMaxFrame = 8192;
+constexpr qsizetype kMaxTextFrame = 8192;
+constexpr qsizetype kMaxFrame = NearlineAttachment::maxEncoded + 8192;
+constexpr int kMaxInbound = 4;
+constexpr int kMaxActiveAttachments = 2;
+constexpr int kAttachmentTimeoutMs = 30000;
+constexpr qsizetype kMaxAttachmentHistory = 24 * 1024 * 1024; // encoded ASCII bytes (QString uses UTF-16)
+
 constexpr int kMaxTextBytes = 3072;
 constexpr int kMaxName = 40;
 constexpr int kMaxPeers = 48;
@@ -64,21 +70,30 @@ bool localAddress(const QHostAddress &address) {
 QByteArray frame(const QJsonObject &object) {
     return QJsonDocument(object).toJson(QJsonDocument::Compact) + '\n';
 }
-QJsonObject decode(const QByteArray &bytes) {
-    if (bytes.isEmpty() || bytes.size() > kMaxFrame) return {};
-    QStringDecoder decoder(QStringDecoder::Utf8, QStringConverter::Flag::Stateless);
-    const QString decoded = decoder(bytes);
-    if (decoder.hasError()) return {};
-    const auto doc = QJsonDocument::fromJson(decoded.toUtf8());
+QJsonObject decode(const QByteArray &bytes, qsizetype maximum = kMaxTextFrame) {
+    if (bytes.isEmpty() || bytes.size() > maximum) return {};
+    const auto doc = QJsonDocument::fromJson(bytes);
     return doc.isObject() ? doc.object() : QJsonObject{};
 }
 enum class FrameStatus { Pending, Ready, Invalid };
-FrameStatus readFrame(QTcpSocket *socket, QByteArray &pending) {
-    pending.append(socket->read(kMaxFrame + 2 - pending.size()));
-    const auto newline = pending.indexOf('\n');
+FrameStatus readFrame(QTcpSocket *socket, QByteArray &pending, qsizetype maximum) {
+    const auto offset = pending.size();
+    pending.append(socket->read(maximum + 2 - offset));
+    const auto newline = pending.indexOf('\n', offset);
     if (newline >= 0)
-        return newline > kMaxFrame || newline + 1 != pending.size() ? FrameStatus::Invalid : FrameStatus::Ready;
-    return pending.size() > kMaxFrame ? FrameStatus::Invalid : FrameStatus::Pending;
+        return newline > maximum || newline + 1 != pending.size() ? FrameStatus::Invalid : FrameStatus::Ready;
+    return pending.size() > maximum ? FrameStatus::Invalid : FrameStatus::Pending;
+}
+bool validAttachment(const QVariantMap &row) {
+    const auto kind = row.value("kind").toString();
+    const auto name = row.value("name").toString();
+    if (kind == "voice") {
+        if (!NearlineAttachment::validVoiceName(name)) return false;
+    } else if (kind != "file" || !NearlineAttachment::validName(name)) {
+        return false;
+    }
+    const auto bytes = NearlineAttachment::decode(row.value("data").toString());
+    return kind == "voice" ? NearlineAttachment::voiceContainerMatches(name, bytes) : !bytes.isEmpty();
 }
 }
 
@@ -101,7 +116,38 @@ PeerHub::PeerHub(DiscoveryOptions options, QObject *parent)
     QTimer::singleShot(0, this, &PeerHub::refresh);
 }
 
+void PeerHub::setActive(bool active) {
+    if (active_ == active) return;
+    active_ = active;
+    notice_.clear();
+    if (active_) {
+        heartbeat_.start(options_.heartbeatMs);
+        refresh();
+    } else {
+        heartbeat_.stop();
+        server_.close();
+        while (server_.hasPendingConnections()) {
+            auto *socket = server_.nextPendingConnection();
+            if (socket) socket->deleteLater();
+        }
+        discovery_.close();
+        const auto sockets = findChildren<QTcpSocket *>(QString(), Qt::FindDirectChildrenOnly);
+        for (auto *socket : sockets) {
+            socket->abort();
+            socket->deleteLater();
+        }
+        for (auto &peer : peers_) {
+            peer.online = false;
+            peer.sources.clear();
+        }
+        emit peersChanged();
+        emit statusTextChanged();
+    }
+    emit activeChanged();
+}
+
 bool PeerHub::listen() {
+    if (!active_) return false;
     const bool loopback = !options_.loopbackTargets.isEmpty();
     const auto address = loopback ? QHostAddress::LocalHost : QHostAddress::AnyIPv4;
     if (!server_.isListening() && !server_.listen(address, 0)) return false;
@@ -114,6 +160,7 @@ bool PeerHub::listen() {
 }
 
 void PeerHub::refresh() {
+    if (!active_) return;
     if (!listen()) {
         setNotice(tr("Could not start nearby discovery. Check your firewall or try Refresh."));
         return;
@@ -161,6 +208,7 @@ QString PeerHub::selectedPeerName() const {
 }
 
 QString PeerHub::statusText() const {
+    if (!active_) return tr("Local discovery is paused.");
     if (!notice_.isEmpty()) return notice_;
     if (!server_.isListening() || discovery_.state() != QAbstractSocket::BoundState)
         return tr("Starting nearby discovery…");
@@ -189,9 +237,10 @@ void PeerHub::selectPeer(const QString &id) {
 }
 
 void PeerHub::broadcast() {
+    if (!active_) return;
     if (!server_.isListening() || discovery_.state() != QAbstractSocket::BoundState) return;
     const auto stamp = QJsonDocument(QJsonObject{{"protocol", kProtocol}, {"id", id_},
-                        {"name", displayName_}, {"port", server_.serverPort()}}).toJson(QJsonDocument::Compact);
+                        {"name", displayName_}, {"port", server_.serverPort()}, {"attachments", true}}).toJson(QJsonDocument::Compact);
     if (stamp.size() > kMaxDiscovery) return;
     if (!options_.loopbackTargets.isEmpty()) {
         for (quint16 port : options_.loopbackTargets) {
@@ -220,6 +269,7 @@ void PeerHub::broadcast() {
 }
 
 void PeerHub::receiveDiscovery() {
+    if (!active_) return;
     // Limit this event-loop turn so malformed bursts cannot freeze the UI.
     int handled = 0;
     bool changed = false;
@@ -246,6 +296,7 @@ void PeerHub::receiveDiscovery() {
                         && (oldest == peers_.end() || it->seen < oldest->seen)) oldest = it;
                 }
                 if (oldest == peers_.end()) continue;
+                for (const auto &row : oldest->messages) removeAttachmentBytes(row);
                 peers_.erase(oldest);
             }
             found = peers_.insert(candidate, Peer{});
@@ -266,6 +317,7 @@ void PeerHub::receiveDiscovery() {
         found->address = packet.senderAddress();
         found->port = quint16(port);
         found->online = true;
+        found->canAttach = json.value("attachments").toBool();
         found->seen = clock_.elapsed();
     }
     if (changed) {
@@ -290,7 +342,36 @@ void PeerHub::expirePeers() {
     }
 }
 
-bool PeerHub::recordMessage(const QString &peerId, const QString &messageId, const QString &text,
+void PeerHub::removeAttachmentBytes(const QVariant &entry) {
+    attachmentHistoryBytes_ -= entry.toMap().value("data").toString().size();
+}
+
+void PeerHub::pruneAttachments() {
+    while (attachmentHistoryBytes_ > kMaxAttachmentHistory) {
+        quint64 oldestSequence = 0;
+        QString from;
+        qsizetype index = -1;
+        for (auto it = peers_.cbegin(); it != peers_.cend(); ++it) {
+            for (qsizetype i = 0; i < it->messages.size(); ++i) {
+                const auto row = it->messages.at(i).toMap();
+                const auto seq = row.value("_sequence").toULongLong();
+                if (row.value("data").toString().isEmpty() || (oldestSequence && seq >= oldestSequence)) continue;
+                oldestSequence = seq;
+                from = it.key();
+                index = i;
+            }
+        }
+        if (index < 0) break;
+        auto &old = peers_[from].messages[index];
+        auto row = old.toMap();
+        removeAttachmentBytes(old);
+        row.remove("data");
+        old = row;
+        if (selected_ == from) emit messagesChanged();
+    }
+}
+
+bool PeerHub::recordMessage(const QString &peerId, const QString &messageId, const QVariantMap &payload,
                             bool outgoing, const QString &delivery) {
     auto it = peers_.find(peerId);
     if (it == peers_.end()) return false;
@@ -299,10 +380,20 @@ bool PeerHub::recordMessage(const QString &peerId, const QString &messageId, con
         if (message.value("messageId").toString() == messageId
             && message.value("outgoing").toBool() == outgoing) return true;
     }
-    if (it->messages.size() >= kMaxHistory) it->messages.removeFirst();
-    it->messages.push_back(QVariantMap{{"text", text}, {"outgoing", outgoing}, {"peerId", peerId},
-                                  {"messageId", messageId}, {"delivery", delivery},
-                                  {"time", QDateTime::currentDateTime().toString("HH:mm")}});
+    if (it->messages.size() >= kMaxHistory) {
+        removeAttachmentBytes(it->messages.front());
+        it->messages.removeFirst();
+    }
+    auto row = payload;
+    row["outgoing"] = outgoing;
+    row["peerId"] = peerId;
+    row["messageId"] = messageId;
+    row["delivery"] = delivery;
+    row["time"] = QDateTime::currentDateTime().toString("HH:mm");
+    row["_sequence"] = ++sequence_;
+    attachmentHistoryBytes_ += row.value("data").toString().size();
+    it->messages.push_back(row);
+    pruneAttachments();
     if (selected_ == peerId) emit messagesChanged();
     return true;
 }
@@ -325,35 +416,43 @@ void PeerHub::receiveConnections() {
     while (server_.hasPendingConnections()) {
         auto *socket = server_.nextPendingConnection();
         if (!socket) continue;
-        if (activeInbound_ >= kMaxSocketsPerDirection || !localAddress(socket->peerAddress())) {
+        if (!active_ || activeInbound_ >= kMaxInbound || !localAddress(socket->peerAddress())) {
             socket->abort();
             socket->deleteLater();
             continue;
         }
         ++activeInbound_;
         socket->setParent(this);
-        socket->setReadBufferSize(kMaxFrame + 2);
+        socket->setReadBufferSize(64 * 1024);
         connect(socket, &QObject::destroyed, this, [this] { --activeInbound_; });
         connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
-        QTimer::singleShot(kSocketTimeoutMs, socket, [socket] {
+        QTimer::singleShot(kAttachmentTimeoutMs, socket, [socket] {
             socket->abort();
             socket->deleteLater();
         });
         auto receive = [this, socket, pending = QByteArray{}, done = false]() mutable {
-            if (done) return;
-            const auto result = readFrame(socket, pending);
+            if (done || !active_) return;
+            const auto result = readFrame(socket, pending, kMaxFrame);
             if (result == FrameStatus::Pending) return;
             done = true;
-            const auto json = result == FrameStatus::Ready ? decode(pending.chopped(1)) : QJsonObject{};
+            const auto json = result == FrameStatus::Ready ? decode(pending.chopped(1), kMaxFrame) : QJsonObject{};
+            pending.clear();
             const auto peerId = json.value("from").toString();
             const auto messageId = json.value("messageId").toString();
-            const auto text = json.value("text").toString();
+            const auto type = json.value("type").toString();
             const auto peer = peers_.constFind(peerId);
-            const bool valid = json.value("protocol").toString() == kProtocol
-                && json.value("type").toString() == "message" && json.value("to").toString() == id_
-                && isId(messageId) && validText(text)
+            const bool envelopeValid = json.value("protocol").toString() == kProtocol
+                && json.value("to").toString() == id_ && isId(messageId)
                 && peer != peers_.cend() && peer->online && peer->sources.contains(socket->peerAddress());
-            if (!valid || !recordMessage(peerId, messageId, text, false, "received")) {
+            QVariantMap payload;
+            if (envelopeValid && type == "message" && validText(json.value("text").toString()))
+                payload = {{"kind", "text"}, {"text", json.value("text").toString()}};
+            else if (envelopeValid && type == "attachment") {
+                const QVariantMap candidate{{"kind", json.value("kind").toString()}, {"name", json.value("name").toString()},
+                                            {"data", json.value("data").toString()}};
+                if (validAttachment(candidate)) payload = candidate;
+            }
+            if (payload.isEmpty() || !recordMessage(peerId, messageId, payload, false, "received")) {
                 socket->abort();
                 socket->deleteLater();
                 return;
@@ -374,39 +473,67 @@ bool PeerHub::send(const QString &message) {
         setNotice(tr("Enter a non-empty plain-text message under 3 KB."));
         return false;
     }
+    return sendPacket({{"kind", "text"}, {"text",text}});
+}
+
+bool PeerHub::sendPayload(const QVariantMap &payload) {
+    const QVariantMap safe{{"kind", payload.value("kind").toString()}, {"name", payload.value("name").toString()},
+                           {"data", payload.value("data").toString()}};
+    if (!validAttachment(safe)) {
+        setNotice(tr("Select an available file or voice note of up to 5 MiB."));
+        return false;
+    }
+    return sendPacket(safe);
+}
+
+bool PeerHub::sendPacket(const QVariantMap &payload) {
+    const bool attachment = payload.value("kind").toString() != "text";
     const QString peerId = selected_;
     const auto peer = peers_.constFind(peerId);
-    if (peer == peers_.cend() || !peer->online) {
+    if (!active_ || peer == peers_.cend() || !peer->online) {
         setNotice(tr("That person is offline. Wait for them to reappear."));
         return false;
     }
-    if (activeOutbound_ >= kMaxSocketsPerDirection) {
+    if (attachment && !peer->canAttach) {
+        setNotice(tr("That person needs a newer Nearline version to receive attachments."));
+        return false;
+    }
+    if (activeOutbound_ >= kMaxSocketsPerDirection || (attachment && activeAttachments_ >= kMaxActiveAttachments)) {
         setNotice(tr("Messages are still being sent. Try again in a moment."));
         return false;
     }
 
     const QString messageId = newId();
-    const auto bytes = frame(QJsonObject{{"protocol", kProtocol}, {"type","message"},
-                       {"from", id_}, {"to", peerId}, {"messageId", messageId}, {"text", text}});
-    if (bytes.size() > kMaxFrame + 1) {
+    auto envelope = QJsonObject::fromVariantMap(payload);
+    envelope["protocol"] = kProtocol;
+    envelope["type"] = attachment ? "attachment" : "message";
+    envelope["from"] = id_;
+    envelope["to"] = peerId;
+    envelope["messageId"] = messageId;
+    const auto bytes = frame(envelope);
+    if (bytes.size() > (attachment ? kMaxFrame : kMaxTextFrame) + 1) {
         setNotice(tr("The message is too long to send."));
         return false;
     }
     const auto address = peer->address;
     const auto port = peer->port;
     setNotice(QString{});
-    if (!recordMessage(peerId, messageId, text, true, "sending")) return false;
+    if (!recordMessage(peerId, messageId, payload, true, "sending")) return false;
 
     auto *socket = new QTcpSocket(this);
-    socket->setReadBufferSize(kMaxFrame + 2);
+    socket->setReadBufferSize(kMaxTextFrame + 2);
     ++activeOutbound_;
-    connect(socket, &QObject::destroyed, this, [this] { --activeOutbound_; });
+    if (attachment) ++activeAttachments_;
+    connect(socket, &QObject::destroyed, this, [this, attachment] {
+        --activeOutbound_;
+        if (attachment) --activeAttachments_;
+    });
     const auto completed = std::make_shared<bool>(false);
     const auto finish = [this, socket, completed, peerId, messageId](bool accepted) {
         if (*completed) return;
         *completed = true;
         updateDelivery(peerId, messageId, accepted ? "sent" : "failed");
-        if (!accepted && selected_ == peerId)
+        if (!accepted && active_ && selected_ == peerId)
             setNotice(tr("A message could not reach the other app. Check that it is still open."));
         socket->abort();
         socket->deleteLater();
@@ -416,7 +543,7 @@ bool PeerHub::send(const QString &message) {
     });
     connect(socket, &QTcpSocket::readyRead, this,
             [this, socket, pending = QByteArray{}, peerId, messageId, finish]() mutable {
-        const auto result = readFrame(socket, pending);
+        const auto result = readFrame(socket, pending, kMaxTextFrame);
         if (result == FrameStatus::Pending) return;
         const auto ack = result == FrameStatus::Ready ? decode(pending.chopped(1)) : QJsonObject{};
         finish(ack.value("protocol").toString() == kProtocol && ack.value("type").toString() == "ack"
@@ -425,7 +552,7 @@ bool PeerHub::send(const QString &message) {
     });
     connect(socket, &QTcpSocket::disconnected, this, [finish] { finish(false); });
     connect(socket, &QTcpSocket::errorOccurred, this, [finish](QAbstractSocket::SocketError) { finish(false); });
-    QTimer::singleShot(kSocketTimeoutMs, socket, [finish] { finish(false); });
+    QTimer::singleShot(attachment ? kAttachmentTimeoutMs : kSocketTimeoutMs, socket, [finish] { finish(false); });
     socket->connectToHost(address, port);
     return true;
 }

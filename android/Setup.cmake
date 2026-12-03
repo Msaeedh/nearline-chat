@@ -1,6 +1,14 @@
 # Include after defining NearlineChat and before Qt finalizes the target.
 include_guard(GLOBAL)
 if(ANDROID)
+    set(NEARLINE_ANDROID_OPENSSL_DIR "" CACHE PATH "Android OpenSSL 3 ABI-specific libraries")
+    foreach(ssl_lib IN ITEMS libcrypto_3.so libssl_3.so)
+        if(NOT EXISTS "${NEARLINE_ANDROID_OPENSSL_DIR}/${ssl_lib}")
+            message(FATAL_ERROR "Build Android OpenSSL using packaging/AndroidOpenSsl.sh and set NEARLINE_ANDROID_OPENSSL_DIR")
+        endif()
+        set_property(TARGET NearlineChat APPEND PROPERTY QT_ANDROID_EXTRA_LIBS
+            "${NEARLINE_ANDROID_OPENSSL_DIR}/${ssl_lib}")
+    endforeach()
     set_target_properties(NearlineChat PROPERTIES
         QT_ANDROID_PACKAGE_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}"
         QT_ANDROID_PACKAGE_NAME "com.saeed.nearlinechat"

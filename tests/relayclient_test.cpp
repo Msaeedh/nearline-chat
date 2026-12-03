@@ -1,0 +1,131 @@
+#include "relayclient.h"
+
+#include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QHostAddress>
+#include <QProcess>
+#include <QTcpServer>
+#include <QTemporaryDir>
+#include <QThread>
+
+#include <functional>
+
+namespace {
+bool await(const std::function<bool()> &condition, int timeout = 12000) {
+    QElapsedTimer clock;
+    clock.start();
+    while (!condition()) {
+        QCoreApplication::processEvents();
+        if (clock.elapsed() > timeout) return false;
+        QThread::msleep(12);
+    }
+    return true;
+}
+bool contains(const RelayClient &client, const QString &kind, const QString &text,
+              bool outgoing, const QString &payload = {}) {
+    for (const auto &row : client.messages()) {
+        const auto m = row.toMap();
+        if (m.value("kind").toString() == kind && m.value("text").toString() == text
+            && m.value("outgoing").toBool() == outgoing
+            && m.value("data").toString() == payload
+            && (!outgoing || m.value("delivery").toString() == QStringLiteral("accepted"))) return true;
+    }
+    return false;
+}
+QString onlinePeer(const RelayClient &client) {
+    for (const auto &row : client.peers()) {
+        const auto m = row.toMap();
+        if (m.value("online").toBool()) return m.value("id").toString();
+    }
+    return {};
+}
+}
+
+int main(int argc, char **argv) {
+    QCoreApplication app(argc, argv);
+    const auto args = app.arguments();
+    if (args.size() != 3) {
+        qCritical("Usage: NearlineRelayTest PYTHON RELAY_SCRIPT");
+        return 2;
+    }
+    QTemporaryDir tmp;
+    QFile config(tmp.filePath(QStringLiteral("rooms.json")));
+    if (!tmp.isValid() || !config.open(QIODevice::WriteOnly)) return 3;
+    const QString key = QStringLiteral("integration_47Pz8vYng20Gm6sCRaF91OwD");
+    config.write(QStringLiteral("{\"test-room\":\"%1\"}").arg(key).toUtf8());
+    config.close();
+
+    QTcpServer reserve;
+    if (!reserve.listen(QHostAddress::LocalHost, 0)) return 4;
+    const QString port = QString::number(reserve.serverPort());
+    const QUrl url(QStringLiteral("http://127.0.0.1:") + port);
+    reserve.close();
+    QProcess server;
+    const auto launch = [&] {
+        server.start(args.at(1), {args.at(2), QStringLiteral("--config"), config.fileName(),
+                                  QStringLiteral("--port"), port});
+        return server.waitForStarted(2000) && server.waitForReadyRead(2000)
+            && server.readAllStandardOutput().contains("Nearline relay listening");
+    };
+    const auto stop = [&] {
+        if (server.state() != QProcess::NotRunning) {
+            server.kill();
+            server.waitForFinished(2000);
+        }
+    };
+    const auto exercise = [&] {
+        if (!launch()) return 5;
+        RelayClient production;
+        if (production.connectToRelay(url, QStringLiteral("test-room"), key, QStringLiteral("No HTTP"))) return 6;
+        RelayClient denied(true);
+        if (!denied.connectToRelay(url, QStringLiteral("test-room"), QString(40, u'x'), QStringLiteral("Denied"))
+            || !await([&] { return denied.state() == QStringLiteral("rejected"); })) return 7;
+        RelayClient left(true), right(true);
+        if (!left.connectToRelay(url, QStringLiteral("test-room"), key, QStringLiteral("Mina"))
+            || !right.connectToRelay(url, QStringLiteral("test-room"), key, QStringLiteral("Saeed"))
+            || !await([&] { return !onlinePeer(left).isEmpty() && !onlinePeer(right).isEmpty(); })) return 8;
+        left.selectPeer(onlinePeer(left));
+        right.selectPeer(onlinePeer(right));
+        if (left.selectedPeerName() != QStringLiteral("Saeed") || right.selectedPeerName() != QStringLiteral("Mina"))
+            return 9;
+        const QString greeting = QString::fromUtf8("Hello! سلام");
+        const QString file = QStringLiteral("example.txt");
+        const QString fileData = QStringLiteral("UGhvdG9zCg==");
+        const QString voice = QStringLiteral("voice.wav");
+        // Relay transports encoded bytes opaquely; actual media encoding belongs to the audio recorder.
+        const QString voiceData = QStringLiteral("dm9pY2Utbm90ZQ==");
+        if (!left.send(greeting) || !right.sendPayload({{"kind", "file"}, {"name", file}, {"data", fileData}})
+            || !left.sendPayload({{"kind", "voice"}, {"name", voice}, {"data", voiceData}})
+            || left.sendPayload({{"kind", "file"}, {"name", QStringLiteral("../escape.txt")}, {"data", fileData}}))
+            return 10;
+        if (!await([&] {
+            return contains(right, QStringLiteral("text"), greeting, false)
+                && contains(left, QStringLiteral("text"), greeting, true)
+                && contains(left, QStringLiteral("file"), file, false, fileData)
+                && contains(right, QStringLiteral("file"), file, true, fileData)
+                && contains(right, QStringLiteral("voice"), voice, false, voiceData)
+                && contains(left, QStringLiteral("voice"), voice, true, voiceData);
+        })) return 11;
+        if (left.messages().size() != 3 || right.messages().size() != 3) return 12;
+        stop();
+        if (!await([&] { return left.state() == QStringLiteral("retrying")
+                               && right.state() == QStringLiteral("retrying"); })) return 13;
+        if (!onlinePeer(left).isEmpty() || left.send(QStringLiteral("Do not start offline"))) return 14;
+        if (!launch() || !await([&] {
+            return left.state() == QStringLiteral("online") && right.state() == QStringLiteral("online")
+                && !onlinePeer(left).isEmpty() && !onlinePeer(right).isEmpty();
+        })) return 15;
+        if (!right.send(QStringLiteral("Reconnected")) || !await([&] {
+            return contains(left, QStringLiteral("text"), QStringLiteral("Reconnected"), false);
+        })) return 16;
+        left.disconnectRelay();
+        if (!left.peers().isEmpty() || !left.messages().isEmpty() || left.state() != QStringLiteral("disconnected"))
+            return 17;
+        return 0;
+    };
+    const auto status = exercise();
+    stop();
+    if (status != 0) qCritical("Nearline relay integration failed at check %d", status);
+    return status;
+}

@@ -1,5 +1,7 @@
+#include "attachments.h"
 #include "peerhub.h"
 #include "preferences.h"
+#include "relayclient.h"
 
 #include <QCoreApplication>
 #include <QGuiApplication>
@@ -25,6 +27,9 @@ QString firstOnlinePeer(const PeerHub &hub) {
 }
 
 int main(int argc, char **argv) {
+#ifdef Q_OS_ANDROID
+    qputenv("ANDROID_OPENSSL_SUFFIX", "_3");
+#endif
     QGuiApplication app(argc, argv);
     const auto args = app.arguments();
     const int captureArg = args.indexOf(QStringLiteral("--capture"));
@@ -56,8 +61,12 @@ int main(int argc, char **argv) {
         previewPeer->setDisplayName(QStringLiteral("Mina"));
     }
     Preferences preferences;
+    RelayClient relay;
+    Attachments attachments;
     QQmlApplicationEngine engine;
-    engine.rootContext()->setContextProperty(QStringLiteral("mesh"), &mesh);
+    engine.rootContext()->setContextProperty(QStringLiteral("lanMesh"), &mesh);
+    engine.rootContext()->setContextProperty(QStringLiteral("relay"), &relay);
+    engine.rootContext()->setContextProperty(QStringLiteral("attachments"), &attachments);
     engine.rootContext()->setContextProperty(QStringLiteral("preferences"), &preferences);
     engine.load(QUrl(QStringLiteral("qrc:/nearline/qml/Main.qml")));
     if (engine.rootObjects().isEmpty()) return 1;

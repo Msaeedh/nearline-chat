@@ -1,0 +1,343 @@
+#!/usr/bin/env python3
+"""Invite-only, bounded in-memory HTTP relay; run behind a local HTTPS proxy."""
+import argparse
+import base64
+import binascii
+from dataclasses import dataclass, field
+import hashlib
+import hmac
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import re
+import socket
+import threading
+import time
+import unicodedata
+
+MAX_BODY = 8 * 1024 * 1024
+MAX_ATTACHMENT = 5 * 1024 * 1024
+MAX_ENCODED = ((MAX_ATTACHMENT + 2) // 3) * 4
+MAX_CURSOR = (1 << 53) - 1
+ROOM_QUEUE_BYTES = 16 * 1024 * 1024
+MAX_ROOMS = 8
+MAX_PEERS = 16
+MAX_OUTBOX = 4
+MAX_ROOM_QUEUE = 256
+MAX_RECIPIENT_QUEUE = 40
+MAX_DEDUP = 1536
+MESSAGE_TTL = 10 * 60
+MEMBER_TTL = 20 * 60
+PRESENCE_TTL = 10
+MIN_SYNC_INTERVAL = 0.6
+ROOM_RE = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
+TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{32,128}\Z")
+ID_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
+
+
+class RequestError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+def digest(secret):
+    return hashlib.sha256(secret.encode("ascii")).digest()
+
+
+def checked(value, regexp):
+    return isinstance(value, str) and regexp.fullmatch(value) is not None
+
+
+def clean(value, maxlen, *, multiline=False):
+    return isinstance(value, str) and len(value) <= maxlen and all(
+        unicodedata.category(c) not in {"Cc", "Cs"} or (multiline and c in "\n\r\t")
+        for c in value
+    )
+
+
+def parse_item(obj, sender):
+    if not isinstance(obj, dict):
+        raise RequestError(400, "Invalid message")
+    mid, to, kind = (obj.get(k) for k in ("id", "to", "kind"))
+    msg, label, data = (obj.get(k, "") for k in ("text", "name", "data"))
+    if not checked(mid, ID_RE) or not checked(to, ID_RE) or to == sender:
+        raise RequestError(400, "Invalid message or recipient")
+    if kind == "text":
+        if not clean(msg, 2000, multiline=True) or not msg.strip() or label != "" or data != "":
+            raise RequestError(400, "Invalid text message")
+    elif kind in ("file", "voice"):
+        if (msg != "" or not clean(label, 160) or not label.strip() or label in (".", "..")
+                or "/" in label or "\\" in label or not isinstance(data, str) or not data):
+            raise RequestError(400, "Invalid attachment")
+        if len(data) > MAX_ENCODED:
+            raise RequestError(413, "Attachment exceeds 5 MiB")
+        try:
+            decoded = base64.b64decode(data, validate=True)
+        except (ValueError, binascii.Error):
+            raise RequestError(400, "Invalid attachment encoding") from None
+        if not decoded or len(decoded) > MAX_ATTACHMENT:
+            raise RequestError(413, "Attachment exceeds 5 MiB")
+        if base64.b64encode(decoded).decode("ascii") != data:
+            raise RequestError(400, "Invalid attachment encoding")
+    else:
+        raise RequestError(400, "Unsupported message kind")
+    return {"id": mid, "to": to, "from": sender, "kind": kind, "text": msg, "name": label, "data": data}
+
+
+@dataclass
+class Member:
+    key_hash: bytes
+    name: str
+    seen: float
+
+
+@dataclass
+class Draft:
+    value: dict
+    added: float
+    size: int
+
+
+@dataclass
+class Room:
+    secret_hash: bytes
+    seq: int
+    members: dict = field(default_factory=dict)
+    queue: list = field(default_factory=list)
+    recent: dict = field(default_factory=dict)
+    queue_size: int = 0
+
+    def trim(self, now, member=None, cursor=0):
+        self.members = {k: v for k, v in self.members.items() if now - v.seen < MEMBER_TTL}
+        self.recent = {k: v for k, v in self.recent.items() if now - v[0] < MESSAGE_TTL}
+        self.queue = [m for m in self.queue if now - m.added < MESSAGE_TTL
+                      and not (m.value["to"] == member and m.value["seq"] <= cursor)]
+        self.queue_size = sum(m.size for m in self.queue)
+
+
+class Relay:
+    def __init__(self, config, clock=time.monotonic):
+        start = time.time_ns() // 1_000_000 * 1024
+        self.rooms = {name: Room(digest(token), start) for name, token in config.items()}
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.unknown = bytes(32)
+
+    def expire(self):
+        with self.lock:
+            now = self.clock()
+            for room in self.rooms.values():
+                room.trim(now)
+
+    def sync(self, body):
+        if not isinstance(body, dict):
+            raise RequestError(400, "Expected a JSON object")
+        room, token, identity, key, name, cursor, outgoing = (
+            body.get(k) for k in ("room", "token", "id", "key", "name", "cursor", "outbox")
+        )
+        if (not checked(room, ROOM_RE) or not checked(token, TOKEN_RE)
+                or not checked(identity, ID_RE) or not checked(key, TOKEN_RE)
+                or not clean(name, 48) or not name.strip()
+                or type(cursor) is not int or not 0 <= cursor <= MAX_CURSOR
+                or not isinstance(outgoing, list) or len(outgoing) > MAX_OUTBOX):
+            raise RequestError(400, "Invalid sync request")
+        r = self.rooms.get(room)
+        match = hmac.compare_digest(digest(token), r.secret_hash if r else self.unknown)
+        if not r or not match:
+            raise RequestError(403, "Invalid room or invite token")
+        key_hash = digest(key)
+        out = [parse_item(msg, identity) for msg in outgoing]
+        if len({msg["id"] for msg in out}) != len(out):
+            raise RequestError(400, "Duplicate message in request")
+
+        with self.lock:
+            now = self.clock()
+            # A process restart can invalidate an old cursor. An ahead-of-server
+            # cursor must never delete queued data or skip everyone else's sync.
+            reset = cursor > r.seq
+            cursor = 0 if reset else cursor
+            r.trim(now)
+            member = r.members.get(identity)
+            if member:
+                if not hmac.compare_digest(key_hash, member.key_hash):
+                    raise RequestError(409, "Device identity is already in use")
+                if now - member.seen < MIN_SYNC_INTERVAL:
+                    raise RequestError(429, "Sync too frequent")
+            elif len(r.members) == MAX_PEERS:
+                raise RequestError(503, "This room has reached its device limit")
+            r.trim(now, identity, cursor)
+            r.members[identity] = Member(key_hash, name.strip(), now)
+            accepted, rejected = [], []
+            for item in out:
+                rid = item["to"]
+                dedup = (identity, item["id"])
+                prior = r.recent.get(dedup)
+                if prior:
+                    if prior[1] == rid:
+                        accepted.append(item["id"])
+                    else:
+                        rejected.append(item["id"])
+                    continue
+                size = len(item["data"]) + 8192
+                if rid not in r.members:
+                    rejected.append(item["id"])
+                    continue
+                if (len(r.queue) >= MAX_ROOM_QUEUE
+                        or len(r.recent) >= MAX_DEDUP or r.queue_size + size > ROOM_QUEUE_BYTES
+                        or sum(m.value["to"] == rid for m in r.queue) >= MAX_RECIPIENT_QUEUE):
+                    continue
+                r.seq += 1
+                item["seq"] = r.seq
+                r.queue.append(Draft(item, now, size))
+                r.queue_size += size
+                r.recent[dedup] = (now, rid)
+                accepted.append(item["id"])
+            pending = []
+            size = 0
+            through = r.seq
+            for m in r.queue:
+                if m.value["to"] == identity and m.value["seq"] > cursor:
+                    if size + m.size > MAX_BODY - 65536 or len(pending) >= 24:
+                        through = pending[-1]["seq"]
+                        break
+                    size += m.size
+                    pending.append({k: v for k, v in m.value.items() if k != "to"})
+            peers = [{"id": peerid, "name": peer.name, "online": now - peer.seen < PRESENCE_TTL}
+                     for peerid, peer in r.members.items() if peerid != identity]
+            return {"peers": peers, "messages": pending, "cursor": through, "cursorReset": reset,
+                    "accepted": accepted, "rejected": rejected}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        # Keep invite tokens, request contents and device metadata out of logs.
+        pass
+
+    def do_GET(self):
+        if self.path == "/healthz":
+            self.reply(200, {"ok": True})
+        else:
+            self.reply(404, {"error": "Not found"})
+
+    def do_POST(self):
+        if self.path != "/v1/sync":
+            self.reply(404, {"error": "Not found"})
+            return
+        try:
+            lengths = self.headers.get_all("Content-Length", [])
+            if self.headers.get("Transfer-Encoding") or len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,12}", lengths[0]):
+                raise RequestError(400, "Invalid content length")
+            length = int(lengths[0])
+            if not 0 < length <= MAX_BODY:
+                raise RequestError(413, "Request exceeds 8 MiB")
+            if self.headers.get_content_type() != "application/json":
+                raise RequestError(415, "Expected application/json")
+            raw = self.rfile.read(length)
+            if len(raw) != length:
+                raise RequestError(400, "Incomplete body")
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+            except (UnicodeError, ValueError, RecursionError):
+                raise RequestError(400, "Invalid JSON") from None
+            self.reply(200, self.server.relay.sync(payload))
+        except RequestError as exc:
+            self.reply(exc.status, {"error": str(exc)})
+        except (TimeoutError, ConnectionError):
+            self.close_connection = True
+
+    def reply(self, status, body):
+        encoded = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        if len(encoded) > MAX_BODY:
+            status = 503
+            encoded = b'{"error":"Reply would exceed 8 MiB"}'
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(encoded)
+        except (TimeoutError, ConnectionError):
+            pass
+        self.close_connection = True
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 24
+
+    def __init__(self, address, relay):
+        self.relay = relay
+        # Bound worker stacks, concurrent uploads and partially sent bodies.
+        self.slots = threading.BoundedSemaphore(6)
+        self.next_cleanup = time.monotonic() + 15
+        super().__init__(address, Handler)
+
+    def service_actions(self):
+        if time.monotonic() >= self.next_cleanup:
+            self.relay.expire()
+            self.next_cleanup = time.monotonic() + 15
+
+    def get_request(self):
+        conn, addr = super().get_request()
+        conn.settimeout(8)
+        return conn, addr
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(blocking=False):
+            try:
+                request.settimeout(0.25)
+                request.sendall(b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+            except socket.error:
+                pass
+            finally:
+                self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
+
+def load_config(path):
+    if path.stat().st_size > 8192:
+        raise ValueError("configuration exceeds 8 KiB")
+    entries = json.loads(path.read_text(encoding="utf-8"))
+    if (not isinstance(entries, dict) or not 1 <= len(entries) <= MAX_ROOMS
+            or not all(checked(k, ROOM_RE) and checked(v, TOKEN_RE) for k, v in entries.items())
+            or len(set(entries.values())) != len(entries)):
+        raise ValueError("provide 1–8 named rooms with distinct 32–128 character URL-safe tokens")
+    return entries
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, required=True, help="private JSON room-to-token mapping")
+    parser.add_argument("--port", type=int, default=8765, help="loopback TCP port (default: 8765)")
+    args = parser.parse_args()
+    if not 1 <= args.port <= 65535:
+        parser.error("port must be 1–65535")
+    try:
+        config = load_config(args.config)
+    except (OSError, ValueError, RecursionError):
+        parser.error("cannot read private room config; expected a JSON object of valid room/token pairs")
+    with Server(("127.0.0.1", args.port), Relay(config)) as server:
+        print(f"Nearline relay listening on 127.0.0.1:{args.port}", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    main()

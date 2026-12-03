@@ -14,6 +14,7 @@
 
 class PeerHub final : public QObject {
     Q_OBJECT
+    Q_PROPERTY(bool active READ active WRITE setActive NOTIFY activeChanged)
     Q_PROPERTY(QString displayName READ displayName WRITE setDisplayName NOTIFY displayNameChanged)
     Q_PROPERTY(QVariantList peers READ peers NOTIFY peersChanged)
     Q_PROPERTY(QVariantList messages READ messages NOTIFY messagesChanged)
@@ -34,6 +35,8 @@ public:
 
     explicit PeerHub(QObject *parent = nullptr);
     explicit PeerHub(DiscoveryOptions options, QObject *parent = nullptr);
+    bool active() const { return active_; }
+    void setActive(bool active);
     QString displayName() const { return displayName_; }
     void setDisplayName(const QString &name);
     QVariantList peers() const;
@@ -45,9 +48,11 @@ public:
 
     Q_INVOKABLE void selectPeer(const QString &id);
     Q_INVOKABLE bool send(const QString &message);
+    Q_INVOKABLE bool sendPayload(const QVariantMap &payload);
     Q_INVOKABLE void refresh();
 
 signals:
+    void activeChanged();
     void displayNameChanged();
     void peersChanged();
     void messagesChanged();
@@ -62,14 +67,18 @@ private:
         quint16 port = 0;
         qint64 seen = 0;
         bool online = false;
+        bool canAttach = false;
         QVariantList messages;
     };
     void broadcast();
     void receiveDiscovery();
     void expirePeers();
     void receiveConnections();
-    bool recordMessage(const QString &peerId, const QString &messageId, const QString &text,
+    bool recordMessage(const QString &peerId, const QString &messageId, const QVariantMap &payload,
                        bool outgoing, const QString &delivery);
+    bool sendPacket(const QVariantMap &payload);
+    void pruneAttachments();
+    void removeAttachmentBytes(const QVariant &entry);
     void updateDelivery(const QString &peerId, const QString &messageId, const QString &delivery);
     void setNotice(const QString &notice);
     bool listen();
@@ -84,6 +93,10 @@ private:
     QString displayName_;
     QString selected_;
     QString notice_;
+    bool active_ = true;
+    int activeAttachments_ = 0;
+    quint64 sequence_ = 0;
+    qsizetype attachmentHistoryBytes_ = 0;
     int activeInbound_ = 0;
     int activeOutbound_ = 0;
 };

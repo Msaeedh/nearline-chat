@@ -1,15 +1,17 @@
 # Nearline Chat: feature decisions
 
-Nearline is for the moment when two people on the same local network want to send a quick message. Both open the app, choose a name, and choose a person from Nearby. No room owner, sign-up, or address entry is needed.
+Keep the common case small: open Nearline, choose someone, send. Settings progressively reveal network and input options without putting infrastructure into the composer.
 
 | Idea | Decision | Why |
 | --- | --- | --- |
-| Discover nearby people automatically | Build now | Finding a person should be easier than finding an IP address. |
-| Direct conversations | Build now | Start with one clear interaction instead of adding rooms and membership. |
-| Names, presence and rediscovery | Build now | People need to know who's nearby and what to do if they don't see anyone. |
-| Day and night modes with accent palettes | Build now | Let users tune contrast and color without changing how the app works. |
-| Split view on desktop, one view at a time on phones | Build now | Side-by-side controls work on wide screens; small screens need room for the conversation and keyboard. |
-| Shared history, file drops and groups | Later | These require storage, limits and more decisions about what is shared. |
-| Cross-network messaging, encrypted identities and QR pairing | Later | Internet messaging needs an explicit trust and routing design. Nearline does not claim chat privacy on an untrusted network. |
+| Automatic LAN discovery and one-to-one chat | Keep | Same-network users should not need accounts, a host, or manual addresses. |
+| Pull chat input above the mobile keyboard | Build | Seeing the current draft and send action matters more than decorative space. |
+| Manual files and recorded voice notes | Build | Useful without building a media gallery. Keep previews explicit, transfers bounded and saves opt-in. |
+| Private Internet relay | Build | One outbound HTTPS connection path per client works across typical NATs without user port forwarding. Keep the relay operator and trust trade-off explicit. |
+| Reconnect and short offline grace | Build | A switched or dropped network should recover while the app is open. Do not equate server acceptance with a read receipt. |
+| Theme, palette, reduced motion, and Enter behavior | Build | Personal control without changing the app's basic flow. |
+| Background notifications and permanent inbox | Later | Android needs a foreground or push delivery strategy and a real retention model. Polling while open is not background delivery. |
+| End-to-end encryption and verified contacts | Later | Requires authenticated identity, recovery and key management. TLS to a relay does not provide it. |
+| Invite links/QR, group chat, and voice calls | Later | Valuable after getting one-to-one text, media and owner-operated rooms right. |
 
-The first run should take three steps: open the app on two devices connected to the same Wi-Fi or LAN, choose a display name, and tap the other person. Guest Wi-Fi often isolates devices. Use a trusted network; the app does not contact an external service.
+The primary trust boundary is the choice between a trusted local network and a trusted relay operator. Do not auto-discover public rooms or upload incoming files automatically.

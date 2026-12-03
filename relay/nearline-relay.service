@@ -1,0 +1,19 @@
+[Unit]
+Description=Nearline Chat invite-only relay
+After=network.target
+
+[Service]
+Type=simple
+User=nearline
+Group=nearline
+ExecStart=/usr/bin/python3 -B /opt/nearline/nearline_relay.py --config /etc/nearline/rooms.json
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

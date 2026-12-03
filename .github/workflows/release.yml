@@ -68,6 +68,7 @@ jobs:
           host: windows
           target: desktop
           arch: win64_msvc2022_64
+          modules: qtmultimedia
           aqtversion: '==3.3.*'
           cache: true
       - name: Build, deploy dependencies, and smoke-test the portable folder
@@ -119,8 +120,19 @@ jobs:
           version: ${{ env.QT_VERSION }}
           target: android
           arch: android_arm64_v8a
+          modules: qtmultimedia
           aqtversion: '==3.3.*'
           cache: true
+      - name: Build Android TLS libraries from pinned OpenSSL source
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v patchelf >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends patchelf
+          fi
+          NEARLINE_OPENSSL_JOBS=4 bash packaging/AndroidOpenSsl.sh "$RUNNER_TEMP/nearline-openssl"
+          printf 'NEARLINE_ANDROID_OPENSSL_DIR=%s/nearline-openssl\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Build and verify the debug-signed APK
         shell: bash
         env:

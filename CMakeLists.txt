@@ -1,19 +1,20 @@
 cmake_minimum_required(VERSION 3.21)
-project(NearlineChat VERSION 0.1.1 LANGUAGES CXX)
+project(NearlineChat VERSION 0.2.0 LANGUAGES CXX)
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network Multimedia QuickDialogs2)
 qt_standard_project_setup(REQUIRES 6.8)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-add_library(nearline-network STATIC src/peerhub.cpp src/peerhub.h)
+add_library(nearline-network STATIC src/peerhub.cpp src/peerhub.h src/relayclient.cpp src/relayclient.h)
 target_link_libraries(nearline-network PUBLIC Qt6::Core Qt6::Network)
 target_include_directories(nearline-network PUBLIC src)
 target_compile_features(nearline-network PUBLIC cxx_std_17)
 
-qt_add_executable(NearlineChat MANUAL_FINALIZATION src/main.cpp src/preferences.h)
-target_link_libraries(NearlineChat PRIVATE nearline-network Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2)
+qt_add_executable(NearlineChat MANUAL_FINALIZATION src/main.cpp src/preferences.h src/attachments.cpp src/attachments.h)
+target_link_libraries(NearlineChat PRIVATE nearline-network Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2
+    Qt6::Multimedia Qt6::QuickDialogs2)
 set_target_properties(NearlineChat PROPERTIES WIN32_EXECUTABLE ON MACOSX_BUNDLE ON)
 file(GLOB_RECURSE nearline_qml CONFIGURE_DEPENDS
     RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "qml/*.qml" "qml/*.js" "qml/*.svg" "qml/*.png" "qml/qmldir")
@@ -41,4 +42,19 @@ if(BUILD_TESTING AND NOT ANDROID)
     set_tests_properties(nearline-qml-window PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 15)
     set_tests_properties(nearline-peer-exchange PROPERTIES TIMEOUT 20)
+    find_package(Python3 3.10 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_executable(NearlineRelayTest tests/relayclient_test.cpp)
+        target_link_libraries(NearlineRelayTest PRIVATE nearline-network)
+        if(MSVC)
+            target_compile_options(NearlineRelayTest PRIVATE /utf-8)
+        endif()
+        add_test(NAME nearline-relay-client COMMAND NearlineRelayTest
+            "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/relay/nearline_relay.py")
+        add_test(NAME nearline-relay-server COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/relay/test_relay.py")
+        set_tests_properties(nearline-relay-client nearline-relay-server
+            PROPERTIES TIMEOUT 60 ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
+    endif()
+
 endif()
