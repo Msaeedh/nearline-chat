@@ -22,10 +22,10 @@ export PATH="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
 ./Configure android-arm64 -D__ANDROID_API__=28 shared no-tests \
     -Wl,-z,max-page-size=16384
 make -j"${NEARLINE_OPENSSL_JOBS:-2}" build_libs
-cp "libcrypto.so.3" "$out/libcrypto_3.so"
-cp "libssl.so.3" "$out/libssl_3.so"
+cp "libcrypto.so" "$out/libcrypto_3.so"
+cp "libssl.so" "$out/libssl_3.so"
 patchelf --set-soname libcrypto_3.so "$out/libcrypto_3.so"
-patchelf --set-soname libssl_3.so --replace-needed libcrypto.so.3 libcrypto_3.so "$out/libssl_3.so"
+patchelf --set-soname libssl_3.so --replace-needed libcrypto.so libcrypto_3.so "$out/libssl_3.so"
 test "$(patchelf --print-soname "$out/libcrypto_3.so")" = libcrypto_3.so
 test "$(patchelf --print-soname "$out/libssl_3.so")" = libssl_3.so
 patchelf --print-needed "$out/libssl_3.so" | grep -Fx libcrypto_3.so
