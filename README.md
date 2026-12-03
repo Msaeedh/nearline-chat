@@ -4,6 +4,16 @@
 
 On the same Wi-Fi, Nearline finds other people automatically. Nobody has to host, sign in, or look up an IP address. For people on different networks, connect to the same optional HTTPS relay room. Nearline is a separate project inspired by [ChatRoom](https://github.com/Msaeedh/Sample-projects/tree/master/ChatRoom), which stays separate and unchanged.
 
+## Downloads and release history
+
+[**Download the latest published version**](https://github.com/Msaeedh/nearline-chat/releases/latest). Open **Assets** for the Android ARM64 APK, Windows x64 ZIP, or the SHA-256 files.
+
+| Version | Changes |
+| --- | --- |
+| **v0.2.0** | Voice notes and file sharing, invite-only Internet rooms with reconnect, an Android keyboard-aware composer, and expanded connection, appearance, and chat settings. [Server setup](docs/relay.md). |
+| [**v0.1.1**](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.1.1) | Android patch to reserve space for the system status and navigation bars. |
+| [**v0.1.0**](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.1.0) | First release: automatic LAN discovery, direct text chat, light and dark modes, and three palettes. |
+
 ## See it in action
 
 | Compact chat · Files and voice | Compact settings · Appearance |
