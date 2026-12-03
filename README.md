@@ -12,7 +12,7 @@ On the same Wi-Fi, Nearline finds other people automatically. Nobody has to host
 
 | Version | Changes |
 | --- | --- |
-| **v0.3.0** | Custom Nearline launcher icon and a permanent Android release signing setup. Upgrading from a debug-signed APK requires a one-time reinstall. |
+| **v0.3.0** | Custom Nearline launcher icon for Android and Windows. This Android preview uses debug signing, not a permanent key. |
 | [**v0.2.0**](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.2.0) | Voice notes and file sharing, invite-only Internet rooms with reconnect, an Android keyboard-aware composer, and expanded connection, appearance, and chat settings. [Server setup](docs/relay.md). |
 | [**v0.1.1**](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.1.1) | Android patch to reserve space for the system status and navigation bars. |
 | [**v0.1.0**](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.1.0) | First release: automatic LAN discovery, direct text chat, light and dark modes, and three palettes. |

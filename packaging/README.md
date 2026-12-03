@@ -2,7 +2,7 @@
 
 The **Package Nearline Chat** workflow builds both binaries on GitHub-hosted runners. For a test build, run it manually using **Actions → Package Nearline Chat → Run workflow** and leave **Publish** off. Preview artifacts are separate from releases.
 
-Before publishing Android, complete the [one-time owner signing setup](../docs/android-signing.md). To publish the current version after setup, manually run the workflow on `master` with **Publish** on. For a later release, update [release-version.txt](release-version.txt) on `master` and the CMake project version in the same commit, or push a matching version tag. The publishing job runs only after both platform builds succeed and the Android APK is signed with the pinned release certificate. Missing credentials block publication rather than shipping a different signing key.
+Before publishing Android, complete the [one-time owner signing setup](../docs/android-signing.md). To publish the current version after setup, manually run the workflow on `master` with **Publish** on. To publish a debug-signed GitHub prerelease, update [release-version.txt](release-version.txt) on `master` and the CMake project version in the same commit. A matching version tag or an explicit manual Publish run selects permanent signing instead. The publishing job runs only after both platform builds succeed and the Android APK is signed with the pinned release certificate. Missing credentials block publication rather than shipping a different signing key.
 
 ## Windows x64 portable ZIP
 

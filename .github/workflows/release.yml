@@ -28,6 +28,7 @@ jobs:
     outputs:
       label: ${{ steps.version.outputs.label }}
       release: ${{ steps.version.outputs.release }}
+      release_kind: ${{ steps.version.outputs.release_kind }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -39,14 +40,20 @@ jobs:
         run: |
           set -euo pipefail
           release_event=false
+          release_kind=none
           label="preview-${GITHUB_SHA:0:12}"
           if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
             label="$GITHUB_REF_NAME"
             release_event=true
+            release_kind=signed
           elif [[ "$GITHUB_REF" == refs/heads/master ]] &&
                [[ "$GITHUB_EVENT_NAME" == push || "$REQUEST_PUBLISH" == true ]]; then
             label="$(cat packaging/release-version.txt)"
             release_event=true
+            release_kind=signed
+            if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+              release_kind=preview
+            fi
           elif [[ "$REQUEST_PUBLISH" == true ]]; then
             echo "Manual publication is allowed only from master." >&2
             exit 2
@@ -63,7 +70,7 @@ jobs:
               exit 2
             fi
           fi
-          printf 'label=%s\nrelease=%s\n' "$label" "$release_event" >> "$GITHUB_OUTPUT"
+          printf 'label=%s\nrelease=%s\nrelease_kind=%s\n' "$label" "$release_event" "$release_kind" >> "$GITHUB_OUTPUT"
 
   windows:
     needs: version
@@ -149,7 +156,7 @@ jobs:
         shell: bash
         env:
           PACKAGE_VERSION: ${{ needs.version.outputs.label }}
-          NEARLINE_ANDROID_PACKAGE_KIND: ${{ needs.version.outputs.release == 'true' && 'unsigned' || 'preview' }}
+          NEARLINE_ANDROID_PACKAGE_KIND: ${{ needs.version.outputs.release_kind == 'signed' && 'unsigned' || 'preview' }}
           QT_ANDROID_ROOT: ${{ steps.qt.outputs.qt-root-dir }}
           QT_HOST_PATH: ${{ steps.qt.outputs.qt-host-path }}
         run: bash packaging/AndroidPreview.sh "$PACKAGE_VERSION"
@@ -161,7 +168,7 @@ jobs:
           retention-days: 10
 
   sign-android:
-    if: needs.version.outputs.release == 'true'
+    if: needs.version.outputs.release_kind == 'signed'
     needs: [version, android]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -210,7 +217,7 @@ jobs:
           retention-days: 10
 
   publish:
-    if: needs.version.outputs.release == 'true'
+    if: needs.version.outputs.release_kind == 'signed'
     needs: [version, windows, sign-android]
     concurrency:
       group: nearline-publish
@@ -244,6 +251,7 @@ jobs:
           - **Android arm64:** installable APK signed with the permanent Nearline release certificate. If upgrading a legacy debug-signed preview (v0.2.0 or earlier), Android requires a one-time uninstall, which clears local app settings. Later signed builds can update in place.
           - Verify each download against its adjacent SHA-256 file. See the repository's packaging instructions and third-party notices for the build and dependency details.
           NOTES
+          printf '\nBuild pipeline: %s/%s/actions/runs/%s\n' "$GITHUB_SERVER_URL" "$GH_REPO" "$GITHUB_RUN_ID" >> notes.md
           if draft="$(gh release view "$VERSION_LABEL" --json isDraft --jq .isDraft 2>/dev/null)"; then
             if [[ "$draft" == true ]]; then
               echo "A draft already exists for $VERSION_LABEL. Review it rather than replacing it automatically." >&2
@@ -285,3 +293,60 @@ jobs:
           fi
           gh release create "$VERSION_LABEL" "$windows" "$windows.sha256" "$android" "$android.sha256" \
             --title "Nearline Chat $VERSION_LABEL" --notes-file notes.md "${options[@]}"
+
+  publish-preview:
+    if: ${{ !cancelled() && needs.version.outputs.release_kind == 'preview' && needs.android.result == 'success' }}
+    needs: [version, android, windows]
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: nearline-publish
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: nearline-android-candidate
+          path: packages
+      - if: needs.windows.result == 'success'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: nearline-windows
+          path: packages
+      - name: Publish the verified preview only
+        shell: bash
+        working-directory: packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION_LABEL: ${{ needs.version.outputs.label }}
+          WINDOWS_RESULT: ${{ needs.windows.result }}
+        run: |
+          set -euo pipefail
+          android="NearlineChat-$VERSION_LABEL-android-arm64-preview.apk"
+          windows="NearlineChat-$VERSION_LABEL-windows-x64.zip"
+          sha256sum --strict --check "$android.sha256"
+          assets=("$android" "$android.sha256")
+          if [[ "$WINDOWS_RESULT" == success ]]; then
+            sha256sum --strict --check "$windows.sha256"
+            assets+=("$windows" "$windows.sha256")
+          fi
+          if gh release view "$VERSION_LABEL" >/dev/null 2>&1; then
+            echo "Release $VERSION_LABEL already exists; leaving it unchanged."
+            exit 0
+          fi
+          ref_count="$(gh api "repos/$GH_REPO/git/matching-refs/tags/$VERSION_LABEL" --jq "[.[] | select(.ref == \"refs/tags/$VERSION_LABEL\")] | length")"
+          options=(--target "$GITHUB_SHA")
+          if [[ "$ref_count" == 1 ]]; then
+            tagged_sha="$(gh api "repos/$GH_REPO/commits/$VERSION_LABEL" --jq .sha)"
+            [[ "$tagged_sha" == "$GITHUB_SHA" ]] || { echo "Tag $VERSION_LABEL points elsewhere." >&2; exit 1; }
+            options=(--verify-tag)
+          fi
+          cat > notes.md <<'NOTES'
+          Android ARM64 preview with the custom Nearline launcher icon. The APK uses Android's debug signing, not a permanent production key. If upgrading a preview signed by a different debug key, uninstall the old preview first; this clears local settings.
+
+          Windows x64 is included when its build and startup check pass.
+          NOTES
+          printf '\nBuild pipeline: %s/%s/actions/runs/%s\n' "$GITHUB_SERVER_URL" "$GH_REPO" "$GITHUB_RUN_ID" >> notes.md
+          gh release create "$VERSION_LABEL" "${assets[@]}" "${options[@]}" --prerelease \
+            --title "Nearline Chat $VERSION_LABEL Preview" --notes-file notes.md

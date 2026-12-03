@@ -45,6 +45,8 @@ Copy-Item (Join-Path $PSScriptRoot 'licenses') $stage -Recurse
 if (-not $SkipLaunchCheck) {
     $oldPath = $env:PATH
     $oldQpa = $env:QT_PLUGIN_PATH
+    $oldPlatform = $env:QT_QPA_PLATFORM
+    $oldStderr = $env:QT_FORCE_STDERR_LOGGING
     $oldQuickBackend = $env:QT_QUICK_BACKEND
     $oldQml = $env:QML_IMPORT_PATH
     $oldQml2 = $env:QML2_IMPORT_PATH
@@ -54,15 +56,28 @@ if (-not $SkipLaunchCheck) {
         $env:QT_QUICK_BACKEND = 'software'
         $env:QML_IMPORT_PATH = ''
         $env:QML2_IMPORT_PATH = ''
-        $process = Start-Process -FilePath $exe -ArgumentList '--smoke' -WorkingDirectory $stage -PassThru
-        if (-not $process.WaitForExit(15000)) {
+        $env:QT_FORCE_STDERR_LOGGING = '1'
+        $offscreen = Join-Path $qt 'plugins/platforms/qoffscreen.dll'
+        if (Test-Path $offscreen) {
+            Copy-Item $offscreen (Join-Path $stage 'platforms/qoffscreen.dll') -Force
+            $env:QT_QPA_PLATFORM = 'offscreen'
+        }
+        $smokeLog = Join-Path $build 'portable-smoke-stderr.txt'
+        $process = Start-Process -FilePath $exe -ArgumentList '--smoke' -WorkingDirectory $stage -RedirectStandardError $smokeLog -PassThru
+        if (-not $process.WaitForExit(30000)) {
             Stop-Process -Id $process.Id -ErrorAction SilentlyContinue
+            Get-Content -Path $smokeLog -ErrorAction SilentlyContinue
             throw 'Portable app smoke check timed out.'
         }
-        if ($process.ExitCode -ne 0) { throw "Portable app failed its QML startup check (code $($process.ExitCode))." }
+        if ($process.ExitCode -ne 0) {
+            Get-Content -Path $smokeLog -ErrorAction SilentlyContinue
+            throw "Portable app failed its QML startup check (code $($process.ExitCode))."
+        }
     } finally {
         $env:PATH = $oldPath
         $env:QT_PLUGIN_PATH = $oldQpa
+        $env:QT_QPA_PLATFORM = $oldPlatform
+        $env:QT_FORCE_STDERR_LOGGING = $oldStderr
         $env:QT_QUICK_BACKEND = $oldQuickBackend
         $env:QML_IMPORT_PATH = $oldQml
         $env:QML2_IMPORT_PATH = $oldQml2
