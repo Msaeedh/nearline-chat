@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="NearlineTheme" parent="@style/NearlineBaseTheme">
+        <!-- Qt 6.8 does not expose safe-area margins for edge-to-edge windows. -->
+        <item name="android:windowOptOutEdgeToEdgeEnforcement">true</item>
+    </style>
+</resources>

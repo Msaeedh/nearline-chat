@@ -10,6 +10,11 @@ if(ANDROID)
         QT_QML_ROOT_PATH "${CMAKE_CURRENT_LIST_DIR}/../qml"
     )
     if(PROJECT_VERSION)
-        set_property(TARGET NearlineChat PROPERTY QT_ANDROID_VERSION_NAME "${PROJECT_VERSION}")
+        math(EXPR _nearline_version_code
+            "${PROJECT_VERSION_MAJOR} * 1000000 + ${PROJECT_VERSION_MINOR} * 1000 + ${PROJECT_VERSION_PATCH}")
+        set_target_properties(NearlineChat PROPERTIES
+            QT_ANDROID_VERSION_NAME "${PROJECT_VERSION}"
+            QT_ANDROID_VERSION_CODE "${_nearline_version_code}")
+        unset(_nearline_version_code)
     endif()
 endif()

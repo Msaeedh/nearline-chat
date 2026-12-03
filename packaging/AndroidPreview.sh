@@ -44,6 +44,12 @@ badging="$("$build_tools/aapt" dump badging "$apk")"
 grep -q "^package: name='com.saeed.nearlinechat'" <<< "$badging"
 grep -q "^uses-permission: name='android.permission.INTERNET'" <<< "$badging"
 grep -q "^launchable-activity: " <<< "$badging"
+if ! [[ "$badging" == *"versionName='${version#v}'"* ]] && [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "The APK versionName does not match $version." >&2
+    exit 1
+fi
+resources="$("$build_tools/aapt2" dump resources "$apk")"
+grep -Fq 'style/NearlineTheme' <<< "$resources"
 grep -Eq "^native-code: 'arm64-v8a'[[:space:]]*$" <<< "$badging"
 entries="$(unzip -Z1 "$apk")"
 grep -q '^lib/arm64-v8a/libQt6Quick_' <<< "$entries"
