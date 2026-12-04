@@ -1,0 +1,796 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+Popup {
+    id: sheet
+    required property var appWindow
+    required property var roomHub
+    required property var localMesh
+    required property var prefs
+    required property var alertCenter
+    required property var inviteTools
+    property var host: null
+
+    property int category: -1
+    property string connectionPage: "main"
+    property bool attempted: false
+    property string feedback: ""
+    property bool feedbackIsError: false
+    readonly property bool wide: width >= 610
+    readonly property color surface: "#101814"
+    readonly property color panel: "#18241f"
+    readonly property color line: "#34473e"
+    readonly property color titleInk: "#f0f7f1"
+    readonly property color quietInk: "#bacbc1"
+    readonly property color red: "#ff9f9e"
+    readonly property color highlight: prefs.paletteName === "ember" ? "#ffc298" :
+                                       prefs.paletteName === "iris" ? "#d6c1ff" : "#a8e7c1"
+    readonly property var hostedMembership: host && host.active ? roomHub.roomList.find(function(room) {
+        return room.address === sheet.host.address && room.room === sheet.host.room
+    }) || null : null
+    readonly property var categories: [
+        {title: "Appearance", detail: "Theme, palette and motion", test: "appearanceSettingsTab"},
+        {title: "Connection", detail: "Join or host a room", test: "connectionSettingsTab"},
+        {title: "Chat", detail: "Composer and attachments", test: "chatSettingsTab"},
+        {title: "Alerts", detail: "Messages and room activity", test: "alertsSettingsTab"},
+        {title: "Profile", detail: "Name and profile picture", test: "profileSettingsTab"}
+    ]
+
+    objectName: "settingsSheet"
+    width: Math.min(780, appWindow.width - 22)
+    height: Math.max(168, Math.min(category === 1 ? 655 : category === 4 ? 415 : 475,
+                                   appWindow.height - appWindow.keyboardLift - 24))
+    padding: wide ? 20 : 13
+    x: Math.round((appWindow.width - width) / 2)
+    y: Math.max(8, Math.round((appWindow.height - appWindow.keyboardLift - height) / 2))
+    modal: true
+    focus: true
+    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+    background: Rectangle { radius: 21; color: sheet.surface; border.color: sheet.line }
+    Overlay.modal: Rectangle { color: "#aa060b08" }
+    onClosed: {
+        relayKey.clear()
+        pastedInvite.clear()
+        Qt.inputMethod.hide()
+    }
+    onOpened: resetScroll()
+
+    function resetScroll() {
+        if (settingsScroll.contentItem) settingsScroll.contentItem.contentY = 0
+    }
+    function clearValidation() {
+        attempted = false
+        feedback = ""
+        feedbackIsError = false
+    }
+    function openCategory(index) {
+        category = index < 0 && wide ? 0 : index
+        openConnectionPage("main")
+        open()
+    }
+    function openConnectionPage(page) {
+        clearValidation()
+        connectionPage = page
+        if (page === "host" && host) host.refreshNetworks()
+        Qt.inputMethod.hide()
+        resetScroll()
+    }
+    function ensureFieldVisible() {
+        if (!opened || category !== 1) return
+        Qt.callLater(function() {
+            if (!sheet.opened || sheet.category !== 1) return
+            const field = [pastedInvite, relayUrl, relayRoom, relayKey, createRelayUrl, hostRoom].find(item => item.activeFocus)
+            const view = settingsScroll.contentItem
+            if (!field || !view || view.height <= 0) return
+            const y = field.mapToItem(settingsBody, 0, 0).y
+            const target = y < view.contentY ? Math.max(0, y - 10) :
+                Math.max(view.contentY, y + field.height + 12 - view.height)
+            view.contentY = Math.min(target, Math.max(0, view.contentHeight - view.height))
+        })
+    }
+    function validRelayUrl(value) {
+        return /^https:\/\/[^\s\/?#@]+(?:\/[^\s?#]*)?$/i.test(value)
+    }
+    function validJoinAddress(value) {
+        if (validRelayUrl(value)) return true
+        // Match the network layer's private IPv4 policy without leaking room keys.
+        const match = /^http:\/\/(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3}):54759\/?$/i.exec(value)
+        if (!match) return false
+        const octets = match.slice(1).map(Number)
+        if (octets.some(octet => octet < 0 || octet > 255)) return false
+        const a = octets[0]
+        const b = octets[1]
+        return a === 10 || (a === 172 && b >= 16 && b <= 31) ||
+               (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)
+    }
+    function fillInvite(value) {
+        const fields = inviteTools.parseInvite(value)
+        category = 1
+        openConnectionPage("join")
+        open()
+        if (!fields || !fields.address || !fields.room || !fields.key) {
+            feedbackIsError = true
+            feedback = "This is not a valid Nearline invite."
+            return false
+        }
+        relayUrl.text = String(fields.address)
+        relayRoom.text = String(fields.room)
+        relayKey.text = String(fields.key)
+        pastedInvite.clear()
+        feedback = "Invite loaded. Review the server address, then choose Join room."
+        return true
+    }
+    function joinRoom() {
+        attempted = true
+        feedback = ""
+        if (!validJoinAddress(relayUrl.text.trim())) { relayUrl.forceActiveFocus(); return }
+        if (!/^[A-Za-z0-9_-]{1,64}$/.test(relayRoom.text.trim())) { relayRoom.forceActiveFocus(); return }
+        if (!/^[A-Za-z0-9_-]{32,128}$/.test(relayKey.text.trim())) { relayKey.forceActiveFocus(); return }
+        if (appWindow.joinSettingsRoom(relayUrl.text.trim(), relayRoom.text.trim(), relayKey.text.trim())) close()
+        else if (opened) {
+            feedbackIsError = true
+            feedback = roomHub.statusText || "Could not join this room. Check the address and invite key."
+        }
+    }
+    function createOnRelay() {
+        attempted = true
+        if (!validRelayUrl(createRelayUrl.text.trim())) { createRelayUrl.forceActiveFocus(); return }
+        if (roomHub.creating) return
+        if (appWindow.createSettingsRoom(createRelayUrl.text.trim())) {
+            feedbackIsError = false
+            feedback = ""
+        }
+    }
+    function startHosting() {
+        attempted = true
+        const name = hostRoom.text.trim()
+        if (!/^[A-Za-z0-9_-]{1,64}$/.test(name)) { hostRoom.forceActiveFocus(); return }
+        if (!host) {
+            feedbackIsError = true
+            feedback = "Device hosting is not available here."
+            return
+        }
+        if (!hostAddress.currentText.length) {
+            feedbackIsError = true
+            feedback = "Connect to a trusted Wi‑Fi or private network and refresh the list."
+            return
+        }
+        if (!appWindow.canNavigateCall()) return
+        if (!host.start(name, hostAddress.currentText)) {
+            feedbackIsError = true
+            feedback = host.error || "Nearline couldn’t start a server on this device."
+        } else {
+            feedbackIsError = false
+            feedback = ""
+            appWindow.chooseNetwork(true)
+            Qt.inputMethod.hide()
+        }
+    }
+    function navigateBack() {
+        if (category === 1 && connectionPage !== "main") openConnectionPage("main")
+        else { category = -1; clearValidation(); resetScroll() }
+    }
+
+    component CopyText: Label {
+        color: sheet.titleInk
+        textFormat: Text.PlainText
+        font.pixelSize: 14
+        wrapMode: Text.Wrap
+        Layout.fillWidth: true
+    }
+    component Helper: CopyText {
+        color: sheet.quietInk
+        font.pixelSize: 13
+    }
+    component Eyebrow: Helper {
+        color: sheet.highlight
+        font.pixelSize: 10
+        font.weight: Font.DemiBold
+        font.letterSpacing: 1.4
+    }
+    component Title: CopyText { font.pixelSize: 23; font.weight: Font.DemiBold }
+    component ErrorLine: CopyText {
+        visible: text.length > 0
+        color: sheet.red
+        font.pixelSize: 12
+        Accessible.role: Accessible.StaticText
+    }
+    component Rule: Rectangle {
+        Layout.fillWidth: true
+        Layout.preferredHeight: 1
+        Layout.topMargin: 5
+        Layout.bottomMargin: 5
+        color: sheet.line
+    }
+    component Action: NLButton {
+        base: sheet.panel
+        ink: sheet.titleInk
+        stroke: sheet.line
+        focusColor: sheet.highlight
+    }
+    component EmAction: Action {
+        base: sheet.highlight
+        ink: "#15241c"
+        filled: true
+    }
+    component Input: TextField {
+        id: field
+        property bool invalid: false
+        Layout.fillWidth: true
+        implicitHeight: 45
+        leftPadding: 11
+        rightPadding: 11
+        color: sheet.titleInk
+        placeholderTextColor: sheet.quietInk
+        selectionColor: sheet.highlight
+        selectedTextColor: "#142018"
+        onActiveFocusChanged: if (activeFocus) sheet.ensureFieldVisible()
+        background: Rectangle {
+            radius: 10
+            color: sheet.panel
+            border.color: field.invalid ? sheet.red : field.activeFocus ? sheet.highlight : sheet.line
+            border.width: field.activeFocus ? 2 : 1
+        }
+    }
+    component ToggleRow: RowLayout {
+        id: toggleRow
+        property alias text: caption.text
+        property alias checked: toggle.checked
+        property alias testName: toggle.objectName
+        signal toggled(bool value)
+        Layout.fillWidth: true
+        CopyText { id: caption }
+        Switch {
+            id: toggle
+            Accessible.name: toggleRow.text
+            indicator: Rectangle {
+                implicitWidth: 48
+                implicitHeight: 26
+                x: toggle.leftPadding
+                y: (toggle.height - height) / 2
+                radius: 13
+                color: toggle.checked ? sheet.highlight : sheet.panel
+                border.color: toggle.visualFocus ? sheet.highlight : sheet.line
+                border.width: toggle.visualFocus ? 2 : 1
+                Rectangle {
+                    width: 18
+                    height: width
+                    radius: width / 2
+                    x: toggle.checked ? parent.width - width - 4 : 4
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: toggle.checked ? "#14261d" : sheet.quietInk
+                }
+            }
+            onToggled: toggleRow.toggled(checked)
+        }
+    }
+    component Destination: Button {
+        id: destination
+        required property string detail
+        property bool current: false
+        Layout.fillWidth: true
+        implicitHeight: 58
+        topPadding: 8
+        bottomPadding: 8
+        leftPadding: 12
+        rightPadding: 12
+        hoverEnabled: true
+        Accessible.description: detail
+        contentItem: RowLayout {
+            spacing: 8
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 3
+                CopyText { text: destination.text; font.weight: Font.DemiBold; font.pixelSize: 14 }
+                Helper { text: destination.detail; font.pixelSize: 11 }
+            }
+            Label { text: "›"; color: sheet.highlight; font.pixelSize: 21 }
+        }
+        background: Rectangle {
+            radius: 11
+            color: destination.current ? "#24382c" :
+                   destination.hovered ? Qt.lighter(sheet.panel, 1.12) : sheet.panel
+            border.color: destination.current || destination.visualFocus ? sheet.highlight : sheet.line
+        }
+    }
+    component ThemeChoice: Action {
+        id: item
+        required property string mode
+        checked: sheet.prefs.themeMode === mode
+        base: checked ? "#24382c" : sheet.panel
+        stroke: checked ? sheet.highlight : sheet.line
+        Layout.fillWidth: true
+        onClicked: sheet.prefs.themeMode = mode
+    }
+    component PaletteChoice: Action {
+        id: item
+        required property string key
+        required property color swatch
+        objectName: "palette_" + key
+        checked: sheet.prefs.paletteName === key
+        base: checked ? "#24382c" : sheet.panel
+        stroke: checked ? sheet.highlight : sheet.line
+        Layout.fillWidth: true
+        Accessible.name: text + " palette"
+        onClicked: sheet.prefs.paletteName = key
+        contentItem: RowLayout {
+            spacing: 5
+            Rectangle { Layout.preferredWidth: 9; Layout.preferredHeight: 9; radius: 5; color: item.swatch }
+            Label { Layout.fillWidth: true; text: item.text; color: sheet.titleInk; font.pixelSize: 12; elide: Text.ElideRight }
+        }
+    }
+    component CategoryList: ColumnLayout {
+        spacing: 7
+        Eyebrow { text: "YOUR PREFERENCES" }
+        Repeater {
+            model: sheet.categories
+            delegate: Destination {
+                required property int index
+                required property var modelData
+                text: modelData.title
+                detail: modelData.detail
+                current: index === sheet.category
+                objectName: modelData.test
+                onClicked: {
+                    sheet.category = index
+                    sheet.openConnectionPage("main")
+                }
+            }
+        }
+    }
+
+    contentItem: ColumnLayout {
+        spacing: 12
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 9
+            Action {
+                text: sheet.category === 1 && sheet.connectionPage !== "main" && sheet.wide ? "Back" : "‹"
+                objectName: "settingsBackButton"
+                Accessible.name: "Back"
+                visible: sheet.category >= 0 && (!sheet.wide || (sheet.category === 1 && sheet.connectionPage !== "main"))
+                onClicked: sheet.navigateBack()
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 2
+                Eyebrow { text: "MAKE NEARLINE YOURS" }
+                Title { text: !sheet.wide && sheet.category >= 0 ? sheet.categories[sheet.category].title : "Settings" }
+            }
+            Action { text: "Done"; objectName: "closeSettings"; onClicked: sheet.close() }
+        }
+        RowLayout {
+            spacing: 13
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            CategoryList {
+                visible: sheet.wide
+                Layout.preferredWidth: 204
+                Layout.alignment: Qt.AlignTop
+            }
+            ScrollView {
+                id: settingsScroll
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                contentWidth: availableWidth
+                contentHeight: settingsBody.implicitHeight + 10
+                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+                ColumnLayout {
+                    id: settingsBody
+                    width: Math.max(1, settingsScroll.availableWidth - 7)
+                    spacing: 10
+
+                    CategoryList { Layout.fillWidth: true; visible: !sheet.wide && sheet.category < 0 }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        visible: sheet.wide && sheet.category < 0
+                        Eyebrow { text: "SETTINGS" }
+                        Title { text: "Make it yours" }
+                        Helper { text: "Choose a category to manage Nearline’s look, network, chat and alerts." }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        visible: sheet.category === 0
+                        spacing: 10
+                        Eyebrow { text: "APPEARANCE" }
+                        Helper { text: "Choose a theme and accent for the main app. Settings always stays dark." }
+                        CopyText { text: "Theme"; font.weight: Font.DemiBold }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            ThemeChoice { objectName: "darkThemeButton"; text: "Dark"; mode: "dark" }
+                            ThemeChoice { objectName: "lightThemeButton"; text: "Light"; mode: "light" }
+                        }
+                        CopyText { text: "Palette"; font.weight: Font.DemiBold }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            PaletteChoice { key: "aurora"; text: "Aurora"; swatch: "#72b88d" }
+                            PaletteChoice { key: "ember"; text: "Ember"; swatch: "#df9a72" }
+                            PaletteChoice { key: "iris"; text: "Iris"; swatch: "#ae91dd" }
+                        }
+                        Rule {}
+                        ToggleRow {
+                            text: "Reduce motion"
+                            testName: "reduceMotionToggle"
+                            checked: sheet.prefs.reduceMotion
+                            onToggled: value => sheet.prefs.reduceMotion = value
+                        }
+                        Helper { text: "Keep the Nearby radar still. Device discovery continues." }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        visible: sheet.category === 1 && sheet.connectionPage === "main"
+                        spacing: 10
+                        Eyebrow { text: "CONNECTION" }
+                        Helper { text: "Join someone else’s room, host from your own device, or create a room on an existing relay." }
+                        Destination {
+                            objectName: "connectToServerPage"
+                            text: "Connect to a server"
+                            detail: "Use a private link or enter an address and invite key."
+                            onClicked: sheet.openConnectionPage("join")
+                        }
+                        Destination {
+                            objectName: "createServerPage"
+                            text: "Create a server"
+                            detail: (sheet.host && sheet.host.active) ? "Your device is hosting. View or stop the server." : "Host a private room on this phone or computer."
+                            onClicked: sheet.openConnectionPage("host")
+                        }
+                        Destination {
+                            objectName: "createRelayRoomPage"
+                            text: "Create room on an existing server"
+                            detail: "For an HTTPS relay that allows room creation."
+                            onClicked: sheet.openConnectionPage("relay")
+                        }
+                        Rule { visible: sheet.roomHub.roomList.length > 0 }
+                        Eyebrow { text: "JOINED ROOMS"; visible: sheet.roomHub.roomList.length > 0 }
+                        Repeater {
+                            model: sheet.roomHub.roomList
+                            delegate: Rectangle {
+                                id: roomRow
+                                required property var modelData
+                                Layout.fillWidth: true
+                                implicitHeight: roomActions.implicitHeight + 14
+                                color: sheet.panel
+                                border.color: modelData.active ? sheet.highlight : sheet.line
+                                radius: 11
+                                ColumnLayout {
+                                    id: roomActions
+                                    anchors.fill: parent
+                                    anchors.margins: 7
+                                    spacing: 5
+                                    CopyText { text: roomRow.modelData.room; font.weight: Font.DemiBold }
+                                    Helper {
+                                        text: (roomRow.modelData.active ? "Selected · " : "") +
+                                              sheet.roomStatus(roomRow.modelData.state, roomRow.modelData.deviceHosted) +
+                                              (roomRow.modelData.unread > 0 ? " · " + roomRow.modelData.unread + " unread" : "")
+                                    }
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Action {
+                                            text: "Open"
+                                            objectName: "openRoom_" + roomRow.modelData.room
+                                            Accessible.name: "Open room " + roomRow.modelData.room
+                                            onClicked: if (sheet.appWindow.switchRoom(roomRow.modelData.id)) sheet.close()
+                                        }
+                                        Action {
+                                            text: "Invite"
+                                            Accessible.name: "Show private invite for " + roomRow.modelData.room
+                                            onClicked: sheet.roomHub.showInvite(roomRow.modelData.id)
+                                        }
+                                        Action {
+                                            text: "Leave"
+                                            Accessible.name: "Leave room " + roomRow.modelData.room
+                                            onClicked: sheet.appWindow.requestLeave(roomRow.modelData.id, roomRow.modelData.room)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Rule {}
+                        ToggleRow {
+                            text: "Pause local discovery"
+                            testName: "pauseLocalDiscoveryToggle"
+                            checked: sheet.appWindow.lanPaused
+                            onToggled: value => {
+                                sheet.appWindow.lanPaused = value
+                                if (!sheet.appWindow.internetMode) {
+                                    if (value) sheet.appWindow.leaveConversation()
+                                    sheet.localMesh.active = !value
+                                }
+                            }
+                        }
+                        Helper { text: "Hide this device and stop listening for nearby chats for this session." }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        visible: sheet.category === 1 && sheet.connectionPage === "join"
+                        spacing: 8
+                        Eyebrow { text: "JOIN AN EXISTING ROOM" }
+                        Title { text: "Connect to a server" }
+                        Helper { text: "Paste a private invite link or ask the host for the server address, room ID and key. For device-hosted rooms, connect to the host’s trusted private network first." }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Input {
+                                id: pastedInvite
+                                objectName: "pasteRoomInvite"
+                                Accessible.name: "Private invite link"
+                                placeholderText: "Paste private invite link"
+                                echoMode: TextInput.Password
+                                inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+                                maximumLength: 900
+                                onAccepted: sheet.fillInvite(text.trim())
+                            }
+                            Action {
+                                text: "Load"
+                                Accessible.name: "Load private invite"
+                                onClicked: sheet.fillInvite(pastedInvite.text.trim())
+                            }
+                        }
+                        CopyText { text: "Server address" }
+                        Input {
+                            id: relayUrl
+                            objectName: "relayServerInput"
+                            Accessible.name: "Server address"
+                            placeholderText: "https://chat.example.com"
+                            inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoPredictiveText
+                            maximumLength: 255
+                            invalid: sheet.connectionPage === "join" && sheet.attempted && !sheet.validJoinAddress(text.trim())
+                        }
+                        ErrorLine { text: relayUrl.invalid ? "Enter the server address from your invite." : "" }
+                        CopyText { text: "Room ID" }
+                        Input {
+                            id: relayRoom
+                            objectName: "relayRoomInput"
+                            Accessible.name: "Room ID"
+                            placeholderText: "e.g. weekend"
+                            inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                            maximumLength: 64
+                            invalid: sheet.connectionPage === "join" && sheet.attempted && !/^[A-Za-z0-9_-]{1,64}$/.test(text.trim())
+                        }
+                        ErrorLine { text: relayRoom.invalid ? "Enter the room ID from your invite." : "" }
+                        CopyText { text: "Invite key" }
+                        Input {
+                            id: relayKey
+                            objectName: "relayKeyInput"
+                            Accessible.name: "Invite key"
+                            echoMode: TextInput.Password
+                            inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+                            maximumLength: 128
+                            invalid: sheet.connectionPage === "join" && sheet.attempted && !/^[A-Za-z0-9_-]{32,128}$/.test(text.trim())
+                            onAccepted: sheet.joinRoom()
+                        }
+                        ErrorLine { text: relayKey.invalid ? "Enter the invite key from the room host." : "" }
+                        CopyText {
+                            visible: text.length > 0
+                            text: sheet.connectionPage === "join" ? sheet.feedback : ""
+                            color: sheet.feedbackIsError ? sheet.red : sheet.titleInk
+                        }
+                        EmAction {
+                            text: "Join room"
+                            objectName: "joinRelayButton"
+                            Layout.fillWidth: true
+                            onClicked: sheet.joinRoom()
+                        }
+                        Helper { text: "Share private invites only with people you trust. Room traffic is not end-to-end encrypted." }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        visible: sheet.category === 1 && sheet.connectionPage === "host"
+                        spacing: 8
+                        Eyebrow { text: "HOST A PRIVATE ROOM" }
+                        Title { text: "Create a server" }
+                        Helper { text: "Host on this device for people on the same trusted Wi‑Fi or private network. The room goes offline when the host device is unreachable." }
+                        ColumnLayout {
+                            visible: !sheet.host || !sheet.host.active
+                            Layout.fillWidth: true
+                            CopyText { text: "Room name" }
+                            Input {
+                                id: hostRoom
+                                objectName: "hostRoomNameInput"
+                                Accessible.name: "Room name"
+                                placeholderText: "e.g. weekend"
+                                maximumLength: 64
+                                inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                                invalid: sheet.connectionPage === "host" && sheet.attempted && !/^[A-Za-z0-9_-]{1,64}$/.test(text.trim())
+                                onAccepted: sheet.startHosting()
+                            }
+                            ErrorLine {
+                                objectName: "hostRoomNameError"
+                                text: hostRoom.invalid ? (hostRoom.text.trim().length ? "Use only letters, numbers, hyphens or underscores." : "Enter a room name to create your server.") : ""
+                            }
+                            CopyText { text: "Private network address" }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                ComboBox {
+                                    id: hostAddress
+                                    objectName: "hostNetworkInput"
+                                    Accessible.name: "Private network address"
+                                    Layout.fillWidth: true
+                                    model: sheet.host ? sheet.host.networks : []
+                                    palette.base: sheet.panel
+                                    palette.text: sheet.titleInk
+                                    palette.highlight: sheet.highlight
+                                    palette.highlightedText: "#15241c"
+                                    implicitHeight: 44
+                                    displayText: count ? currentText : "No private network found"
+                                    indicator: Text {
+                                        text: "▾"
+                                        color: sheet.quietInk
+                                        font.pixelSize: 15
+                                        x: hostAddress.width - width - 12
+                                        anchors.verticalCenter: parent.verticalCenter
+                                    }
+                                    contentItem: Text {
+                                        text: hostAddress.displayText
+                                        color: hostAddress.count ? sheet.titleInk : sheet.quietInk
+                                        leftPadding: 11
+                                        rightPadding: 27
+                                        font.pixelSize: 13
+                                        verticalAlignment: Text.AlignVCenter
+                                        elide: Text.ElideRight
+                                    }
+                                    background: Rectangle {
+                                        radius: 10
+                                        color: sheet.panel
+                                        border.color: hostAddress.activeFocus ? sheet.highlight : sheet.line
+                                    }
+                                }
+                                Action {
+                                    text: "Refresh"
+                                    onClicked: if (sheet.host) sheet.host.refreshNetworks()
+                                }
+                            }
+                            ErrorLine {
+                                text: sheet.connectionPage === "host" && sheet.feedbackIsError ? sheet.feedback : ""
+                            }
+                            EmAction {
+                                text: "Create room"
+                                objectName: "createHostedRoomButton"
+                                Layout.fillWidth: true
+                                onClicked: sheet.startHosting()
+                            }
+                        }
+                        ColumnLayout {
+                            visible: !!sheet.host && sheet.host.active
+                            Layout.fillWidth: true
+                            CopyText {
+                                text: sheet.host && sheet.host.error ? "Host offline" : "Server online"
+                                color: sheet.host && sheet.host.error ? sheet.red : sheet.titleInk
+                                font.weight: Font.DemiBold
+                            }
+                            ErrorLine { text: sheet.host && sheet.host.active ? sheet.host.error : "" }
+                            Helper { text: sheet.host && sheet.host.active ? sheet.host.address.toString() : "" }
+                            Helper {
+                                text: Qt.platform.os === "android"
+                                      ? "Keep this phone on and connected. Use Home to leave Nearline running with its hosting notification. Force-stopping the app takes the room offline."
+                                      : "Keep this computer on and connected. Use the tray or minimize Nearline while hosting. Quitting the app takes the room offline."
+                            }
+                            Action {
+                                text: "Share private invite"
+                                Layout.fillWidth: true
+                                enabled: !!sheet.hostedMembership
+                                onClicked: if (sheet.roomHub.showInvite(sheet.hostedMembership.id)) sheet.close()
+                            }
+                            Helper {
+                                visible: !sheet.hostedMembership
+                                text: "If you've joined too many rooms, leave one and restart this server to join and share it."
+                            }
+                            Action {
+                                text: "Stop server"
+                                objectName: "stopHostedRoomButton"
+                                Layout.fillWidth: true
+                                onClicked: { sheet.host.stop(); sheet.clearValidation() }
+                            }
+                        }
+                        Helper { text: "For friends outside your private network, use an HTTPS relay. Do not expose a device-hosted server directly to the internet." }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        visible: sheet.category === 1 && sheet.connectionPage === "relay"
+                        spacing: 8
+                        Eyebrow { text: "HOSTED HTTPS RELAY" }
+                        Title { text: "Create room on a relay" }
+                        Helper { text: "Use an existing Nearline HTTPS server whose operator allows room creation. Nearline generates an invite for your private room." }
+                        CopyText { text: "Server HTTPS address" }
+                        Input {
+                            id: createRelayUrl
+                            objectName: "createRelayServerInput"
+                            Accessible.name: "Server HTTPS address"
+                            placeholderText: "https://chat.example.com"
+                            inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoPredictiveText
+                            maximumLength: 255
+                            invalid: sheet.connectionPage === "relay" && sheet.attempted && !sheet.validRelayUrl(text.trim())
+                            onAccepted: sheet.createOnRelay()
+                        }
+                        ErrorLine {
+                            objectName: "createRelayAddressError"
+                            text: createRelayUrl.invalid ? "Enter the HTTPS address of a Nearline relay." : ""
+                        }
+                        EmAction {
+                            text: sheet.roomHub.creating ? "Creating…" : "Create room"
+                            objectName: "createRoomButton"
+                            Layout.fillWidth: true
+                            onClicked: sheet.createOnRelay()
+                        }
+                        Helper { text: sheet.attempted && !createRelayUrl.invalid ? sheet.roomHub.statusText : "" ; visible: text.length > 0 }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        visible: sheet.category === 2
+                        spacing: 8
+                        Eyebrow { text: "COMPOSER" }
+                        ToggleRow {
+                            text: "Enter sends a message"
+                            testName: "sendOnEnterToggle"
+                            checked: sheet.prefs.sendOnEnter
+                            onToggled: value => sheet.prefs.sendOnEnter = value
+                        }
+                        Helper { text: "Turn this off to send only with the Send button." }
+                        Rule {}
+                        Eyebrow { text: "FILES, VOICE & PRIVACY" }
+                        Helper { text: "Files can be up to 50 MB each. Attachments stay in this session unless you save them. Voice notes never send until you tap Send." }
+                        Helper { text: "Do not open unfamiliar files. Nearby chat is not encrypted. A room server can read room traffic." }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        visible: sheet.category === 3
+                        spacing: 8
+                        Eyebrow { text: "ALERTS" }
+                        ToggleRow {
+                            text: "In-app alerts"
+                            checked: sheet.alertCenter.enabled
+                            onToggled: value => sheet.alertCenter.enabled = value
+                        }
+                        ToggleRow {
+                            visible: Qt.platform.os === "android"
+                            text: "Android system alerts"
+                            checked: sheet.alertCenter.systemAlerts
+                            onToggled: value => sheet.alertCenter.systemAlerts = value
+                        }
+                        Rule {}
+                        ToggleRow {
+                            text: "Notify me when a room host returns"
+                            testName: "notifyHostOnlineToggle"
+                            checked: !!sheet.prefs.notifyHostOnline
+                            onToggled: value => sheet.prefs.notifyHostOnline = value
+                        }
+                        Helper { text: "Get an alert when Nearline reconnects to a room that went offline. Nearline needs to be running; these aren’t push alerts." }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        visible: sheet.category === 4
+                        spacing: 8
+                        Eyebrow { text: "YOUR PROFILE" }
+                        Title { text: sheet.localMesh.displayName }
+                        Helper { text: "This profile identifies you in Nearby and rooms." }
+                        Action {
+                            text: "Edit profile"
+                            objectName: "editProfileSettingsButton"
+                            onClicked: { sheet.close(); sheet.appWindow.openName() }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    function roomStatus(state, deviceHosted) {
+        if (state === "offline" || (state === "retrying" && deviceHosted)) return "Offline · reconnecting"
+        if (state === "retrying") return "Reconnecting…"
+        if (state === "online") return "Connected"
+        if (state === "rejected") return "Connection declined"
+        if (state === "connecting") return "Connecting…"
+        return "Not connected"
+    }
+}

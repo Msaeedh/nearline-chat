@@ -18,6 +18,8 @@
 #include <QTemporaryDir>
 #include <QTemporaryFile>
 
+#include <algorithm>
+
 namespace {
 constexpr int kVoiceSeconds = 30;
 QString filePath(const QUrl &url) {
@@ -35,12 +37,22 @@ QString originalName(const QUrl &url, const QString &path) {
     if (!NearlineAttachment::validName(name)) name = url.fileName();
     return NearlineAttachment::validName(name) ? name : QStringLiteral("Attachment");
 }
-QByteArray readBounded(const QString &path) {
+QByteArray readBounded(const QString &path, qsizetype limit = NearlineAttachment::maxBytes) {
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly)) return {};
-    if (f.size() > NearlineAttachment::maxBytes) return {};
-    auto bytes = f.read(NearlineAttachment::maxBytes + 1);
-    return bytes.size() <= NearlineAttachment::maxBytes ? bytes : QByteArray{};
+    const auto reportedSize = f.size();
+    if (reportedSize > limit) return {};
+    QByteArray bytes;
+    if (reportedSize > 0) bytes.reserve(reportedSize);
+    // SAF providers on Android may not report a size, or may make short reads.
+    // Read through EOF with a strict limit instead of trusting metadata.
+    char chunk[64 * 1024];
+    while (true) {
+        const auto count = f.read(chunk, std::min<qint64>(sizeof(chunk), limit - bytes.size() + 1));
+        if (count < 0 || bytes.size() + count > limit) return {};
+        if (count == 0) return bytes;
+        bytes.append(chunk, count);
+    }
 }
 } // namespace
 
@@ -50,7 +62,7 @@ Attachments::Attachments(QObject *parent) : QObject(parent) {
         if (!recording_) return;
         const QString path = recorder_->actualLocation().toLocalFile();
         if (elapsed_.elapsed() >= kVoiceSeconds * 1000
-            || (!path.isEmpty() && QFileInfo(path).size() >= NearlineAttachment::maxBytes - 128 * 1024)) {
+            || (!path.isEmpty() && QFileInfo(path).size() >= NearlineAttachment::maxVoiceBytes - 128 * 1024)) {
             stopRecording();
         } else {
             emit stateChanged();
@@ -86,7 +98,7 @@ QVariantMap Attachments::prepareFile(const QUrl &url) {
     const auto path = filePath(url);
     const auto bytes = path.isEmpty() ? QByteArray{} : readBounded(path);
     if (bytes.isEmpty()) {
-        notice(tr("Choose a readable, non-empty file of up to 5 MiB."));
+        notice(tr("Choose a readable, non-empty file of up to 50 MB."));
         return {};
     }
     notice({});
@@ -201,7 +213,7 @@ void Attachments::completeRecording() {
     if (captured) {
         QString path = recorder_->actualLocation().toLocalFile();
         if (path.isEmpty() && recordingDir_) path = recordingDir_->filePath(recordingName_);
-        bytes = readBounded(path);
+        bytes = readBounded(path, NearlineAttachment::maxVoiceBytes);
     }
     recordingDir_.reset();
     if (!NearlineAttachment::voiceContainerMatches(recordingName_, bytes)) {
@@ -223,7 +235,8 @@ void Attachments::play(const QVariantMap &payload) {
         notice(tr("This is not a supported voice note."));
         return;
     }
-    const auto bytes = NearlineAttachment::decode(payload.value("data").toString());
+    const auto bytes = NearlineAttachment::decode(payload.value("data").toString(),
+        payload.value("kind").toString() == "voice" ? NearlineAttachment::maxVoiceBytes : NearlineAttachment::maxBytes);
     if (!NearlineAttachment::voiceContainerMatches(name, bytes)) {
         notice(tr("This voice note is unavailable or uses an unsupported format."));
         return;
@@ -254,7 +267,8 @@ void Attachments::play(const QVariantMap &payload) {
 
 bool Attachments::save(const QVariantMap &payload, const QUrl &url) {
     const auto path = filePath(url);
-    const auto bytes = NearlineAttachment::decode(payload.value("data").toString());
+    const auto bytes = NearlineAttachment::decode(payload.value("data").toString(),
+        payload.value("kind").toString() == "voice" ? NearlineAttachment::maxVoiceBytes : NearlineAttachment::maxBytes);
     if (path.isEmpty() || bytes.isEmpty()) {
         notice(tr("Choose a destination for an available attachment."));
         return false;

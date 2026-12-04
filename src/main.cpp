@@ -1,4 +1,5 @@
 #include "attachments.h"
+#include "devicehost.h"
 #include "invites.h"
 #include "notices.h"
 #include "peerhub.h"
@@ -14,6 +15,14 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QTimer>
+#include <QSet>
+#ifdef Q_OS_WIN
+#include <QApplication>
+#include <QIcon>
+#include <QMenu>
+#include <QPainter>
+#include <QSystemTrayIcon>
+#endif
 #include <QUrl>
 
 #include <memory>
@@ -33,11 +42,16 @@ int main(int argc, char **argv) {
 #ifdef Q_OS_ANDROID
     qputenv("ANDROID_OPENSSL_SUFFIX", "_3");
 #endif
+#ifdef Q_OS_WIN
+    QApplication app(argc, argv);
+#else
     QGuiApplication app(argc, argv);
+#endif
     const auto args = app.arguments();
     const int captureArg = args.indexOf(QStringLiteral("--capture"));
     const bool capture = captureArg >= 0;
     const bool smoke = args.contains(QStringLiteral("--smoke"));
+    const bool profilePreview = capture && args.contains(QStringLiteral("--profile-preview"));
     QCoreApplication::setOrganizationName(QStringLiteral("SaeedSamples"));
     QCoreApplication::setApplicationName(capture || smoke
         ? QStringLiteral("NearlineChatPreview") : QStringLiteral("NearlineChat"));
@@ -59,12 +73,16 @@ int main(int argc, char **argv) {
     PeerHub mesh(options);
     std::unique_ptr<PeerHub> previewPeer;
     if (capture || smoke) {
-        mesh.setDisplayName(QStringLiteral("Saeed"));
+        if (capture && !profilePreview) mesh.setDisplayName(QStringLiteral("Saeed"));
         previewPeer = std::make_unique<PeerHub>(companionOptions);
         previewPeer->setDisplayName(QStringLiteral("Mina"));
     }
     Preferences preferences;
     RoomHub rooms;
+    DeviceHost deviceHost;
+    QObject::connect(&deviceHost, &DeviceHost::started, &rooms, [&] {
+        rooms.join(QUrl(deviceHost.address()), deviceHost.room(), deviceHost.key(), mesh.displayName());
+    });
     VoiceClient voice;
     Invites invites;
     Notices notices;
@@ -91,8 +109,16 @@ int main(int argc, char **argv) {
             QObject::tr("Check the connection to %1.").arg(name), {}, true);
     });
     QObject::connect(&rooms, &RoomHub::incomingMessage, &notices, notifyMessage);
+    QSet<QString> offlineRooms;
     QObject::connect(&rooms, &RoomHub::connectionChanged, &notices, [&](const auto &id, const auto &room, const auto &state) {
-        if (state == QStringLiteral("retrying")) notices.post("connection", QObject::tr("Connection interrupted"),
+        if (state == QStringLiteral("offline")) {
+            offlineRooms.insert(id);
+            if (offlineRooms.size() > 64) offlineRooms.erase(offlineRooms.begin());
+        } else if (state == QStringLiteral("online") && offlineRooms.remove(id)) {
+            if (preferences.notifyHostOnline())
+                notices.post("host-online", QObject::tr("%1 is back online").arg(room),
+                             QObject::tr("The room is available again."), id, true);
+        } else if (state == QStringLiteral("retrying")) notices.post("connection", QObject::tr("Connection interrupted"),
             QObject::tr("Reconnecting to %1.").arg(room), id, true);
         else if (state == QStringLiteral("rejected")) notices.post("connection", QObject::tr("Could not join %1").arg(room),
             QObject::tr("Check the address and invite key."), id, true);
@@ -132,10 +158,53 @@ int main(int argc, char **argv) {
     engine.rootContext()->setContextProperty(QStringLiteral("notices"), &notices);
     engine.rootContext()->setContextProperty(QStringLiteral("attachments"), &attachments);
     engine.rootContext()->setContextProperty(QStringLiteral("preferences"), &preferences);
+    engine.rootContext()->setContextProperty(QStringLiteral("deviceHost"), &deviceHost);
+#ifdef Q_OS_WIN
+    const bool canTray = !capture && !smoke && QSystemTrayIcon::isSystemTrayAvailable();
+#else
+    const bool canTray = false;
+#endif
+    engine.rootContext()->setContextProperty(QStringLiteral("canHostInTray"), canTray);
     engine.load(QUrl(QStringLiteral("qrc:/nearline/qml/Main.qml")));
     if (engine.rootObjects().isEmpty()) return 1;
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
     if (!window) return 1;
+#ifdef Q_OS_WIN
+    QSystemTrayIcon tray;
+    QMenu trayMenu;
+    if (canTray) {
+        QPixmap pix(48, 48);
+        pix.fill(Qt::transparent);
+        QPainter paint(&pix);
+        paint.setRenderHint(QPainter::Antialiasing);
+        paint.setPen(Qt::NoPen);
+        paint.setBrush(QColor(QStringLiteral("#163d36")));
+        paint.drawRoundedRect(QRect(0, 0, 48, 48), 11, 11);
+        auto font = paint.font();
+        font.setPixelSize(28);
+        font.setBold(true);
+        paint.setFont(font);
+        paint.setPen(QColor(QStringLiteral("#a9e3ca")));
+        paint.drawText(pix.rect(), Qt::AlignCenter, QStringLiteral("N"));
+        paint.end();
+        tray.setIcon(QIcon(pix));
+        tray.setContextMenu(&trayMenu);
+        const auto open = [window] { window->showNormal(); window->raise(); window->requestActivate(); };
+        trayMenu.addAction(QObject::tr("Open Nearline"), window, open);
+        trayMenu.addAction(QObject::tr("Stop hosting"), &deviceHost, [&] { open(); deviceHost.stop(); });
+        trayMenu.addSeparator();
+        trayMenu.addAction(QObject::tr("Quit Nearline"), &app, [&] { deviceHost.stop(); app.quit(); });
+        QObject::connect(&tray, &QSystemTrayIcon::activated, window, [&](QSystemTrayIcon::ActivationReason why) {
+            if (why == QSystemTrayIcon::Trigger || why == QSystemTrayIcon::DoubleClick) open();
+        });
+        QObject::connect(&deviceHost, &DeviceHost::changed, &tray, [&] {
+            tray.setToolTip(QObject::tr("Nearline · Hosting %1").arg(deviceHost.room()));
+            tray.setVisible(deviceHost.active());
+            if (!deviceHost.active() && !window->isVisible()) open();
+        });
+        if (!(capture || smoke)) return app.exec();
+    }
+#endif
     if (!(capture || smoke)) return app.exec();
 
     if (capture && captureArg + 1 >= args.size()) return 2;
@@ -148,6 +217,32 @@ int main(int argc, char **argv) {
         ? QStringLiteral("light") : QStringLiteral("dark"));
     preferences.setPaletteName(args.contains(QStringLiteral("--ember-preview")) ? QStringLiteral("ember")
         : (args.contains(QStringLiteral("--iris-preview")) || smoke ? QStringLiteral("iris") : QStringLiteral("aurora")));
+    if (profilePreview) {
+        QTimer::singleShot(250, &app, [&, path] {
+            auto *sheet = window->findChild<QObject *>(QStringLiteral("nameSheet"));
+            app.exit(sheet && sheet->property("opened").toBool() && window->grabWindow().save(path) ? 0 : 6);
+        });
+        return app.exec();
+    }
+    if (smoke) {
+        QTimer::singleShot(0, &app, [&] {
+            auto *sheet = window->findChild<QObject *>(QStringLiteral("nameSheet"));
+            auto *input = window->findChild<QObject *>(QStringLiteral("displayNameInput"));
+            auto *save = window->findChild<QObject *>(QStringLiteral("saveDisplayName"));
+            if (!sheet || !input || !save || !sheet->property("opened").toBool() || mesh.active()
+                    || !QMetaObject::invokeMethod(save, "clicked")
+                    || !sheet->property("opened").toBool()
+                    || sheet->property("fieldError").toString().isEmpty()) {
+                app.exit(6);
+                return;
+            }
+            if (!input->setProperty("text", QStringLiteral("  Saeed  "))
+                    || !QMetaObject::invokeMethod(save, "clicked")
+                    || sheet->property("opened").toBool()
+                    || mesh.displayName() != QStringLiteral("Saeed") || !mesh.active())
+                app.exit(6);
+        });
+    }
     QTimer::singleShot(340, &app, [&] {
         if (discoveryPreview) return;
         mesh.selectPeer(firstOnlinePeer(mesh));

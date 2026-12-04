@@ -67,12 +67,15 @@ Voice calls require an updated app and relay, and both apps must be open in the 
 
 Use headphones if you hear echo. This preview uses short mono audio frames over HTTPS and does not provide acoustic echo cancellation, noise suppression, or background calls. A nearby VPS will usually give better latency than a distant one. Voice is not end-to-end encrypted; the relay handles audio in memory and does not record it.
 
+## Large file transfers
+Files up to 50 MB (50,000,000 bytes) need current versions of both apps and the relay. The relay forwards large files in order as small batches; it does not hold an entire large file in one request. One large transfer at a time can be forwarded to the same person. Leave both apps running until the file appears for the recipient. Voice notes retain their 5 MiB limit.
+
 ## Privacy and limits
 
 - HTTPS protects the device-to-relay connection. This is **not end-to-end encryption**: the server operator can inspect message content, files and voice notes. Do not share the invite in public or use the preview for sensitive conversations.
 - The room token grants room access, not an individual account. Remove unknown participants by rotating the invite and sharing its replacement privately. Relay identity is local to the running app and doesn't provide a durable account.
 - The relay writes no chat history to disk. Unfetched messages expire after about ten minutes or on server restart. A successfully synced cursor lets the relay remove earlier fetched messages. After sufficiently long backgrounding or an app restart, delivery is not guaranteed. There are no push notifications; presence is approximate.
-- Small private groups only: eight configured rooms plus eight temporary rooms if enabled, sixteen remembered devices per room, four participants per voice group, a 5 MiB limit per attachment and explicit queue/request limits. A server-accepted message is not a read receipt. If a recipient is unknown or a room is saturated, a message is not accepted. Max size, expiry and rate limits protect server resources.
+- Small private groups only: eight configured rooms plus eight temporary rooms if enabled, sixteen remembered devices per room, four participants per voice group, a 50 MB limit per file (5 MiB for voice notes) and explicit queue/request limits. A server-accepted message is not a read receipt. If a recipient is unknown or a room is saturated, a message is not accepted. Max size, expiry and rate limits protect server resources.
 
 ## Local verification and operator notes
 

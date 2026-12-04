@@ -1,0 +1,51 @@
+#pragma once
+
+#include <QObject>
+#include <QHostAddress>
+#include <QTcpServer>
+#include <QTimer>
+#include <QStringList>
+#include <memory>
+
+class DeviceProtocol;
+
+class DeviceHost final : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(bool active READ active NOTIFY changed)
+    Q_PROPERTY(QString address READ address NOTIFY changed)
+    Q_PROPERTY(QString room READ room NOTIFY changed)
+    Q_PROPERTY(QString key READ key NOTIFY changed)
+    Q_PROPERTY(QString error READ error NOTIFY changed)
+    Q_PROPERTY(QStringList networks READ networks NOTIFY changed)
+public:
+    explicit DeviceHost(QObject *parent = nullptr);
+    explicit DeviceHost(bool testLoopback, QObject *parent = nullptr);
+    ~DeviceHost() override;
+    bool active() const { return protocol_ != nullptr; }
+    QString address() const { return address_; }
+    QString room() const { return room_; }
+    QString key() const { return key_; }
+    QString error() const { return error_; }
+    QStringList networks() const;
+    Q_INVOKABLE void refreshNetworks() { emit changed(); }
+    Q_INVOKABLE bool start(const QString &room);
+    Q_INVOKABLE bool start(const QString &room, const QString &network);
+    Q_INVOKABLE void stop();
+signals:
+    void changed();
+    void started();
+private:
+    void accept();
+    bool listen();
+    void maintain();
+    bool fail(const QString &why);
+    const bool testLoopback_;
+    QTcpServer server_;
+    QList<QTcpSocket *> clients_;
+    qsizetype ingress_ = 0;
+    std::unique_ptr<DeviceProtocol> protocol_;
+    QTimer monitor_;
+    QHostAddress bind_;
+    int prefix_ = 0;
+    QString address_, room_, key_, error_;
+};

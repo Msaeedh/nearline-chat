@@ -5,15 +5,39 @@
 #include <utility>
 
 namespace NearlineAttachment {
-inline constexpr qsizetype maxBytes = 5 * 1024 * 1024;
+inline constexpr qsizetype maxBytes = 50'000'000; // 50 MB (decimal)
+inline constexpr qsizetype maxVoiceBytes = 5 * 1024 * 1024;
+inline constexpr qsizetype relayInlineBytes = maxVoiceBytes;
+inline constexpr qsizetype relayPartBytes = 4'500'000;
+inline constexpr qsizetype relayPartChars = 4 * (relayPartBytes / 3);
+inline constexpr qsizetype maxEncodedFor(qsizetype bytes) { return 4 * ((bytes + 2) / 3); }
 inline constexpr qsizetype maxEncoded = 4 * ((maxBytes + 2) / 3);
-inline QByteArray decode(const QString &data) {
-    if (data.isEmpty() || data.size() > maxEncoded || data.size() % 4) return {};
-    const auto encoded = data.toLatin1();
-    auto result = QByteArray::fromBase64Encoding(encoded, QByteArray::AbortOnBase64DecodingErrors);
-    if (!result || result.decoded.isEmpty() || result.decoded.size() > maxBytes
-        || result.decoded.toBase64() != encoded) return {};
-    return std::move(result.decoded);
+// Inspect canonical base64 without materializing another encoded and decoded copy.
+inline qsizetype decodedSize(QStringView data, qsizetype limit = maxBytes) {
+    if (data.isEmpty() || data.size() > maxEncodedFor(limit) || data.size() % 4) return 0;
+    const auto sextet = [](ushort c) -> int {
+        if (c >= 'A' && c <= 'Z') return c - 'A';
+        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+        if (c >= '0' && c <= '9') return c - '0' + 52;
+        if (c == '+') return 62;
+        if (c == '/') return 63;
+        return -1;
+    };
+    const int padding = data.back() != '=' ? 0 : data[data.size()-2] == '=' ? 2 : 1;
+    const auto count = data.size() - padding;
+    const auto size = (data.size() / 4) * 3 - padding;
+    if (size <= 0 || size > limit) return 0;
+    for (qsizetype i = 0; i < count; ++i)
+        if (sextet(data[i].unicode()) < 0) return 0;
+    const auto final = sextet(data[count-1].unicode());
+    if ((padding == 1 && (final & 3)) || (padding == 2 && (final & 15))) return 0;
+    return size;
+}
+
+inline QByteArray decode(const QString &data, qsizetype limit = maxBytes) {
+    if (!decodedSize(data, limit)) return {};
+    auto result = QByteArray::fromBase64Encoding(data.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+    return result ? std::move(result.decoded) : QByteArray{};
 }
 
 inline bool validName(const QString &name) {

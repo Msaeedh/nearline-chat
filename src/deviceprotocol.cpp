@@ -1,0 +1,439 @@
+#include "deviceprotocol.h"
+
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QJsonArray>
+#include <QRegularExpression>
+#include <QSet>
+#include <QUuid>
+#include <QtEndian>
+
+#include <algorithm>
+#include <cmath>
+#include <utility>
+
+namespace {
+constexpr qsizetype bodyLimit = 8 * 1024 * 1024;
+constexpr qsizetype queueLimit = 16 * 1024 * 1024;
+constexpr qsizetype inlineMediaMax = 5 * 1024 * 1024;
+constexpr qsizetype segmentMax = 4'500'000;
+constexpr qsizetype maxFile = 50'000'000;
+constexpr qint64 memberTtl = 20 * 60 * 1000;
+constexpr qint64 messageTtl = 10 * 60 * 1000;
+constexpr qint64 presenceTtl = 10'000;
+constexpr qint64 filePartTtl = 90'000;
+constexpr qint64 offerTtl = 25'000;
+constexpr qint64 activeCallTtl = 6'000;
+constexpr qint64 frameTtl = 650;
+constexpr qsizetype maxPcm = 6400;
+constexpr qint64 maxCursor = (1LL << 53) - 1;
+
+DeviceProtocol::Response fail(int status, const char *description) {
+    return {status, {{QStringLiteral("error"), QLatin1String(description)}}};
+}
+
+QByteArray digest(const QString &secret) {
+    return QCryptographicHash::hash(secret.toLatin1(), QCryptographicHash::Sha256);
+}
+
+bool equalHash(const QByteArray &a, const QByteArray &b) {
+    if (a.size() != b.size()) return false;
+    unsigned char diff = 0;
+    for (qsizetype i = 0; i < a.size(); ++i)
+        diff |= static_cast<unsigned char>(a.at(i) ^ b.at(i));
+    return diff == 0;
+}
+
+bool validId(const QString &id) {
+    return id.size() == 36 && !QUuid(id).isNull()
+        && QUuid(id).toString(QUuid::WithoutBraces) == id;
+}
+
+bool validCredential(const QString &value) {
+    static const QRegularExpression allowed(QStringLiteral(R"(\A[A-Za-z0-9_-]{32,128}\z)"));
+    return allowed.match(value).hasMatch();
+}
+
+qint64 uintValue(const QJsonValue &value, qint64 max) {
+    if (!value.isDouble()) return -1;
+    const auto n = value.toDouble();
+    if (!std::isfinite(n) || n < 0 || n > max || std::floor(n) != n) return -1;
+    return static_cast<qint64>(n);
+}
+
+bool validText(const QString &value, qsizetype length, bool multiline = false) {
+    if (value.size() > length || value.trimmed().isEmpty()) return false;
+    for (qsizetype i = 0; i < value.size(); ++i) {
+        const auto ch = value.at(i);
+        if (ch.isHighSurrogate()) {
+            if (++i >= value.size() || !value.at(i).isLowSurrogate()) return false;
+            continue;
+        }
+        if (ch.isLowSurrogate() || (ch.category() == QChar::Other_Control
+            && (!multiline || (ch != '\n' && ch != '\r' && ch != '\t'))))
+            return false;
+    }
+    return true;
+}
+
+QByteArray decode(const QString &value, qsizetype max) {
+    if (value.size() > ((max + 2) / 3) * 4) return {};
+    const auto encoded = value.toLatin1();
+    auto result = QByteArray::fromBase64Encoding(encoded, QByteArray::AbortOnBase64DecodingErrors);
+    if (!result || result.decoded.size() > max || result.decoded.toBase64() != encoded) return {};
+    return std::move(result.decoded);
+}
+
+QJsonObject checkedMessage(const QJsonObject &raw, const QString &sender) {
+    const auto id = raw.value("id").toString();
+    const auto recipient = raw.value("to").toString();
+    const auto kind = raw.value("kind").toString();
+    if (!validId(id) || !validId(recipient) || recipient == sender) return {};
+    QJsonObject message{{"id", id}, {"to", recipient}, {"from", sender}, {"kind", kind}};
+    if (kind == QLatin1String("text")) {
+        const auto value = raw.value("text").toString();
+        if (!validText(value, 2000, true) || value.toUtf8().size() > 3072) return {};
+        message.insert("text", value);
+    } else if (kind == QLatin1String("file") || kind == QLatin1String("voice") || kind == QLatin1String("file-part")) {
+        const auto name = raw.value("name").toString();
+        const auto data = raw.value("data").toString();
+        if (!validText(name, 160) || name.contains('/') || name.contains('\\')
+            || name == QLatin1String(".") || name == QLatin1String("..")) return {};
+        message.insert("name", name);
+        if (kind == QLatin1String("file-part")) {
+            const auto transfer = raw.value("transfer").toString();
+            const auto index = uintValue(raw.value("index"), (maxFile - 1) / segmentMax);
+            const auto total = uintValue(raw.value("total"), (maxFile + segmentMax - 1) / segmentMax);
+            const auto bytes = uintValue(raw.value("bytes"), maxFile);
+            if (!validId(transfer) || index < 0 || bytes <= inlineMediaMax || total != (bytes + segmentMax - 1) / segmentMax
+                || index >= total || decode(data, segmentMax).size() != std::min<qint64>(segmentMax, bytes - index * segmentMax))
+                return {};
+            message.insert("transfer", transfer);
+            message.insert("index", index);
+            message.insert("total", total);
+            message.insert("bytes", bytes);
+        } else if (decode(data, inlineMediaMax).isEmpty()) {
+            return {};
+        }
+        message.insert("data", data);
+    } else {
+        return {};
+    }
+    return message;
+}
+}
+
+DeviceProtocol::DeviceProtocol(QString room, QString token, Clock clock)
+    : room_(std::move(room)), secretHash_(digest(token)), clock_(std::move(clock)),
+      seq_(QDateTime::currentMSecsSinceEpoch() * 1024) {
+    elapsed_.start();
+}
+
+DeviceProtocol::Response DeviceProtocol::handle(const QByteArray &path, const QJsonObject &body) {
+    if (path == "/healthz") return {200, {{"ok", true}}};
+    if (path != "/v1/sync" && path != "/v1/voice") return fail(404, "Not found");
+    const auto identity = body.value("id").toString();
+    const auto key = body.value("key").toString();
+    const auto token = body.value("token").toString();
+    if (!validId(identity) || !validCredential(key) || !validCredential(token))
+        return fail(400, "Invalid request credentials");
+    const bool match = equalHash(digest(token), secretHash_);
+    if (!match || body.value("room").toString() != room_) return fail(403, "Invalid room or invite token");
+    const auto now = clock_ ? clock_() : elapsed_.elapsed();
+    trim(now);
+    const auto proof = digest(key);
+    return path == "/v1/sync" ? sync(body, identity, proof, now) : voice(body, identity, proof, now);
+}
+
+DeviceProtocol::Response DeviceProtocol::sync(const QJsonObject &body, const QString &identity,
+                                               const QByteArray &key, qint64 now) {
+    const auto cursor = uintValue(body.value("cursor"), maxCursor);
+    const auto outValue = body.value("outbox");
+    const auto name = body.value("name").toString();
+    if (cursor < 0 || !outValue.isArray() || outValue.toArray().size() > 4 || !validText(name, 48))
+        return fail(400, "Invalid sync request");
+    auto member = members_.find(identity);
+    const bool newMember = member == members_.end();
+    if (!newMember && !equalHash(member->keyHash, key)) return fail(409, "Device identity is already in use");
+    if (!newMember && now - member->seen < 600) return fail(429, "Sync too frequent");
+    if (newMember && members_.size() >= 16) return fail(503, "This room has reached its device limit");
+
+    QList<QJsonObject> out;
+    QSet<QString> seen;
+    const auto batch = outValue.toArray();
+    for (const auto &raw : batch) {
+        auto item = checkedMessage(raw.toObject(), identity);
+        const auto id = item.value("id").toString();
+        if (item.isEmpty() || seen.contains(id)) return fail(400, "Invalid message");
+        seen.insert(id);
+        out.append(std::move(item));
+    }
+
+    // Only the authenticated recipient can acknowledge their own previously
+    // exposed range; a restarted host may return a lower clock/sequence.
+    const bool reset = cursor > seq_;
+    const auto since = newMember || reset ? 0 : std::min(cursor, member->deliveredThrough);
+    for (auto it = queue_.begin(); it != queue_.end();) {
+        if (it->recipient == identity && it->seq <= since) {
+            queueSize_ -= it->size;
+            it = queue_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (newMember) member = members_.insert(identity, Member{key, name, now});
+    member->name = name.trimmed();
+    member->seen = now;
+    member->fileChunks = body.value("fileChunks").toBool();
+
+    QJsonArray accepted, rejected, pending, peers;
+    for (auto &item : out) {
+        const auto id = item.value("id").toString();
+        const auto recipient = item.take("to").toString();
+        const auto dedup = identity + id;
+        const auto prior = recent_.constFind(dedup);
+        if (prior != recent_.cend()) {
+            (prior->recipient == recipient ? accepted : rejected).append(id);
+            continue;
+        }
+        const auto to = members_.constFind(recipient);
+        const bool part = item.value("kind").toString() == QLatin1String("file-part");
+        if (to == members_.cend() || (part && !to->fileChunks)) {
+            rejected.append(id);
+            continue;
+        }
+        // Keep a single ordered large upload per receiving device. Until the
+        // final part is stored, competing uploads wait instead of forcing the
+        // recipient to assemble many 50 MB payloads at the same time.
+        const auto stream = files_.constFind(recipient);
+        qint64 partIndex = -1;
+        FileTransfer next{};
+        if (part) {
+            partIndex = item.value("index").toInteger();
+            next = {identity, item.value("transfer").toString(), item.value("name").toString(),
+                    item.value("bytes").toInteger(), partIndex + 1, now};
+            if (stream != files_.cend()
+                && (stream->sender != next.sender || stream->transfer != next.transfer
+                    || stream->name != next.name || stream->bytes != next.bytes))
+                continue;
+            const auto expected = stream == files_.cend() ? 0 : stream->nextIndex;
+            if (partIndex != expected) {
+                rejected.append(id);
+                continue;
+            }
+        }
+        const auto size = item.value("data").toString().size() + 8192;
+        if (queue_.size() >= 256 || recent_.size() >= 1536 || queueSize_ + size > queueLimit
+            || std::count_if(queue_.cbegin(), queue_.cend(), [&](const Message &m) { return m.recipient == recipient; }) >= 40)
+            continue;
+        if (part) {
+            if (next.nextIndex == item.value("total").toInteger()) files_.remove(recipient);
+            else files_.insert(recipient, next);
+        }
+        item.insert("seq", ++seq_);
+        queue_.append({std::move(item), now, seq_, size, recipient});
+        queueSize_ += size;
+        recent_.insert(dedup, {now, recipient});
+        accepted.append(id);
+    }
+    qint64 through = seq_;
+    qint64 last = since;
+    qsizetype size = 0;
+    for (const auto &message : std::as_const(queue_)) {
+        if (message.recipient != identity || message.seq <= since) continue;
+        if (size + message.size > bodyLimit - 65536 || pending.size() >= 24) {
+            through = last;
+            break;
+        }
+        size += message.size;
+        last = message.seq;
+        pending.append(message.value);
+    }
+    member->deliveredThrough = std::max(member->deliveredThrough, through);
+    for (auto it = members_.cbegin(); it != members_.cend(); ++it) {
+        if (it.key() != identity)
+            peers.append(QJsonObject{{"id", it.key()}, {"name", it->name}, {"online", now - it->seen < presenceTtl},
+                {"fileChunks", it->fileChunks}});
+    }
+    const int ci = callFor(identity);
+    const bool inbound = ci >= 0 && !calls_.at(ci).active && calls_.at(ci).caller != identity;
+    const QJsonObject voiceInfo{{"incoming", inbound ? calls_.at(ci).offerId : QString{}},
+        {"peerName", inbound ? members_.value(calls_.at(ci).caller).name : QString{}},
+        {"groupActive", groupCall() >= 0}};
+    return {200, {{"peers", peers}, {"messages", pending}, {"cursor", through},
+        {"cursorReset", reset}, {"accepted", accepted}, {"rejected", rejected}, {"voice", voiceInfo}}};
+}
+
+bool DeviceProtocol::online(const QString &identity, qint64 now) const {
+    const auto it = members_.constFind(identity);
+    return it != members_.cend() && now - it->seen < presenceTtl;
+}
+
+void DeviceProtocol::clearParticipant(Call &call, const QString &identity) {
+    if (call.mode == QLatin1String("direct")) {
+        call.participants.clear();
+        call.audio.clear();
+    } else {
+        call.participants.remove(identity);
+        call.audio.remove(identity);
+        for (auto &senderStreams : call.audio) senderStreams.remove(identity);
+    }
+}
+
+void DeviceProtocol::trim(qint64 now) {
+    for (auto it = members_.begin(); it != members_.end();)
+        it = now - it->seen >= memberTtl ? members_.erase(it) : std::next(it);
+    for (auto it = recent_.begin(); it != recent_.end();)
+        it = now - it->time >= messageTtl ? recent_.erase(it) : std::next(it);
+    for (auto it = files_.begin(); it != files_.end();)
+        it = now - it->touched >= filePartTtl || !members_.contains(it.key()) || !members_.contains(it->sender)
+            ? files_.erase(it) : std::next(it);
+    for (auto it = queue_.begin(); it != queue_.end();) {
+        if (now - it->time >= messageTtl) {
+            queueSize_ -= it->size;
+            it = queue_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto it = calls_.begin(); it != calls_.end();) {
+        auto &call = *it;
+        if (!call.active) {
+            if (now - call.created >= offerTtl || !online(call.caller, now)
+                || now - call.participants.value(call.caller) >= activeCallTtl)
+                clearParticipant(call, call.caller);
+        } else {
+            const auto people = call.participants.keys();
+            for (const auto &person : people)
+                if (!online(person, now) || now - call.participants.value(person) >= activeCallTtl)
+                    clearParticipant(call, person);
+            for (auto &streams : call.audio) {
+                for (auto stream = streams.begin(); stream != streams.end();) {
+                    while (!stream->isEmpty() && now - stream->first().time >= frameTtl) stream->removeFirst();
+                    stream = stream->isEmpty() ? streams.erase(stream) : std::next(stream);
+                }
+            }
+        }
+        it = call.participants.isEmpty() ? calls_.erase(it) : std::next(it);
+    }
+}
+
+int DeviceProtocol::callFor(const QString &identity) const {
+    for (qsizetype i = 0; i < calls_.size(); ++i)
+        if (calls_.at(i).participants.contains(identity)) return static_cast<int>(i);
+    return -1;
+}
+
+int DeviceProtocol::groupCall() const {
+    for (qsizetype i = 0; i < calls_.size(); ++i)
+        if (calls_.at(i).mode == QLatin1String("group")) return static_cast<int>(i);
+    return -1;
+}
+
+QByteArray DeviceProtocol::exchangePcm(Call &call, const QString &identity, const QByteArray &pcm, qint64 now) {
+    QList<QByteArray> tracks;
+    qsizetype samples = 0;
+    for (auto it = call.participants.cbegin(); it != call.participants.cend(); ++it) {
+        if (it.key() == identity) continue;
+        if (!pcm.isEmpty()) {
+            auto &stream = call.audio[it.key()][identity];
+            if (stream.size() >= 2) stream.removeFirst();
+            stream.append({pcm, now});
+        }
+        auto &incoming = call.audio[identity][it.key()];
+        if (!incoming.isEmpty()) {
+            auto frame = incoming.takeFirst();
+            samples = std::max(samples, frame.pcm.size() / 2);
+            tracks.append(std::move(frame.pcm));
+        }
+    }
+    if (tracks.isEmpty()) return {};
+    if (tracks.size() == 1) return tracks.takeFirst();
+    QByteArray mixed(samples * 2, Qt::Uninitialized);
+    for (qsizetype i = 0; i < samples * 2; i += 2) {
+        int value = 0;
+        for (const auto &track : std::as_const(tracks))
+            if (i < track.size()) value += qFromLittleEndian<qint16>(track.constData() + i);
+        qToLittleEndian<qint16>(static_cast<qint16>(std::clamp(value, -32768, 32767)), mixed.data() + i);
+    }
+    return mixed;
+}
+
+DeviceProtocol::Response DeviceProtocol::voice(const QJsonObject &body, const QString &identity,
+                                                const QByteArray &key, qint64 now) {
+    auto member = members_.find(identity);
+    if (member == members_.end() || now - member->seen >= presenceTtl || !equalHash(key, member->keyHash))
+        return fail(403, "Join the room before using voice");
+    const auto action = body.value("action").toString();
+    const auto targetValue = body.value("to");
+    const auto audioValue = body.value("pcm");
+    if ((!targetValue.isUndefined() && !targetValue.isString()) || (!audioValue.isUndefined() && !audioValue.isString()))
+        return fail(400, "Invalid voice request");
+    const auto target = targetValue.toString();
+    const auto audio = audioValue.toString();
+    const bool dial = action == QLatin1String("dial");
+    const bool poll = action == QLatin1String("poll");
+    if (!(dial || poll || action == QLatin1String("accept") || action == QLatin1String("decline")
+            || action == QLatin1String("join-group") || action == QLatin1String("leave"))
+        || (dial && (!validId(target) || target == identity)) || (!dial && !target.isEmpty())
+        || (!poll && !audio.isEmpty())) return fail(400, "Invalid voice request");
+    if (now - member->voicePoll < 55) return fail(429, "Voice requests are too frequent");
+    const auto pcm = decode(audio, maxPcm);
+    if ((pcm.isEmpty() && !audio.isEmpty()) || pcm.size() % 2) return fail(400, "Invalid voice frame");
+    member->voicePoll = now;
+    int index = callFor(identity);
+    if (dial) {
+        if (!online(target, now)) return fail(409, "That person is offline");
+        if (index >= 0 || callFor(target) >= 0) return fail(409, "Someone is already in a call");
+        if (now - member->dial < 2000) return fail(429, "Wait a moment before calling again");
+        member->dial = now;
+        calls_.append({QStringLiteral("direct"), identity, QUuid::createUuid().toString(QUuid::WithoutBraces),
+                       {{identity, now}, {target, now}}, {}, now, false});
+        index = static_cast<int>(calls_.size() - 1);
+    } else if (action == QLatin1String("accept") || action == QLatin1String("decline")) {
+        if (index < 0 || calls_[index].active || calls_[index].caller == identity)
+            return fail(409, "This invitation is no longer available");
+        if (action == QLatin1String("accept")) {
+            calls_[index].active = true;
+            for (auto &lastSeen : calls_[index].participants) lastSeen = now;
+        } else {
+            calls_.removeAt(index);
+            index = -1;
+        }
+    } else if (action == QLatin1String("join-group")) {
+        if (index >= 0 && calls_[index].mode != QLatin1String("group"))
+            return fail(409, "Leave the direct call before joining group voice");
+        if (index < 0) {
+            index = groupCall();
+            if (index < 0) {
+                calls_.append({QStringLiteral("group"), {}, {}, {}, {}, now, true});
+                index = static_cast<int>(calls_.size() - 1);
+            }
+            if (calls_[index].participants.size() >= 4) return fail(409, "Group voice is full");
+            calls_[index].participants.insert(identity, now);
+        }
+    } else if (action == QLatin1String("leave") && index >= 0) {
+        clearParticipant(calls_[index], identity);
+        if (calls_[index].participants.isEmpty()) calls_.removeAt(index);
+        index = -1;
+    }
+    QString state = QStringLiteral("idle");
+    QString mode, peerName, encoded;
+    QJsonArray others;
+    if (index >= 0) {
+        auto &call = calls_[index];
+        call.participants[identity] = now;
+        mode = call.mode;
+        state = call.active ? QStringLiteral("active")
+            : identity == call.caller ? QStringLiteral("outgoing") : QStringLiteral("incoming");
+        for (auto it = call.participants.cbegin(); it != call.participants.cend(); ++it) {
+            if (it.key() == identity) continue;
+            const auto name = members_.value(it.key()).name;
+            if (mode == QLatin1String("direct")) peerName = name;
+            others.append(QJsonObject{{"id", it.key()}, {"name", name}});
+        }
+        if (call.active) encoded = QString::fromLatin1(exchangePcm(call, identity, pcm, now).toBase64());
+    }
+    return {200, {{"state", state}, {"mode", mode}, {"peerName", peerName}, {"participants", others},
+        {"groupActive", groupCall() >= 0}, {"pcm", encoded}}};
+}

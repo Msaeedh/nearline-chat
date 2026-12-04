@@ -1,4 +1,5 @@
 #include "relayclient.h"
+#include "attachmentpayload.h"
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -119,6 +120,19 @@ int main(int argc, char **argv) {
         if (!right.send(QStringLiteral("Reconnected")) || !await([&] {
             return contains(left, QStringLiteral("text"), QStringLiteral("Reconnected"), false);
         })) return 16;
+        const auto largeName = QStringLiteral("50-MB.bin");
+        {
+            const auto oversized = QString::fromLatin1(QByteArray(NearlineAttachment::maxBytes + 1, 'z').toBase64());
+            if (right.sendPayload({{"kind", "file"}, {"name", largeName}, {"data", oversized}})) return 18;
+        }
+        right.selectPeer(onlinePeer(right));
+        left.selectPeer(onlinePeer(left));
+        const auto largeData = QString::fromLatin1(QByteArray(NearlineAttachment::maxBytes, 'y').toBase64());
+        if (!right.sendPayload({{"kind", "file"}, {"name", largeName}, {"data", largeData}})
+            || !await([&] {
+                return contains(left, QStringLiteral("file"), largeName, false, largeData)
+                    && contains(right, QStringLiteral("file"), largeName, true, largeData);
+            }, 70000)) return 19;
         left.disconnectRelay();
         if (!left.peers().isEmpty() || !left.messages().isEmpty() || left.state() != QStringLiteral("disconnected"))
             return 17;

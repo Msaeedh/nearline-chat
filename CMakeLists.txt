@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(NearlineChat VERSION 0.4.0 LANGUAGES CXX)
+project(NearlineChat VERSION 0.5.0 LANGUAGES CXX)
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network Multimedia QuickDialogs2)
 qt_standard_project_setup(REQUIRES 6.8)
@@ -8,18 +8,21 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_library(nearline-network STATIC src/peerhub.cpp src/peerhub.h
-    src/relayclient.cpp src/relayclient.h src/roomhub.cpp src/roomhub.h)
+    src/relayclient.cpp src/relayclient.h src/roomhub.cpp src/roomhub.h
+    src/deviceprotocol.cpp src/deviceprotocol.h src/privatehost.h)
 target_link_libraries(nearline-network PUBLIC Qt6::Core Qt6::Network)
 target_include_directories(nearline-network PUBLIC src)
 target_compile_features(nearline-network PUBLIC cxx_std_17)
 
 qt_add_executable(NearlineChat MANUAL_FINALIZATION src/main.cpp src/preferences.h src/attachments.cpp src/attachments.h
     src/voiceclient.cpp src/voiceclient.h src/notices.cpp src/notices.h src/invites.cpp src/invites.h
-    src/thirdparty/qrcodegen/qrcodegen.cpp)
+    src/devicehost.cpp src/devicehost.h src/thirdparty/qrcodegen/qrcodegen.cpp)
 target_link_libraries(NearlineChat PRIVATE nearline-network Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2
     Qt6::Multimedia Qt6::QuickDialogs2)
 set_target_properties(NearlineChat PROPERTIES WIN32_EXECUTABLE ON MACOSX_BUNDLE ON)
 if(WIN32)
+    find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets)
+    target_link_libraries(NearlineChat PRIVATE Qt6::Widgets)
     enable_language(RC)
     configure_file(packaging/windows/nearline.rc.in nearline.rc @ONLY)
     target_sources(NearlineChat PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/nearline.rc")
@@ -42,6 +45,20 @@ qt_finalize_executable(NearlineChat)
 
 include(CTest)
 if(BUILD_TESTING AND NOT ANDROID)
+    add_executable(NearlineDeviceProtocolTest tests/deviceprotocol_test.cpp)
+    target_link_libraries(NearlineDeviceProtocolTest PRIVATE nearline-network)
+    if(MSVC)
+        target_compile_options(NearlineDeviceProtocolTest PRIVATE /utf-8)
+    endif()
+    add_test(NAME nearline-device-protocol COMMAND NearlineDeviceProtocolTest)
+    set_tests_properties(nearline-device-protocol PROPERTIES TIMEOUT 65)
+    add_executable(NearlineDeviceHostTest tests/devicehost_test.cpp src/devicehost.cpp src/devicehost.h)
+    target_link_libraries(NearlineDeviceHostTest PRIVATE nearline-network)
+    if(MSVC)
+        target_compile_options(NearlineDeviceHostTest PRIVATE /utf-8)
+    endif()
+    add_test(NAME nearline-device-host-reconnect COMMAND NearlineDeviceHostTest)
+    set_tests_properties(nearline-device-host-reconnect PROPERTIES TIMEOUT 65 SKIP_RETURN_CODE 77)
     add_executable(NearlinePeerTest tests/peerhub_test.cpp)
     target_link_libraries(NearlinePeerTest PRIVATE nearline-network)
     if(MSVC)
@@ -55,7 +72,7 @@ if(BUILD_TESTING AND NOT ANDROID)
     add_executable(NearlineInvitesTest tests/invites_test.cpp src/invites.h src/invites.cpp
         src/thirdparty/qrcodegen/qrcodegen.cpp)
     target_include_directories(NearlineInvitesTest PRIVATE src)
-    target_link_libraries(NearlineInvitesTest PRIVATE Qt6::Core Qt6::Gui)
+    target_link_libraries(NearlineInvitesTest PRIVATE Qt6::Core Qt6::Gui Qt6::Network)
     if(MSVC)
         target_compile_options(NearlineInvitesTest PRIVATE /utf-8)
     endif()
@@ -93,7 +110,9 @@ if(BUILD_TESTING AND NOT ANDROID)
         endif()
         add_test(NAME nearline-relay-server COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/relay/test_relay.py")
-        set_tests_properties(nearline-relay-client nearline-relay-server
+        set_tests_properties(nearline-relay-client
+            PROPERTIES TIMEOUT 100 ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
+        set_tests_properties(nearline-relay-server
             PROPERTIES TIMEOUT 60 ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
     endif()
 

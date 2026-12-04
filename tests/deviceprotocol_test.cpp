@@ -1,0 +1,164 @@
+#include "deviceprotocol.h"
+
+#include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QJsonArray>
+#include <QString>
+#include <QtEndian>
+
+#include <algorithm>
+#include <iostream>
+
+namespace {
+const auto alice = QStringLiteral("10000000-0000-4000-8000-000000000001");
+const auto bob = QStringLiteral("10000000-0000-4000-8000-000000000002");
+const auto cara = QStringLiteral("10000000-0000-4000-8000-000000000003");
+const auto room = QStringLiteral("friends");
+const auto token = QString(48, 't');
+const auto transfer = QStringLiteral("10000000-0000-4000-8000-000000000010");
+
+QString idFor(int n) { return QStringLiteral("20000000-0000-4000-8000-%1").arg(n, 12, 16, QLatin1Char('0')); }
+
+QJsonObject credentials(const QString &id) {
+    return {{"id", id}, {"room", room}, {"token", token}, {"key", QString(48, id.back())}};
+}
+
+QJsonObject text(const QString &to, int n) {
+    return {{"kind", "text"}, {"id", idFor(n)}, {"text", "Hello from a device room!"}, {"to", to}};
+}
+
+struct Harness {
+    qint64 now = 0;
+    DeviceProtocol host{room, token, [&] { return now; }};
+    DeviceProtocol::Response sync(const QString &id, qint64 cursor = 0, QJsonArray out = {}, bool chunks = true) {
+        auto body = credentials(id);
+        body.insert("name", id == alice ? "Alice" : id == bob ? "Bob" : "Cara");
+        body.insert("cursor", cursor);
+        body.insert("outbox", out);
+        body.insert("fileChunks", chunks);
+        return host.handle("/v1/sync", body);
+    }
+    DeviceProtocol::Response voice(const QString &id, const QString &action, const QString &to = {}, const QByteArray &pcm = {}) {
+        auto body = credentials(id);
+        body.insert("action", action);
+        body.insert("to", to);
+        body.insert("pcm", QString::fromLatin1(pcm.toBase64()));
+        return host.handle("/v1/voice", body);
+    }
+};
+}
+
+#define CHECK(expr) do { if (!(expr)) { std::cerr << "line " << __LINE__ << ": " #expr << '\n'; return 1; } } while (false)
+
+int main(int argc, char **argv) {
+    QCoreApplication app(argc, argv);
+    Harness h;
+    CHECK(h.host.handle("/bad", {}).first == 404);
+    CHECK(h.host.handle("/healthz", {}).first == 200);
+    auto wrong = credentials(alice);
+    wrong.insert("token", QString(48, 'w'));
+    CHECK(h.host.handle("/v1/sync", wrong).first == 403);
+    CHECK(h.voice(alice, "poll").first == 403);
+
+    const auto joinedA = h.sync(alice);
+    CHECK(joinedA.first == 200);
+    CHECK(h.sync(alice).first == 429);
+    auto spoof = credentials(alice);
+    spoof.insert("key", QString(48, 'z'));
+    spoof.insert("name", "spoof");
+    spoof.insert("cursor", 0);
+    spoof.insert("outbox", QJsonArray{});
+    CHECK(h.host.handle("/v1/sync", spoof).first == 409);
+    const auto joinedB = h.sync(bob);
+    CHECK(joinedB.first == 200 && joinedB.second["peers"].toArray().size() == 1);
+    CHECK(joinedB.second["peers"].toArray().first().toObject()["fileChunks"].toBool());
+
+    h.now += 800;
+    const auto sent = h.sync(alice, 0, {text(bob, 1)});
+    CHECK(sent.first == 200 && sent.second["accepted"].toArray().size() == 1);
+    const auto read = h.sync(bob, joinedB.second["cursor"].toInteger());
+    CHECK(read.first == 200 && read.second["messages"].toArray().size() == 1);
+    CHECK(read.second["messages"].toArray().first().toObject()["from"].toString() == alice);
+    h.now += 800;
+    const auto repeated = h.sync(alice, 0, {text(bob, 1)});
+    CHECK(repeated.first == 200 && repeated.second["accepted"].toArray().size() == 1);
+    CHECK(h.sync(bob, read.second["cursor"].toInteger()).second["messages"].toArray().isEmpty());
+
+    h.now += 800;
+    CHECK(h.sync(alice, (1LL << 53) - 1).second["cursorReset"].toBool());
+    CHECK(h.sync(cara).first == 200);
+
+    // Exercise the new relay protocol at the exact 50 MB boundary using all
+    // twelve real-sized chunks and matching raw-byte digest after reassembly.
+    constexpr qsizetype maxFile = 50'000'000;
+    constexpr qsizetype chunk = 4'500'000;
+    QCryptographicHash before(QCryptographicHash::Sha256), after(QCryptographicHash::Sha256);
+    qint64 cursor = read.second["cursor"].toInteger();
+    for (qsizetype offset = 0, n = 0; offset < maxFile; offset += chunk, ++n) {
+        QByteArray bytes(std::min(chunk, maxFile - offset), static_cast<char>(n));
+        before.addData(bytes);
+        const QJsonObject part{{"id", idFor(100 + n)}, {"kind", "file-part"}, {"to", bob},
+            {"transfer", transfer}, {"index", n}, {"total", (maxFile + chunk - 1) / chunk},
+            {"bytes", maxFile}, {"name", "submission.bin"}, {"data", QString::fromLatin1(bytes.toBase64())}};
+        h.now += 800;
+        CHECK(h.sync(alice, 0, {part}).second["accepted"].toArray().size() == 1);
+        if (n == 0) {
+            auto competing = part;
+            competing["id"] = idFor(500);
+            competing["transfer"] = idFor(501);
+            const auto response = h.sync(cara, 0, {competing});
+            CHECK(response.first == 200 && response.second["accepted"].toArray().isEmpty()
+                && response.second["rejected"].toArray().isEmpty());
+        }
+        const auto result = h.sync(bob, cursor);
+        const auto messages = result.second["messages"].toArray();
+        CHECK(result.first == 200 && messages.size() == 1);
+        const auto message = messages.first().toObject();
+        CHECK(message["index"].toInteger() == n && message["transfer"].toString() == transfer
+            && message["name"].toString() == "submission.bin" && message["bytes"].toInteger() == maxFile);
+        after.addData(QByteArray::fromBase64(message["data"].toString().toLatin1()));
+        cursor = result.second["cursor"].toInteger();
+    }
+    CHECK(before.result() == after.result());
+
+    h.now += 800;
+    CHECK(h.sync(bob, cursor, {}, false).first == 200);
+    QJsonObject invalid{{"id", idFor(205)}, {"kind", "file-part"}, {"to", bob},
+        {"transfer", transfer}, {"index", 0}, {"total", 2}, {"bytes", 6'000'000},
+        {"name", "unavailable.bin"}, {"data", QString::fromLatin1(QByteArray(chunk, 'x').toBase64())}};
+    CHECK(h.sync(alice, 0, {invalid}).second["rejected"].toArray().size() == 1);
+    invalid["bytes"] = maxFile + 1;
+    h.now += 800;
+    CHECK(h.sync(alice, 0, {invalid}).first == 400);
+    CHECK(h.sync(cara).first == 200);
+
+    CHECK(h.voice(alice, "dial", bob).second["state"] == "outgoing");
+    CHECK(h.voice(bob, "poll").second["state"] == "incoming");
+    CHECK(h.voice(bob, "accept").first == 429);
+    h.now += 850;
+    auto b = h.sync(bob, cursor);
+    CHECK(!b.second["voice"].toObject()["incoming"].toString().isEmpty());
+    CHECK(h.voice(bob, "accept").second["state"] == "active");
+    CHECK(h.voice(alice, "poll", {}, QByteArray::fromHex("000180ff")).second["state"] == "active");
+    h.now += 60;
+    CHECK(QByteArray::fromBase64(h.voice(bob, "poll").second["pcm"].toString().toLatin1())
+        == QByteArray::fromHex("000180ff"));
+    CHECK(h.voice(alice, "leave").second["state"] == "idle");
+
+    h.now += 60;
+    CHECK(h.voice(alice, "join-group").second["mode"] == "group");
+    CHECK(h.voice(bob, "join-group").second["mode"] == "group");
+    CHECK(h.voice(cara, "join-group").second["participants"].toArray().size() == 2);
+    h.now += 60;
+    CHECK(h.voice(alice, "poll", {}, QByteArray::fromHex("3075")).first == 200);
+    CHECK(h.voice(bob, "poll", {}, QByteArray::fromHex("1027")).first == 200);
+    const auto mixed = QByteArray::fromBase64(h.voice(cara, "poll").second["pcm"].toString().toLatin1());
+    CHECK(mixed.size() == 2 && qFromLittleEndian<qint16>(mixed.constData()) == 32767);
+    h.now += 6100;
+    CHECK(h.voice(cara, "poll").second["state"] == "idle");
+    h.now += 600000;
+    CHECK(h.sync(alice, 0, {text(bob, 1)}).first == 200);
+    auto clean = h.sync(bob, cursor);
+    CHECK(clean.first == 200 && clean.second["messages"].toArray().size() == 1);
+    return 0;
+}

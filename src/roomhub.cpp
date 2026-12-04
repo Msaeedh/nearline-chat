@@ -1,4 +1,5 @@
 #include "roomhub.h"
+#include "privatehost.h"
 
 #include <QHostAddress>
 #include <QJsonDocument>
@@ -35,6 +36,7 @@ QVariantList RoomHub::roomList() const {
             {QStringLiteral("id"), room.id}, {QStringLiteral("room"), room.name},
             {QStringLiteral("address"), room.base.toString(QUrl::FullyEncoded)},
             {QStringLiteral("state"), room.client->state()},
+            {QStringLiteral("deviceHosted"), room.client->deviceHosted()},
             {QStringLiteral("active"), room.client == selected_},
             {QStringLiteral("unread"), room.unread},
         });
@@ -45,10 +47,10 @@ QVariantList RoomHub::roomList() const {
 QUrl RoomHub::normalizedBase(const QUrl &input) const {
     const auto scheme = input.scheme();
     const auto path = input.path();
-    if (!input.isValid() || input.host().isEmpty()
+    if (!input.isValid() || input.host().isEmpty() || input.authority(QUrl::FullyEncoded).contains(QLatin1Char('@'))
         || !input.userInfo().isEmpty() || input.hasQuery() || input.hasFragment()
         || (scheme != QStringLiteral("https")
-            && !(allowLoopbackHttp_ && scheme == QStringLiteral("http")
+            && !PrivateHost::address(input) && !(allowLoopbackHttp_ && scheme == QStringLiteral("http")
                  && QHostAddress(input.host()).isLoopback()))
         || !(path.isEmpty() || path == QStringLiteral("/") || path == QStringLiteral("/v1/sync")
              || path == QStringLiteral("/v1/rooms"))) {
@@ -71,7 +73,7 @@ bool RoomHub::join(const QUrl &url, const QString &room, const QString &token,
                    const QString &name) {
     const auto base = normalizedBase(url);
     if (base.isEmpty() || !validInvite(room, token)) {
-        setStatus(tr("Enter a valid HTTPS relay address, room ID, and invite key."));
+        setStatus(tr("Enter a valid server address, room ID, and invite key."));
         return false;
     }
     const auto previous = std::find_if(rooms_.begin(), rooms_.end(), [&](const Room &r) {
@@ -241,7 +243,7 @@ void RoomHub::setStatus(const QString &status) {
 bool RoomHub::create(const QUrl &url, const QString &name) {
     if (creating()) return false;
     const auto base = normalizedBase(url);
-    if (base.isEmpty()) {
+    if (base.isEmpty() || PrivateHost::address(base)) {
         setStatus(tr("Enter the HTTPS address of a relay that supports room creation."));
         return false;
     }

@@ -15,6 +15,7 @@ ApplicationWindow {
     title: "Nearline Chat"
 
     readonly property bool compact: width < 730
+    readonly property bool needsProfile: lanMesh.displayName.length === 0
     property bool internetMode: false
     property bool lanPaused: false
     readonly property var relay: rooms.active
@@ -30,7 +31,7 @@ ApplicationWindow {
     onVoiceBusyChanged: if (!voiceBusy) callNavigationNotice = ""
     readonly property bool relayReady: relay.state === "online"
     readonly property bool relayBusy: relay.state === "connecting" || relay.state === "retrying"
-    readonly property string relayLabel: relayReady ? "Connected" : relayBusy ? "Connecting…" :
+    readonly property string relayLabel: relayReady ? "Connected" : relay.state === "offline" ? "Host offline" : relayBusy ? "Connecting…" :
                                           relay.state === "rejected" ? "Connection declined" : "Not connected"
     // adjustResize is primary. If a keyboard overlaps an unresized Qt window, compensate
     // only for the actual intersection in window coordinates, not its full height.
@@ -103,13 +104,24 @@ ApplicationWindow {
         if (attachmentOwner && attachmentOwner !== conversationKey) clearAttachment()
     }
     Component.onCompleted: {
-        checkPendingInvite()
+        if (needsProfile) {
+            lanMesh.active = false
+            openName(true)
+        } else {
+            rooms.setDisplayName(lanMesh.displayName)
+            checkPendingInvite()
+        }
         if (activePeerId) {
             mobileConversation = true
             restoreDraft()
         }
     }
     onClosing: function(event) {
+        if (canHostInTray && deviceHost.active) {
+            event.accepted = false
+            hide()
+            return
+        }
         if (Qt.platform.os === "android" && compact && mobileConversation && !settings.opened &&
                 !nameSheet.opened && !inviteSheet.opened && !noticeSheet.opened && !leaveRoomSheet.opened) {
             event.accepted = false
@@ -151,17 +163,10 @@ ApplicationWindow {
         if (!rooms.activate(roomId)) return false
         return chooseNetwork(true)
     }
-    function createRoom() {
-        if (!canNavigateCall()) return
-        const url = relayUrl.text.trim()
-        if (!/^https:\/\//i.test(url)) {
-            connectionNotice = "Enter the HTTPS address of a relay that allows room creation."
-            return
-        }
-        if (!chooseNetwork(true)) return
-        connectionNotice = ""
+    function createSettingsRoom(address) {
+        if (!canNavigateCall() || !chooseNetwork(true)) return false
         Qt.inputMethod.hide()
-        rooms.create(url, lanMesh.displayName)
+        return rooms.create(address, lanMesh.displayName)
     }
     function requestLeave(roomId, roomName) {
         if (activeRoom && roomId === activeRoom.id && !canNavigateCall()) return
@@ -182,48 +187,18 @@ ApplicationWindow {
         Qt.inputMethod.hide()
         noticeSheet.open()
     }
-    function joinRoom() {
-        const url = relayUrl.text.trim()
-        const room = relayRoom.text.trim()
-        const token = relayKey.text.trim()
-        if (!/^https:\/\//i.test(url) || !/^[A-Za-z0-9_-]{1,64}$/.test(room) ||
-                !/^[A-Za-z0-9_-]{32,128}$/.test(token)) {
-            connectionNotice = "Enter an HTTPS server URL, a valid room ID and its invite key."
-            return
-        }
-        if (!canNavigateCall() || !chooseNetwork(true)) return
+    function joinSettingsRoom(address, room, key) {
+        if (!canNavigateCall()) return false
         stash()
+        if (!rooms.join(address, room, key, lanMesh.displayName)) return false
         clearAttachment()
-        if (!rooms.join(url, room, token, lanMesh.displayName)) return
-        relayKey.clear()
-        connectionNotice = ""
-        Qt.inputMethod.hide()
-        settings.close()
+        return chooseNetwork(true)
     }
-    property string connectionNotice: ""
-    property bool addingRoom: false
     function showSettings(page) {
-        addingRoom = page === 1 && rooms.roomList.length === 0
-        settingsPage = page
-        connectionNotice = ""
-        settings.open()
-    }
-    property int settingsPage: 0
-    onSettingsPageChanged: {
-        if (settingsScroll && settingsScroll.contentItem) settingsScroll.contentItem.contentY = 0
+        settings.openCategory(page === 0 ? -1 : page)
     }
     function ensureSettingVisible() {
-        if (!settings || !settings.opened || settingsPage !== 1) return
-        Qt.callLater(function() {
-            if (!settings.opened || settingsPage !== 1) return
-            const field = [relayUrl, relayRoom, relayKey, pastedInvite].find(item => item.activeFocus)
-            const view = settingsScroll.contentItem
-            if (!field || !view || view.height <= 0) return
-            const y = field.mapToItem(settingsBody, 0, 0).y
-            const next = y < view.contentY ? Math.max(0, y - 6) :
-                Math.max(view.contentY, y + field.height + 8 - view.height)
-            view.contentY = Math.min(next, Math.max(0, view.contentHeight - view.height))
-        })
+        if (settings) settings.ensureFieldVisible()
     }
 
     function enterPeer(peerId) {
@@ -345,7 +320,9 @@ ApplicationWindow {
         filled: true
     }
     component Avatar: Rectangle {
+        id: avatar
         property string person: "?"
+        property url photo
         property bool live: false
         property int side: 42
         implicitWidth: side
@@ -356,11 +333,19 @@ ApplicationWindow {
         Accessible.ignored: true
         Text {
             anchors.centerIn: parent
+            visible: avatarImage.status !== Image.Ready
             text: win.initials(parent.person)
             color: win.accent
             font.family: win.font.family
             font.pixelSize: parent.side * 0.31
             font.weight: Font.DemiBold
+        }
+        Image {
+            id: avatarImage
+            anchors.fill: parent
+            source: avatar.photo
+            cache: false
+            fillMode: Image.PreserveAspectFit
         }
         Rectangle {
             visible: parent.live
@@ -403,6 +388,7 @@ ApplicationWindow {
     }
 
     Item {
+        enabled: !win.needsProfile
         anchors.fill: parent
         anchors.leftMargin: win.compact ? 0 : 20
         anchors.rightMargin: win.compact ? 0 : 20
@@ -634,6 +620,61 @@ ApplicationWindow {
                                 Layout.bottomMargin: 6
                             }
 
+                            Rectangle {
+                                objectName: "nearbyRadarPanel"
+                                visible: !win.internetMode && win.height >= 485 && !win.typingOnPhone
+                                readonly property bool tight: win.height < 630
+                                readonly property int contacts: (win.peerData || []).filter(peer => peer.online).length
+                                id: nearbyRadarPanel
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: tight ? 83 : 108
+                                radius: 15
+                                border.color: win.divider
+                                gradient: Gradient {
+                                    orientation: Gradient.Horizontal
+                                    GradientStop { position: 0.0; color: win.tone }
+                                    GradientStop { position: 1.0; color: win.raised }
+                                }
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.margins: nearbyRadarPanel.tight ? 7 : 9
+                                    spacing: 9
+                                    Radar {
+                                        id: nearbyRadar
+                                        objectName: "nearbyRadar"
+                                        Layout.preferredWidth: nearbyRadarPanel.tight ? 69 : 90
+                                        Layout.preferredHeight: Layout.preferredWidth
+                                        accent: win.accent
+                                        ink: win.canvas
+                                        surface: win.tone
+                                        contacts: nearbyRadarPanel.contacts
+                                        scanning: !win.lanPaused
+                                        motion: !preferences.reduceMotion
+                                    }
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 3
+                                        BadgeText { text: "NEARBY RADAR"; Layout.fillWidth: true }
+                                        LabelText {
+                                            objectName: "nearbyRadarStatus"
+                                            text: win.lanPaused ? "Discovery paused" :
+                                                nearbyRadarPanel.contacts === 0 ? "Scanning…" :
+                                                nearbyRadarPanel.contacts === 1 ? "1 device found" :
+                                                nearbyRadarPanel.contacts + " devices found"
+                                            font.pixelSize: 16
+                                            font.weight: Font.DemiBold
+                                            Layout.fillWidth: true
+                                        }
+                                        SmallText {
+                                            visible: !nearbyRadarPanel.tight
+                                            text: win.lanPaused ? "Tap Resume to look again" : "On your local network"
+                                            Layout.fillWidth: true
+                                            wrapMode: Text.WordWrap
+                                        }
+                                    }
+                                }
+                            }
+
                             Item {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
@@ -703,28 +744,7 @@ ApplicationWindow {
                                         }
                                     }
                                 }
-                                Item {
-                                    visible: win.compact && peopleList.count === 0 && height >= 150
-                                    anchors.left: parent.left
-                                    anchors.right: parent.right
-                                    anchors.top: emptyPeerCard.bottom
-                                    anchors.bottom: parent.bottom
-                                    ColumnLayout {
-                                        anchors.centerIn: parent
-                                        width: Math.min(290, parent.width)
-                                        spacing: 3
-                                        Radar {
-                                            Layout.alignment: Qt.AlignHCenter
-                                            Layout.preferredWidth: Math.min(210, parent.parent.height - 44)
-                                            Layout.preferredHeight: Layout.preferredWidth
-                                            accent: win.accent
-                                            ink: win.canvas
-                                            surface: win.tone
-                                            motion: !preferences.reduceMotion
-                                        }
-                                        BadgeText { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; text: win.internetMode ? "ROOM PRESENCE" : "LOCAL DISCOVERY" }
-                                    }
-                                }
+
                             }
 
                             Rectangle {
@@ -737,14 +757,14 @@ ApplicationWindow {
                                     anchors.fill: parent
                                     anchors.margins: 9
                                     spacing: 8
-                                    Avatar { person: mesh.displayName; side: 36 }
+                                    Avatar { person: lanMesh.displayName; photo: preferences.profilePhoto; side: 36 }
                                     ColumnLayout {
                                         Layout.fillWidth: true
                                         spacing: 2
-                                        LabelText { text: mesh.displayName || "This device"; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                                        LabelText { text: lanMesh.displayName || "This device"; font.weight: Font.DemiBold; Layout.fillWidth: true }
                                         SmallText { text: win.internetMode ? "Shared with this room" : win.lanPaused ? "Discovery paused" : "Visible to nearby devices"; Layout.fillWidth: true }
                                     }
-                                    Action { objectName: "editNameButton"; text: "Edit"; Accessible.name: "Edit display name"; onClicked: openName() }
+                                    Action { objectName: "editNameButton"; text: "Edit"; Accessible.name: "Edit profile"; onClicked: openName() }
                                 }
                             }
                         }
@@ -921,15 +941,21 @@ ApplicationWindow {
                                     width: Math.min(parent.width - 30, 430)
                                     spacing: 8
 
-                                    Radar {
-                                        id: emptyRadar
+                                    Rectangle {
                                         Layout.alignment: Qt.AlignHCenter
-                                        Layout.preferredWidth: Math.max(64, Math.min(226, parent.parent.height * 0.55))
+                                        Layout.preferredWidth: Math.max(46, Math.min(80, parent.parent.height * 0.33))
                                         Layout.preferredHeight: Layout.preferredWidth
-                                        accent: win.accent
-                                        ink: win.canvas
-                                        surface: win.tone
-                                        motion: !preferences.reduceMotion && !win.selected
+                                        radius: width * 0.27
+                                        color: win.tone
+                                        border.color: win.divider
+                                        Accessible.ignored: true
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: "N"
+                                            color: win.accent
+                                            font.pixelSize: parent.width * 0.51
+                                            font.weight: Font.DemiBold
+                                        }
                                     }
                                     BadgeText {
                                         Layout.fillWidth: true
@@ -1080,24 +1106,43 @@ ApplicationWindow {
                 spacing: 7
                 SmallDot { live: win.someoneNearby }
                 SmallText { Layout.fillWidth: true; text: mesh.statusText || "Nearline is looking for nearby devices." }
-                SmallText { text: win.internetMode ? "VIA HTTPS RELAY" : "DIRECT DEVICE-TO-DEVICE"; font.letterSpacing: 0.9 }
+                SmallText { text: win.internetMode ? (win.activeRoom && win.activeRoom.deviceHosted ? "VIA PRIVATE DEVICE HOST" : "VIA HTTPS RELAY") : "DIRECT DEVICE-TO-DEVICE"; font.letterSpacing: 0.9 }
             }
         }
     }
 
-    function openName() {
-        nameField.text = mesh.displayName || ""
+    function openName(firstRun) {
+        nameField.text = lanMesh.displayName
+        nameSheet.requiredSetup = firstRun === true || win.needsProfile
+        nameSheet.fieldError = ""
+        nameSheet.photoError = ""
+        preferences.beginProfileEdit()
         nameSheet.open()
-        nameField.forceActiveFocus()
-        nameField.selectAll()
+        if (!nameSheet.requiredSetup) {
+            nameField.forceActiveFocus()
+            nameField.selectAll()
+        }
     }
     function saveName() {
-        const candidate = nameField.text.trim()
-        if (!candidate.length) return
+        const candidate = lanMesh.normalizedDisplayName(nameField.text)
+        if (!candidate.length) {
+            nameSheet.fieldError = "Enter a display name to continue."
+            nameField.forceActiveFocus()
+            return
+        }
+        if (!preferences.saveProfilePhoto()) {
+            nameSheet.photoError = "Could not save your photo on this device. Try another image or continue without one."
+            return
+        }
+        const wasRequired = nameSheet.requiredSetup
         lanMesh.displayName = candidate
         rooms.setDisplayName(candidate)
         nameSheet.close()
         Qt.inputMethod.hide()
+        if (wasRequired) {
+            lanMesh.active = !win.internetMode && !win.lanPaused
+            Qt.callLater(win.checkPendingInvite)
+        }
     }
 
     component Sheet: Popup {
@@ -1118,377 +1163,146 @@ ApplicationWindow {
     Sheet {
         id: nameSheet
         objectName: "nameSheet"
-        contentItem: ColumnLayout {
-            spacing: 12
-            BadgeText { text: "YOUR DEVICE"; Layout.fillWidth: true }
-            LabelText { text: "Display name"; font.pixelSize: 23; font.weight: Font.DemiBold; Layout.fillWidth: true }
-            SmallText { text: "This is the name people see in chats."; wrapMode: Text.WordWrap; Layout.fillWidth: true }
-            TextField {
-                id: nameField
-                objectName: "displayNameInput"
-                Accessible.name: "Display name"
-                Layout.fillWidth: true
-                implicitHeight: 46
-                leftPadding: 12
-                rightPadding: 12
-                color: win.ink
-                maximumLength: 32
-                background: Rectangle { radius: 10; color: win.raised; border.color: nameField.activeFocus ? win.accent : win.divider }
-                onAccepted: win.saveName()
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                Item { Layout.fillWidth: true }
-                Action { text: "Cancel"; onClicked: nameSheet.close() }
-                AccentAction { text: "Save"; objectName: "saveDisplayName"; enabled: nameField.text.trim().length > 0; onClicked: win.saveName() }
-            }
+        property bool requiredSetup: false
+        property string fieldError: ""
+        property string photoError: ""
+        closePolicy: requiredSetup ? Popup.NoAutoClose : Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        height: Math.min(profileFields.implicitHeight + 2 * padding, Math.max(92, win.height - win.keyboardLift - 16))
+        onClosed: preferences.beginProfileEdit()
+        function revealNameField() {
+            if (!nameField.activeFocus || !profileScroll.contentItem) return
+            const view = profileScroll.contentItem
+            const bottom = nameField.y + nameField.height + 8
+            view.contentY = Math.max(0, Math.min(bottom - view.height, profileFields.height - view.height))
         }
-    }
-    component SettingInput: TextField {
-        id: settingField
-        Layout.fillWidth: true
-        implicitHeight: 44
-        color: win.ink
-        placeholderTextColor: win.hint
-        selectionColor: win.accent
-        selectedTextColor: win.accentInk
-        leftPadding: 11
-        rightPadding: 11
-        onActiveFocusChanged: if (activeFocus) win.ensureSettingVisible()
-        background: Rectangle {
-            radius: 10
-            color: win.raised
-            border.color: settingField.activeFocus ? win.accent : win.divider
-            border.width: settingField.activeFocus ? 2 : 1
-        }
-    }
-    component SettingsTab: Action {
-        id: tab
-        required property int page
-        Layout.fillWidth: true
-        checkable: true
-        checked: win.settingsPage === page
-        base: checked ? win.tone : win.raised
-        stroke: checked ? win.accent : win.divider
-        onClicked: {
-            win.settingsPage = page
-            checked = Qt.binding(function() { return win.settingsPage === tab.page })
-            Qt.inputMethod.hide()
-        }
-    }
-    Sheet {
-        id: settings
-        objectName: "settingsSheet"
-        width: Math.min(488, win.width - 22)
-        height: Math.max(168, Math.min(win.height - win.keyboardLift - 24,
-                                      win.settingsPage === 0 ? 445 : win.settingsPage === 2 ? 365 : 530))
-        padding: win.compact ? 12 : 18
-        onClosed: {
-            relayKey.clear()
-            pastedInvite.clear()
-            Qt.inputMethod.hide()
-        }
-        contentItem: ColumnLayout {
-            spacing: 10
-            RowLayout {
-                Layout.fillWidth: true
-                ColumnLayout {
+        contentItem: ScrollView {
+            id: profileScroll
+            clip: true
+            contentWidth: availableWidth
+            contentHeight: profileFields.implicitHeight
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            onHeightChanged: Qt.callLater(nameSheet.revealNameField)
+            ColumnLayout {
+                id: profileFields
+                width: profileScroll.availableWidth
+                spacing: 10
+                BadgeText { text: nameSheet.requiredSetup ? "GET STARTED" : "YOUR DEVICE"; Layout.fillWidth: true }
+                LabelText {
+                    text: nameSheet.requiredSetup ? "Welcome to Nearline" : "Your profile"
+                    font.pixelSize: 23
+                    font.weight: Font.DemiBold
                     Layout.fillWidth: true
-                    spacing: 2
-                    BadgeText { text: "MAKE NEARLINE YOURS"; Layout.fillWidth: true }
-                    LabelText { text: "Settings"; font.pixelSize: 23; font.weight: Font.DemiBold; Layout.fillWidth: true }
                 }
-                Action { text: "Done"; objectName: "closeSettings"; onClicked: settings.close() }
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 5
-                SettingsTab { page: 0; text: "Appearance"; objectName: "appearanceSettingsTab" }
-                SettingsTab { page: 1; text: "Connection"; objectName: "connectionSettingsTab" }
-                SettingsTab { page: 2; text: "Chat"; objectName: "chatSettingsTab" }
-            }
-            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: win.divider }
-            ScrollView {
-                id: settingsScroll
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                clip: true
-                contentWidth: availableWidth
-                contentHeight: settingsBody.implicitHeight + 10
-                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-
-                ColumnLayout {
-                    id: settingsBody
-                    width: Math.max(0, settingsScroll.availableWidth - 7)
-                    spacing: 8
-
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        visible: win.settingsPage === 0
-                        spacing: 9
-                        BadgeText { text: "APPEARANCE"; Layout.fillWidth: true }
-                        SmallText { text: "Choose your mode and highlight color."; wrapMode: Text.WordWrap; Layout.fillWidth: true }
-                        LabelText { text: "Mode"; font.weight: Font.DemiBold; Layout.topMargin: 4 }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            ButtonGroup { id: modeGroup }
-                            Action {
-                                objectName: "darkThemeButton"
-                                text: "Dark"
-                                Layout.fillWidth: true
-                                checkable: true
-                                autoExclusive: true
-                                ButtonGroup.group: modeGroup
-                                checked: win.dark
-                                base: win.dark ? win.tone : win.raised
-                                stroke: win.dark ? win.accent : win.divider
-                                onClicked: preferences.themeMode = "dark"
-                            }
-                            Action {
-                                objectName: "lightThemeButton"
-                                text: "Light"
-                                Layout.fillWidth: true
-                                checkable: true
-                                autoExclusive: true
-                                ButtonGroup.group: modeGroup
-                                checked: !win.dark
-                                base: !win.dark ? win.tone : win.raised
-                                stroke: !win.dark ? win.accent : win.divider
-                                onClicked: preferences.themeMode = "light"
-                            }
-                        }
-                        LabelText { text: "Palette"; font.weight: Font.DemiBold; Layout.topMargin: 4 }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            ButtonGroup { id: paletteGroup }
-                            PaletteAction { key: "aurora"; text: "Aurora"; swatch: "#72b88d"; ButtonGroup.group: paletteGroup }
-                            PaletteAction { key: "ember"; text: "Ember"; swatch: "#df9a72"; ButtonGroup.group: paletteGroup }
-                            PaletteAction { key: "iris"; text: "Iris"; swatch: "#ae91dd"; ButtonGroup.group: paletteGroup }
-                        }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            LabelText { text: "Reduce motion"; Layout.fillWidth: true }
-                            Switch {
-                                objectName: "reduceMotionToggle"
-                                Accessible.name: "Reduce motion"
-                                checked: preferences.reduceMotion
-                                onToggled: preferences.reduceMotion = checked
-                            }
-                        }
-                        SmallText { text: "Pause the radar animations."; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                SmallText { text: "Choose the name people will see in chats."; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                TextField {
+                    id: nameField
+                    objectName: "displayNameInput"
+                    Accessible.name: "Display name"
+                    placeholderText: "Display name"
+                    placeholderTextColor: win.hint
+                    Layout.fillWidth: true
+                    implicitHeight: 46
+                    leftPadding: 12
+                    rightPadding: 12
+                    color: win.ink
+                    maximumLength: 40
+                    background: Rectangle {
+                        radius: 10
+                        color: win.raised
+                        border.color: nameSheet.fieldError ? (win.dark ? "#ffa9a2" : "#b12428")
+                            : nameField.activeFocus ? win.accent : win.divider
                     }
-
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        visible: win.settingsPage === 1
-                        spacing: 8
-                        BadgeText { text: "INTERNET ROOM"; Layout.fillWidth: true }
-                        LabelText { text: win.relayLabel; font.weight: Font.DemiBold; Layout.fillWidth: true }
-                        SmallText { text: "Join with a private invite, or create a room on a relay that allows it. Joined rooms stay connected while Nearline is running."; wrapMode: Text.WordWrap; Layout.fillWidth: true }
-                        RowLayout {
-                            visible: rooms.roomList.length > 0
-                            Layout.fillWidth: true
-                            BadgeText { text: win.addingRoom ? "ADD A ROOM" : "JOINED ROOMS"; Layout.fillWidth: true }
-                            Action {
-                                objectName: "showRoomFormButton"
-                                text: win.addingRoom ? "Joined rooms" : "Add room"
-                                onClicked: {
-                                    win.addingRoom = !win.addingRoom
-                                    win.connectionNotice = ""
-                                    Qt.inputMethod.hide()
-                                }
-                            }
-                        }
-                        Repeater {
-                            model: win.addingRoom ? [] : rooms.roomList
-                            delegate: Rectangle {
-                                id: roomRow
-                                required property var modelData
-                                Layout.fillWidth: true
-                                implicitHeight: roomActions.implicitHeight + 14
-                                color: modelData.active ? win.tone : win.raised
-                                border.color: modelData.active ? win.accent : win.divider
-                                radius: 11
-                                RowLayout {
-                                    id: roomActions
-                                    anchors.fill: parent
-                                    anchors.margins: 7
-                                    spacing: 5
-                                    ColumnLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 1
-                                        LabelText { text: roomRow.modelData.room; Layout.fillWidth: true; font.weight: Font.DemiBold }
-                                        SmallText { text: (roomRow.modelData.active ? "Selected · " : "") + roomRow.modelData.state + (roomRow.modelData.unread > 0 ? " · " + roomRow.modelData.unread + " unread" : ""); Layout.fillWidth: true }
-                                    }
-                                    Action {
-                                        text: "Open"
-                                        objectName: "openRoom_" + roomRow.modelData.room
-                                        Accessible.name: "Open room " + roomRow.modelData.room
-                                        onClicked: if (win.switchRoom(roomRow.modelData.id)) settings.close()
-                                    }
-                                    Action {
-                                        text: "Invite"
-                                        Accessible.name: "Show private invite for " + roomRow.modelData.room
-                                        onClicked: rooms.showInvite(roomRow.modelData.id)
-                                    }
-                                    Action {
-                                        text: "Leave"
-                                        Accessible.name: "Leave room " + roomRow.modelData.room
-                                        onClicked: win.requestLeave(roomRow.modelData.id, roomRow.modelData.room)
-                                    }
-                                }
-                            }
-                        }
-                        ColumnLayout {
-                            visible: win.addingRoom || rooms.roomList.length === 0
-                            Layout.fillWidth: true
-                            spacing: 8
-                            RowLayout {
-                                Layout.fillWidth: true
-                                SettingInput {
-                                    id: pastedInvite
-                                    objectName: "pasteRoomInvite"
-                                    Accessible.name: "Paste private invite link"
-                                    placeholderText: "Paste private invite link"
-                                    echoMode: TextInput.Password
-                                    inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
-                                    maximumLength: 900
-                                    onAccepted: win.fillInvite(text.trim())
-                                }
-                                Action {
-                                    text: "Load"
-                                    Accessible.name: "Load private invite"
-                                    enabled: pastedInvite.text.trim().length > 0
-                                    onClicked: win.fillInvite(pastedInvite.text.trim())
-                                }
-                            }
-                            SettingInput {
-                                id: relayUrl
-                                objectName: "relayServerInput"
-                                Accessible.name: "Relay HTTPS address"
-                                placeholderText: "https://chat.example.com"
-                                inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoPredictiveText
-                                maximumLength: 255
-                            }
-                            SettingInput {
-                                id: relayRoom
-                                objectName: "relayRoomInput"
-                                Accessible.name: "Room ID"
-                                placeholderText: "Room ID"
-                                inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
-                                maximumLength: 64
-                            }
-                            SettingInput {
-                                id: relayKey
-                                objectName: "relayKeyInput"
-                                Accessible.name: "Invite key"
-                                placeholderText: "Invite key"
-                                echoMode: TextInput.Password
-                                inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
-                                maximumLength: 128
-                                onAccepted: win.joinRoom()
-                            }
-                            LabelText {
-                                Layout.fillWidth: true
-                                wrapMode: Text.WordWrap
-                                visible: text.length > 0
-                                color: win.connectionNotice.length > 0 ? (win.dark ? "#ffac98" : "#973627") : win.ink
-                                text: win.connectionNotice || rooms.statusText
-                            }
-                            RowLayout {
-                                Layout.fillWidth: true
-                                Action {
-                                    text: rooms.creating ? "Creating…" : "Create room"
-                                    objectName: "createRoomButton"
-                                    enabled: !rooms.creating && relayUrl.text.trim().length > 0
-                                    onClicked: win.createRoom()
-                                }
-                                Item { Layout.fillWidth: true }
-                                AccentAction {
-                                    text: "Join room"
-                                    objectName: "joinRelayButton"
-                                    enabled: relayUrl.text.trim().length > 0 && relayRoom.text.trim().length > 0 && relayKey.text.trim().length > 0
-                                    onClicked: win.joinRoom()
-                                }
-                            }
-                        }
-                        SmallText { text: "Invite keys stay in memory for this session. Use Local to return to Nearby. The relay can read room traffic, including live calls; it is not end-to-end encrypted."; wrapMode: Text.WordWrap; Layout.fillWidth: true }
-                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: win.divider }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            LabelText { text: "Pause local discovery"; Layout.fillWidth: true }
-                            Switch {
-                                objectName: "pauseLocalDiscoveryToggle"
-                                Accessible.name: "Pause local discovery"
-                                checked: win.lanPaused
-                                onToggled: {
-                                    win.lanPaused = checked
-                                    if (!win.internetMode) {
-                                        if (checked) win.leaveConversation()
-                                        lanMesh.active = !checked
-                                    }
-                                }
-                            }
-                        }
-                        SmallText { text: "Hide this device and stop listening for nearby chats for this session."; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                    onAccepted: win.saveName()
+                    onTextEdited: nameSheet.fieldError = ""
+                    onActiveFocusChanged: Qt.callLater(nameSheet.revealNameField)
+                }
+                SmallText {
+                    text: nameSheet.fieldError
+                    color: win.dark ? "#ffa9a2" : "#b12428"
+                    visible: text.length > 0
+                    wrapMode: Text.WordWrap
+                    Layout.fillWidth: true
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Avatar {
+                        objectName: "profilePhotoPreview"
+                        person: nameField.text.trim()
+                        photo: preferences.draftProfilePhoto
+                        side: 52
                     }
                     ColumnLayout {
                         Layout.fillWidth: true
-                        visible: win.settingsPage === 2
-                        spacing: 8
-                        BadgeText { text: "COMPOSER"; Layout.fillWidth: true }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            LabelText { text: "Enter sends a message"; Layout.fillWidth: true }
-                            Switch {
-                                objectName: "sendOnEnterToggle"
-                                Accessible.name: "Enter sends a message"
-                                checked: preferences.sendOnEnter
-                                onToggled: preferences.sendOnEnter = checked
-                            }
+                        spacing: 3
+                        SmallText { text: "Photo · optional"; Layout.fillWidth: true; font.weight: Font.DemiBold }
+                        SmallText { text: "Only visible on this device."; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                    }
+                    Action {
+                        objectName: "chooseProfilePhoto"
+                        text: "Choose photo"
+                        onClicked: {
+                            Qt.inputMethod.hide()
+                            profilePhotoDialog.open()
                         }
-                        SmallText { text: "Turn this off to send only with the Send button."; wrapMode: Text.WordWrap; Layout.fillWidth: true }
-                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: win.divider }
-                        BadgeText { text: "NOTIFICATIONS"; Layout.fillWidth: true }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            LabelText { text: "In-app alerts"; Layout.fillWidth: true }
-                            Switch { checked: notices.enabled; onToggled: notices.enabled = checked; Accessible.name: "In-app alerts" }
-                        }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            visible: Qt.platform.os === "android"
-                            LabelText { text: "Android system alerts"; Layout.fillWidth: true }
-                            Switch { checked: notices.systemAlerts; onToggled: notices.systemAlerts = checked; Accessible.name: "Android system alerts" }
-                        }
-                        SmallText { text: "Alerts work while Nearline is running. No background push alerts."; wrapMode: Text.WordWrap; Layout.fillWidth: true }
-                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: win.divider }
-                        BadgeText { text: "FILES, VOICE & PRIVACY"; Layout.fillWidth: true }
-                        SmallText { text: "Attachments are limited to 5 MiB. They stay in this session unless you save them. Voice notes never send until you tap Send."; wrapMode: Text.WordWrap; Layout.fillWidth: true }
-                        SmallText { text: "Do not open unfamiliar files. Local chat is not encrypted. Internet chat uses HTTPS, but the relay operator can read it."; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                    }
+                }
+                Action {
+                    objectName: "removeProfilePhoto"
+                    visible: preferences.draftProfilePhoto.toString().length > 0
+                    text: "Remove photo"
+                    onClicked: {
+                        preferences.removeProfilePhoto()
+                        nameSheet.photoError = ""
+                    }
+                }
+                SmallText {
+                    text: nameSheet.photoError
+                    color: win.dark ? "#ffa9a2" : "#b12428"
+                    visible: text.length > 0
+                    wrapMode: Text.WordWrap
+                    Layout.fillWidth: true
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Item { Layout.fillWidth: true }
+                    Action { text: "Cancel"; visible: !nameSheet.requiredSetup; onClicked: nameSheet.close() }
+                    AccentAction {
+                        text: nameSheet.requiredSetup ? "Continue" : "Save"
+                        objectName: "saveDisplayName"
+                        onClicked: win.saveName()
                     }
                 }
             }
         }
-        onOpened: if (settingsScroll.contentItem) settingsScroll.contentItem.contentY = 0
+    }
+    FileDialog {
+        id: profilePhotoDialog
+        objectName: "profilePhotoDialog"
+        title: "Choose a profile photo"
+        fileMode: FileDialog.OpenFile
+        nameFilters: ["Images (*.jpg *.jpeg *.png)"]
+        onAccepted: {
+            if (!nameSheet.opened) return
+            nameSheet.photoError = preferences.chooseProfilePhoto(selectedFile) ? ""
+                : "Choose a readable JPEG or PNG image up to 12 MiB."
+        }
+    }
+    SettingsSheet {
+        id: settings
+        appWindow: win
+        roomHub: rooms
+        localMesh: lanMesh
+        prefs: preferences
+        alertCenter: notices
+        inviteTools: invites
+        host: typeof deviceHost !== "undefined" ? deviceHost : null
     }
 
     function fillInvite(value) {
-        const fields = invites.parseInvite(value)
-        if (!fields || !fields.address || !fields.room || !fields.key) {
-            connectionNotice = "This is not a valid Nearline invite."
-            return false
-        }
-        showSettings(1)
-        addingRoom = true
-        relayUrl.text = String(fields.address)
-        relayRoom.text = String(fields.room)
-        relayKey.text = String(fields.key)
-        pastedInvite.clear()
-        connectionNotice = "Invite loaded. Review the server address, then choose Join room."
-        return true
+        return settings.fillInvite(value)
     }
     function checkPendingInvite() {
+        if (win.needsProfile) return
         const pending = invites.takePendingInvite()
         if (pending.length) fillInvite(pending)
     }
@@ -1699,7 +1513,7 @@ ApplicationWindow {
     FileDialog {
         id: openFileDialog
         objectName: "openFileDialog"
-        title: "Choose a file up to 5 MiB"
+        title: "Choose a file up to 50 MB"
         fileMode: FileDialog.OpenFile
         onAccepted: {
             if (win.attachmentOwner !== win.conversationKey || !win.canAttach) return

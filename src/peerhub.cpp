@@ -16,10 +16,10 @@ namespace {
 constexpr int kMaxDiscovery = 512;
 constexpr qsizetype kMaxTextFrame = 8192;
 constexpr qsizetype kMaxFrame = NearlineAttachment::maxEncoded + 8192;
-constexpr int kMaxInbound = 4;
-constexpr int kMaxActiveAttachments = 2;
-constexpr int kAttachmentTimeoutMs = 30000;
-constexpr qsizetype kMaxAttachmentHistory = 24 * 1024 * 1024; // encoded ASCII bytes (QString uses UTF-16)
+constexpr int kMaxInbound = 2;
+constexpr int kMaxActiveAttachments = 1;
+constexpr int kAttachmentTimeoutMs = 120000;
+constexpr qsizetype kMaxAttachmentHistory = NearlineAttachment::maxEncoded; // QString actually uses two bytes per code unit
 
 constexpr int kMaxTextBytes = 3072;
 constexpr int kMaxName = 40;
@@ -31,7 +31,7 @@ constexpr auto kProtocol = "nearline/1";
 
 QString newId() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
 bool isId(const QString &value) { return value.size() == 36 && !QUuid(value).isNull(); }
-QString cleanName(const QString &text) {
+QString cleanName(const QString &text, bool allowFallback = true) {
     QString name;
     for (const QChar ch : text.simplified().left(kMaxName)) {
         const auto cat = ch.category();
@@ -41,7 +41,16 @@ QString cleanName(const QString &text) {
         name += ch;
     }
     if (!name.isEmpty() && name.back().isHighSurrogate()) name.chop(1);
-    return name.isEmpty() ? QStringLiteral("Nearby user") : name;
+    name = name.trimmed();
+    // Reject a blank or invisible-only profile, including pasted combining
+    // marks and joiners. Keep normal Unicode letters and emoji in real names.
+    const auto codepoints = name.toUcs4();
+    const auto visible = std::any_of(codepoints.cbegin(), codepoints.cend(), [](char32_t cp) {
+        const auto category = QChar::category(cp);
+        return QChar::isLetterOrNumber(cp) || QChar::isPunct(cp) || QChar::isSymbol(cp)
+            || category == QChar::Other_PrivateUse;
+    });
+    return visible ? name : allowFallback ? QStringLiteral("Nearby user") : QString();
 }
 bool validText(const QString &text) {
     if (text.trimmed().isEmpty() || text.toUtf8().size() > kMaxTextBytes)
@@ -92,8 +101,10 @@ bool validAttachment(const QVariantMap &row) {
     } else if (kind != "file" || !NearlineAttachment::validName(name)) {
         return false;
     }
-    const auto bytes = NearlineAttachment::decode(row.value("data").toString());
-    return kind == "voice" ? NearlineAttachment::voiceContainerMatches(name, bytes) : !bytes.isEmpty();
+    const auto data = row.value("data").toString();
+    if (kind == "file") return NearlineAttachment::decodedSize(data) > 0;
+    return NearlineAttachment::voiceContainerMatches(name,
+        NearlineAttachment::decode(data, NearlineAttachment::maxVoiceBytes));
 }
 }
 
@@ -103,8 +114,8 @@ PeerHub::PeerHub(DiscoveryOptions options, QObject *parent)
     : QObject(parent), options_(std::move(options)), id_(newId()) {
     clock_.start();
     displayName_ = options_.savePreferences
-        ? cleanName(QSettings().value("discovery/displayName").toString())
-        : QStringLiteral("Nearby user");
+        ? normalizedDisplayName(QSettings().value("discovery/displayName").toString())
+        : QString();
     server_.setMaxPendingConnections(kMaxSocketsPerDirection);
     connect(&server_, &QTcpServer::newConnection, this, &PeerHub::receiveConnections);
     connect(&discovery_, &QUdpSocket::readyRead, this, &PeerHub::receiveDiscovery);
@@ -171,9 +182,13 @@ void PeerHub::refresh() {
     emit statusTextChanged();
 }
 
+QString PeerHub::normalizedDisplayName(const QString &name) const {
+    return cleanName(name, false);
+}
+
 void PeerHub::setDisplayName(const QString &name) {
-    const auto next = cleanName(name);
-    if (displayName_ == next) return;
+    const auto next = normalizedDisplayName(name);
+    if (next.isEmpty() || displayName_ == next) return;
     displayName_ = next;
     if (options_.savePreferences) QSettings().setValue("discovery/displayName", displayName_);
     emit displayNameChanged();
@@ -237,10 +252,10 @@ void PeerHub::selectPeer(const QString &id) {
 }
 
 void PeerHub::broadcast() {
-    if (!active_) return;
+    if (!active_ || displayName_.isEmpty()) return;
     if (!server_.isListening() || discovery_.state() != QAbstractSocket::BoundState) return;
     const auto stamp = QJsonDocument(QJsonObject{{"protocol", kProtocol}, {"id", id_},
-                        {"name", displayName_}, {"port", server_.serverPort()}, {"attachments", true}}).toJson(QJsonDocument::Compact);
+                        {"name", displayName_}, {"port", server_.serverPort()}, {"attachments", true}, {"largeFiles", true}}).toJson(QJsonDocument::Compact);
     if (stamp.size() > kMaxDiscovery) return;
     if (!options_.loopbackTargets.isEmpty()) {
         for (quint16 port : options_.loopbackTargets) {
@@ -319,6 +334,7 @@ void PeerHub::receiveDiscovery() {
         found->port = quint16(port);
         found->online = true;
         found->canAttach = json.value("attachments").toBool();
+        found->largeFiles = json.value("largeFiles").toBool();
         found->seen = clock_.elapsed();
         if (becameOnline) emit peerPresenceChanged(name, true);
     }
@@ -485,7 +501,7 @@ bool PeerHub::sendPayload(const QVariantMap &payload) {
     const QVariantMap safe{{"kind", payload.value("kind").toString()}, {"name", payload.value("name").toString()},
                            {"data", payload.value("data").toString()}};
     if (!validAttachment(safe)) {
-        setNotice(tr("Select an available file or voice note of up to 5 MiB."));
+        setNotice(tr("Choose a file up to 50 MB or a voice note up to 5 MiB."));
         return false;
     }
     return sendPacket(safe);
@@ -501,6 +517,12 @@ bool PeerHub::sendPacket(const QVariantMap &payload) {
     }
     if (attachment && !peer->canAttach) {
         setNotice(tr("That person needs a newer Nearline version to receive attachments."));
+        return false;
+    }
+    if (attachment && !peer->largeFiles
+        && payload.value("data").toString().size() >= NearlineAttachment::maxEncodedFor(NearlineAttachment::relayInlineBytes)
+        && !NearlineAttachment::decodedSize(payload.value("data").toString(), NearlineAttachment::relayInlineBytes)) {
+        setNotice(tr("This person needs to update Nearline to receive files larger than 5 MiB."));
         return false;
     }
     if (activeOutbound_ >= kMaxSocketsPerDirection || (attachment && activeAttachments_ >= kMaxActiveAttachments)) {

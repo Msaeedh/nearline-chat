@@ -4,7 +4,7 @@
 
 **Chat nearby in seconds, or join a private room from another network.**
 
-On the same Wi-Fi, Nearline finds other people automatically. Nobody has to host, sign in, or look up an IP address. For people on different networks, connect to the same optional HTTPS relay room. Nearline is a separate project inspired by [ChatRoom](https://github.com/Msaeedh/Sample-projects/tree/master/ChatRoom), which stays separate and unchanged.
+On the same Wi-Fi, Nearline finds other people automatically. Nobody has to host, sign in, or look up an IP address. Host a room from your PC or phone on trusted Wi-Fi or a private VPN. For people on unrelated networks, use an HTTPS relay room. Nearline is a separate project inspired by [ChatRoom](https://github.com/Msaeedh/Sample-projects/tree/master/ChatRoom), which stays separate and unchanged.
 
 ## Downloads and release history
 
@@ -27,6 +27,10 @@ On the same Wi-Fi, Nearline finds other people automatically. Nobody has to host
 
 ## See it in action
 
+| Nearby radar | Categorized settings |
+| --- | --- |
+| <img src="docs/nearline-v050-radar.png" alt="Nearby radar sweep and one discovered device" width="275"> | <img src="docs/nearline-v050-settings.png" alt="Nearline settings: Appearance, Connection, Chat, Alerts and Profile" width="275"> |
+
 | Joined Internet rooms | Notification center |
 | --- | --- |
 | <img src="docs/nearline-v040-rooms.png" alt="Two joined Nearline rooms with Open, Invite, and Leave controls" width="275"> | <img src="docs/nearline-v040-alerts.png" alt="Nearline notification center with connection, incoming call, and message events" width="275"> |
@@ -40,22 +44,26 @@ Captured from the running app at phone width with demo rooms, alerts, and a real
 ## Get started
 
 1. Download the build for your device from [Downloads and release history](#downloads-and-release-history).
-2. Open Nearline on two devices connected to the same Wi-Fi or LAN. Pick display names you’ll recognize.
+2. Open Nearline on two devices connected to the same Wi-Fi or LAN. Each person chooses a display name on first launch. A profile photo is optional and is stored only on that device.
 3. Choose a person and send a text, attach a file, or record a voice note. Voice notes are drafts until you send them. Open **Settings** to customize appearance, motion, and the keyboard.
 
 On Windows, extract the **x64 ZIP** before opening the executable. On Android, install the **arm64 APK** on a device you control; Android may ask you to allow installation from the app that opened the file. GitHub APKs are sideloaded, not distributed through Google Play. If Android refuses to update a previously installed debug preview, uninstall the old preview and then install the new one. Uninstalling clears Nearline’s local settings.
 
 If nobody appears, check that Nearline is open on both devices, that they're on the same trusted private network, and that your network allows devices to see each other. Guest Wi-Fi often blocks this. On Windows, if asked, allow access on **Private networks** only. Reopen or refresh the nearby list after changing networks.
 
+## Host a room from your phone or PC
+
+Open **Settings → Connection → Create a server**, choose a trusted Wi-Fi or private VPN address, name the room, and tap **Create room**. Share the private link or QR code instead of asking anyone to type the address and invite key. Android can keep *hosting* while you use other apps; Windows can keep hosting in the tray. Your device still needs power and network access. Other members see **Host offline** if the room becomes unreachable, and can opt into a return alert while Nearline is running. See [device hosting and its network limits](docs/device-hosting.md).
+
 ## Chat across different networks
 
-In **Settings**, choose **Internet** and use the same HTTPS relay address, room, and private room key on both devices. A friend can join from another Wi-Fi network or mobile data. An administrator sets up the relay once; chat participants don't configure addresses, port forwarding, or firewalls.
+Open **Settings → Connection → Connect to a server** and use the same HTTPS relay address, room, and private room key on both devices. A friend can join from another Wi-Fi network or mobile data. An administrator sets up the relay once; chat participants don't configure addresses, port forwarding, or firewalls.
 
 The client reconnects with backoff while open. A relay acceptance means the server has accepted the message, not that the recipient has read it. This is not a permanent mailbox: relay messages are kept temporarily in memory, and Android background delivery is not supported. See [server setup and troubleshooting](docs/relay.md). This repository includes the relay software; it does not operate a public relay.
 
 ### Rooms, calls, and invites
 
-- **Create a room:** In **Settings → Connection**, enter an updated relay's HTTPS address and choose **Create room**. Everyone can create invite-only rooms once the relay operator enables self-service. The relay does not list private rooms publicly.
+- **Create a room:** In **Settings → Connection → Create room on an existing server**, enter an updated relay's HTTPS address and choose **Create room**. Everyone can create invite-only rooms once the relay operator enables self-service. The relay does not list private rooms publicly.
 - **Join and switch:** Join with the server, room ID, and key, or paste a private invite. Stay joined to up to **six** rooms while Nearline is running. Use **Rooms** to switch, share, or leave. Usable membership and invites are session-only.
 - **Share:** Open the selected room's invite to show its QR code or copy the invite link. If your phone's camera opens Nearline, review the relay and tap **Join room**. If it only shows the text, copy it into the invite field. The QR contains the key, so share it privately. See [QR invite tips](docs/invites.md).
 - **Call:** Call an online person in an Internet room or join that room's **Group voice** (up to **four** participants). Only one live call can run at a time. Calls use the microphone after you choose to join or accept and grant permission. On Android calls end when Nearline goes into the background. Headphones are recommended.
@@ -65,16 +73,16 @@ Room creation and calls require the relay to be [updated and configured](docs/re
 
 ## What’s in this version
 
-- Automatic discovery and direct messages on a trusted LAN; optional private HTTPS relay rooms for Internet chat.
-- Text, selected files and voice notes in either mode. A file or voice note may be up to **5 MiB**. Incoming files aren’t opened or written to a chosen folder automatically.
+- Automatic discovery with an animated Nearby radar; device-hosted rooms on trusted Wi-Fi or a private VPN, and HTTPS relay rooms for the Internet.
+- Text, selected files and voice notes in either mode. Files can be up to **50 MB**; voice notes can be up to **5 MiB**. Incoming files aren’t opened or written to a chosen folder automatically.
 - Desktop split view and phone layout with one pane at a time. The composer takes the on-screen keyboard into account.
-- Light/dark, three palettes, reduced motion and a configurable Enter-to-send preference. Chat history is held in memory for the session.
+- Light/dark chat themes, three palettes, a darker categorized settings panel, a real radar motion toggle, and a configurable Enter-to-send preference. Chat history is held in memory for the session.
 
 See the [feature brainstorm and scope decisions](docs/feature-notes.md).
 
 ## Build from source
 
-Use Qt **6.8+** with Quick, Quick Controls, Quick Dialogs, Network, and Multimedia, CMake 3.21+, and a C++17 compiler. Open this folder’s `CMakeLists.txt` in Qt Creator with a desktop or Android kit.
+Use Qt **6.8+** with Quick, Quick Controls, Quick Dialogs, Network, and Multimedia (plus Widgets on Windows), CMake 3.21+, and a C++17 compiler. Open this folder’s `CMakeLists.txt` in Qt Creator with a desktop or Android kit.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -87,7 +95,8 @@ If CMake can’t locate Qt, set `CMAKE_PREFIX_PATH` to the Qt installation for y
 | Path | Responsibility |
 | --- | --- |
 | `src/peerhub.*` | Peer discovery, asynchronous TCP exchange, and conversation state. |
-| `src/relayclient.*` | HTTPS room presence, sync, and reconnect. |
+| `src/relayclient.*` | Room presence, sync, and reconnect for both host types. |
+| `src/devicehost.*`, `src/deviceprotocol.*` | In-app private-network room server and bounded message/voice routing. |
 | `src/attachments.*` | File selection, voice recording/playback, and explicit saves. |
 | `relay/` | Optional self-hosted Internet relay. |
 | `qml/` | Layouts, theming, and visible application state. |
@@ -97,5 +106,7 @@ If CMake can’t locate Qt, set `CMAKE_PREFIX_PATH` to the Qt installation for y
 ## Network and privacy
 
 **LAN:** the app advertises your name and its TCP port, and sends messages directly. LAN traffic is not encrypted or authenticated, so use only a trusted network. Never expose the LAN discovery or chat ports to the Internet.
+
+**Device hosting:** only trusted private IPv4 networks are accepted, and the room key is sent to the host without app-level encryption. Use a private encrypted VPN or a trusted Wi-Fi network. Never port-forward it.
 
 **Internet:** TLS protects traffic between your device and the relay, but this is **not end-to-end encryption**: the relay operator can read messages and attachments. A room key limits access to the room, not what the operator can see. Choose a trusted operator, keep the room key private, and share it separately from public instructions. Neither mode provides permanent history, verified identities, read receipts, or background push notifications.

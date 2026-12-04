@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QElapsedTimer>
 #include <QHash>
 #include <QJsonObject>
 #include <QList>
@@ -32,6 +33,7 @@ public:
     QString selectedPeerName() const;
     QString statusText() const;
     QString state() const { return state_; }
+    Q_INVOKABLE bool deviceHosted() const;
     // Native voice transport uses the same validated relay and member proof.
     // These are intentionally not Qt properties, slots, or QML invokables.
     QUrl voiceEndpoint() const;
@@ -62,10 +64,20 @@ private:
     struct Peer {
         QString name;
         bool online = false;
+        bool fileChunks = false;
         QVariantList messages;
     };
 
+    struct IncomingFile {
+        QString sender, id, name;
+        QByteArray data;
+        int bytes = 0, total = 0, next = 0;
+        QElapsedTimer age;
+    };
+
     bool enqueue(QJsonObject message);
+    QJsonObject nextWireItem() const;
+    void receiveFilePart(const QString &sender, const QJsonObject &item);
     void record(const QString &peerId, const QJsonObject &message, bool outgoing);
     void completeSend(const QString &id, bool accepted);
     void applyState(const QString &state, const QString &notice = {});
@@ -93,6 +105,9 @@ private:
     QString notice_;
     QHash<QString, Peer> peers_;
     QList<QJsonObject> outbox_;
+    IncomingFile incomingFile_;
+    int outgoingPart_ = 0;
+    QString outgoingPartId_;
     QByteArray response_;
     qsizetype responseLimit_ = 0;
     bool responseOversize_ = false;

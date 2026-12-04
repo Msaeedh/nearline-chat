@@ -1,4 +1,5 @@
 #include "relayclient.h"
+#include "privatehost.h"
 #include "attachmentpayload.h"
 
 #include <QDateTime>
@@ -6,6 +7,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QNetworkRequest>
+#include <QNetworkProxy>
 #include <QRegularExpression>
 #include <QUuid>
 
@@ -15,10 +17,11 @@
 
 namespace {
 constexpr int kPollMs = 2200;
+constexpr int kFilePartPollMs = 1000; // keep above the relay’s minimum sync interval
 constexpr int kMaxBackoffMs = 30000;
 constexpr qint64 kMaxJsonBytes = 8 * 1024 * 1024;
 constexpr qsizetype kMaxBase64Chars = NearlineAttachment::maxEncoded;
-constexpr qsizetype kMaxRetainedMediaChars = 3 * kMaxBase64Chars;
+constexpr qsizetype kMaxRetainedMediaChars = kMaxBase64Chars;
 constexpr qsizetype kMaxPeers = 48;
 constexpr qsizetype kMaxRowsPerPeer = 80;
 constexpr qsizetype kMaxOutbox = 12;
@@ -62,7 +65,18 @@ bool validContent(const QJsonObject &item) {
     const auto name = item.value("name").toString();
     const bool validName = kind == QLatin1String("voice") ? NearlineAttachment::validVoiceName(name)
         : kind == QLatin1String("file") && NearlineAttachment::validName(name);
-    return validName && !NearlineAttachment::decode(item.value("data").toString()).isEmpty();
+    return validName && NearlineAttachment::decodedSize(item.value("data").toString(),
+        kind == "voice" ? NearlineAttachment::maxVoiceBytes : NearlineAttachment::maxBytes) > 0;
+}
+int partCount(int bytes) {
+    return int((bytes + NearlineAttachment::relayPartBytes - 1) / NearlineAttachment::relayPartBytes);
+}
+int partBytes(int bytes, int index) {
+    return int(std::min<qsizetype>(NearlineAttachment::relayPartBytes,
+                                 bytes - index * NearlineAttachment::relayPartBytes));
+}
+int multipartSize(const QJsonObject &item) {
+    return item.value("bytes").toInt();
 }
 qint64 parseCursor(const QJsonValue &value) {
     if (!value.isDouble()) return -1;
@@ -91,11 +105,11 @@ bool RelayClient::connectToRelay(const QUrl &url, const QString &room, const QSt
         && QHostAddress(url.host()).isLoopback();
     const QString path = url.path();
     if (!url.isValid() || url.host().isEmpty() || !url.userInfo().isEmpty() || url.hasQuery()
-        || url.hasFragment() || (!secure && !loopback)
+        || url.hasFragment() || (!secure && !loopback && !PrivateHost::address(url))
         || !(path.isEmpty() || path == QStringLiteral("/") || path == QStringLiteral("/v1/sync"))
         || !roomPattern.match(room).hasMatch() || !tokenPattern.match(token).hasMatch()) {
         applyState(endpoint_.isEmpty() ? QStringLiteral("rejected") : state_,
-                   tr("Use an HTTPS relay address, a room name, and a valid invite key."));
+                   tr("Use an HTTPS relay or trusted device-host address, a room ID, and a valid invite key."));
         return false;
     }
     QUrl endpoint = url;
@@ -108,6 +122,7 @@ bool RelayClient::connectToRelay(const QUrl &url, const QString &room, const QSt
     }
     disconnectRelay();
     endpoint_ = endpoint;
+    network_.setProxy(deviceHosted() ? QNetworkProxy(QNetworkProxy::NoProxy) : QNetworkProxy());
     room_ = room;
     token_ = token;
     id_ = newId();
@@ -116,6 +131,12 @@ bool RelayClient::connectToRelay(const QUrl &url, const QString &room, const QSt
     applyState(QStringLiteral("connecting"));
     startSync();
     return true;
+}
+
+bool RelayClient::deviceHosted() const {
+    return PrivateHost::address(endpoint_) || (allowLoopbackHttp_
+        && endpoint_.scheme() == QStringLiteral("http") && endpoint_.port() == PrivateHost::port
+        && QHostAddress(endpoint_.host()).isLoopback());
 }
 
 QUrl RelayClient::voiceEndpoint() const {
@@ -141,6 +162,9 @@ void RelayClient::disconnectRelay() {
     selected_.clear();
     peers_.clear();
     outbox_.clear();
+    incomingFile_ = {};
+    outgoingPart_ = 0;
+    outgoingPartId_.clear();
     cursor_ = 0;
     unacceptedSyncs_ = 0;
     failures_ = 0;
@@ -202,6 +226,7 @@ QString RelayClient::selectedPeerName() const {
 }
 
 QString RelayClient::statusText() const {
+    if (state_ == QStringLiteral("offline")) return tr("Host offline. We’ll reconnect automatically when it’s back.");
     if (!notice_.isEmpty()) return notice_;
     if (state_ == QStringLiteral("connecting")) return tr("Connecting to the Internet relay…");
     if (state_ == QStringLiteral("disconnected")) return tr("Internet mode is disconnected.");
@@ -259,12 +284,24 @@ bool RelayClient::enqueue(QJsonObject message) {
         return false;
     }
     if (!validContent(message)) {
-        applyState(state_, tr("This text or attachment is not supported. Files must be 5 MiB or smaller."));
+        applyState(state_, tr("Choose a supported message, a file up to 50 MB, or a voice note up to 5 MiB."));
         return false;
     }
-    qsizetype size = message.value("data").toString().size();
+    const auto data = message.value("data").toString();
+    if (message.value("kind").toString() == "file"
+        && data.size() >= NearlineAttachment::maxEncodedFor(NearlineAttachment::relayInlineBytes)) {
+        const auto size = NearlineAttachment::decodedSize(data);
+        if (size > NearlineAttachment::relayInlineBytes) {
+            if (!peer->fileChunks) {
+                applyState(state_, tr("Files larger than 5 MiB need an updated relay and recipient app."));
+                return false;
+            }
+            message.insert("bytes", int(size));
+        }
+    }
+    qsizetype size = data.size();
     for (const auto &pending : outbox_) size += pending.value("data").toString().size();
-    if (outbox_.size() >= kMaxOutbox || size > 2 * kMaxBase64Chars) {
+    if (outbox_.size() >= kMaxOutbox || size > kMaxBase64Chars) {
         applyState(state_, tr("The send queue is full. Wait for the relay to catch up."));
         return false;
     }
@@ -319,6 +356,8 @@ void RelayClient::completeSend(const QString &id, bool accepted) {
     const auto peerId = outbox_.front().value("to").toString();
     outbox_.removeFirst();
     unacceptedSyncs_ = 0;
+    outgoingPart_ = 0;
+    outgoingPartId_.clear();
     auto it = peers_.find(peerId);
     if (it == peers_.end()) return;
     for (auto &entry : it->messages) {
@@ -364,14 +403,69 @@ void RelayClient::trimHistories() {
     if (selectedAffected) emit messagesChanged();
 }
 
+QJsonObject RelayClient::nextWireItem() const {
+    if (outbox_.isEmpty()) return {};
+    const auto &item = outbox_.front();
+    const int bytes = multipartSize(item);
+    if (!bytes) return item;
+    const auto data = item.value("data").toString();
+    return {{"id", outgoingPartId_}, {"to", item.value("to")}, {"kind", "file-part"},
+        {"name", item.value("name")}, {"transfer", item.value("id")}, {"bytes", bytes},
+        {"index", outgoingPart_}, {"total", partCount(bytes)},
+        {"data", data.mid(outgoingPart_ * NearlineAttachment::relayPartChars,
+                          NearlineAttachment::maxEncodedFor(partBytes(bytes, outgoingPart_)))}};
+}
+
+void RelayClient::receiveFilePart(const QString &sender, const QJsonObject &item) {
+    const auto transfer = item.value("transfer").toString();
+    const auto name = item.value("name").toString();
+    const int bytes = multipartSize(item), total = item.value("total").toInt(-1);
+    const int index = item.value("index").toInt(-1);
+    if (!isId(transfer) || !NearlineAttachment::validName(name) || bytes <= NearlineAttachment::relayInlineBytes
+        || bytes > NearlineAttachment::maxBytes || partCount(bytes) != total || index < 0 || index >= total)
+        return;
+    const auto data = item.value("data").toString();
+    if (NearlineAttachment::decodedSize(data, NearlineAttachment::relayPartBytes) != partBytes(bytes, index))
+        return;
+    auto &file = incomingFile_;
+    // Relays serialize streams per recipient. An initial part from a new
+    // stream replaces an abandoned incomplete stream after the relay's lease.
+    if (index == 0 && file.id != transfer) file = {};
+    if (file.age.isValid() && file.age.elapsed() >= 90 * 1000) file = {};
+    if (index == 0 && file.id.isEmpty()) {
+        file.sender = sender;
+        file.id = transfer;
+        file.name = name;
+        file.bytes = bytes;
+        file.total = total;
+        file.data.reserve(NearlineAttachment::maxEncodedFor(bytes));
+        file.age.start();
+    }
+    if (file.sender != sender || file.id != transfer || file.name != name || file.bytes != bytes
+        || file.total != total || index != file.next) return;
+    file.age.restart();
+    file.data += data.toLatin1();
+    if (++file.next == total) {
+        record(sender, QJsonObject{{"id", transfer}, {"kind", "file"}, {"name", name}, {"data", QString::fromLatin1(file.data)}}, false);
+        file = {};
+    }
+}
+
 void RelayClient::startSync() {
     if (reply_ || endpoint_.isEmpty() || state_ == QStringLiteral("rejected")) return;
     poll_.stop();
     QJsonArray batch;
-    if (!outbox_.isEmpty()) batch.append(outbox_.front());
-    sentId_ = outbox_.isEmpty() ? QString{} : outbox_.front().value("id").toString();
+    if (!outbox_.isEmpty()) {
+        if (multipartSize(outbox_.front()) && outgoingPartId_.isEmpty())
+            outgoingPartId_ = newId();
+        auto wire = nextWireItem();
+        sentId_ = wire.value("id").toString();
+        batch.append(wire);
+    } else {
+        sentId_.clear();
+    }
     const QJsonObject content{{"room", room_}, {"token", token_}, {"id", id_}, {"key", key_},
-                             {"name", name_}, {"cursor", cursor_}, {"outbox", batch}};
+                             {"name", name_}, {"cursor", cursor_}, {"outbox", batch}, {"fileChunks", true}};
     const auto payload = QJsonDocument(content).toJson(QJsonDocument::Compact);
     QNetworkRequest request(endpoint_);
     request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
@@ -399,7 +493,7 @@ void RelayClient::startSync() {
         }
     });
     connect(reply, &QNetworkReply::finished, this, [this, reply] { finishSync(reply); });
-    deadline_.start(16000);
+    deadline_.start(batch.isEmpty() || outgoingPartId_.isEmpty() ? 16000 : 45000);
 }
 
 void RelayClient::finishSync(QNetworkReply *reply) {
@@ -431,8 +525,8 @@ void RelayClient::finishSync(QNetworkReply *reply) {
         if (http == 400 || http == 413) {
             // A well-formed relay rejects this envelope, not the underlying HTTPS
             // connection. Avoid retrying a recipient/message that no longer fits.
-            if (!oldSentId.isEmpty() && !outbox_.isEmpty() && outbox_.front().value("id") == oldSentId) {
-                completeSend(oldSentId, false);
+            if (!oldSentId.isEmpty() && !outbox_.isEmpty() && (outbox_.front().value("id") == oldSentId || outgoingPartId_ == oldSentId)) {
+                completeSend(outbox_.front().value("id").toString(), false);
                 applyState(state_, tr("The relay could not accept this message."));
                 poll_.start(kPollMs);
             } else {
@@ -456,12 +550,13 @@ void RelayClient::finishSync(QNetworkReply *reply) {
     }
     failures_ = 0;
     applyState(QStringLiteral("online"));
-    poll_.start(kPollMs);
+    poll_.start(!outbox_.isEmpty() && multipartSize(outbox_.front()) ? kFilePartPollMs : kPollMs);
 }
 
 bool RelayClient::applyResponse(const QJsonObject &response, const QString &sentId) {
     const auto newCursor = parseCursor(response.value("cursor"));
-    const qint64 since = response.value("cursorReset").toBool() ? 0 : cursor_;
+    const bool reset = response.value("cursorReset").toBool();
+    const qint64 since = reset ? 0 : cursor_;
     if (newCursor < since || !response.value("peers").isArray()
         || !response.value("messages").isArray() || !response.value("accepted").isArray()) return false;
     const auto roster = response.value("peers").toArray();
@@ -470,6 +565,7 @@ bool RelayClient::applyResponse(const QJsonObject &response, const QString &sent
     const auto rejected = response.value("rejected").toArray();
     if (roster.size() > kMaxPeers || incoming.size() > 256 || accepted.size() > 1 || rejected.size() > 1) return false;
 
+    if (reset) incomingFile_ = {};
     const auto before = peers();
     const auto previouslySelected = selectedPeerName();
     // Initial snapshots and relay reconnects must not be announced as people joining.
@@ -496,26 +592,39 @@ bool RelayClient::applyResponse(const QJsonObject &response, const QString &sent
         auto &item = peers_[id];
         item.name = cleanSender(peer.value("name").toString());
         item.online = peer.value("online").toBool();
+        item.fileChunks = peer.value("fileChunks").toBool();
     }
 
     for (const auto &raw : incoming) {
         const auto item = raw.toObject();
         const auto id = item.value("id").toString(), sender = item.value("from").toString();
         const auto seq = parseCursor(item.value("seq"));
+        const bool part = item.value("kind").toString() == "file-part";
         if (!isId(id) || !isId(sender) || sender == id_ || seq <= since || seq > newCursor
-            || !validContent(item)) continue;
+            || (!part && !validContent(item))) continue;
         if (!peers_.contains(sender)) {
             if (peers_.size() >= kMaxPeers) continue;
             peers_[sender].name = tr("Internet peer");
         }
-        record(sender, item, false);
+        if (part) receiveFilePart(sender, item);
+        else record(sender, item, false);
     }
     cursor_ = newCursor;
-    if (!sentId.isEmpty()) {
-        if (accepted.size() == 1 && accepted.first().toString() == sentId)
-            completeSend(sentId, true);
-        else if ((rejected.size() == 1 && rejected.first().toString() == sentId) || ++unacceptedSyncs_ >= 4)
-            completeSend(sentId, false);
+    if (!sentId.isEmpty() && !outbox_.isEmpty()) {
+        const auto id = outbox_.front().value("id").toString();
+        const int bytes = multipartSize(outbox_.front());
+        if (reset && bytes && outgoingPart_ > 0) completeSend(id, false);
+        else if (accepted.size() == 1 && accepted.first().toString() == sentId) {
+            if (bytes && outgoingPart_ + 1 < partCount(bytes)) {
+                ++outgoingPart_;
+                outgoingPartId_.clear();
+                unacceptedSyncs_ = 0;
+            } else {
+                completeSend(id, true);
+            }
+        } else if ((rejected.size() == 1 && rejected.first().toString() == sentId) || ++unacceptedSyncs_ >= (bytes ? 24 : 4)) {
+            completeSend(id, false);
+        }
     }
     trimHistories();
     if (before != peers()) {
@@ -552,7 +661,7 @@ bool RelayClient::applyResponse(const QJsonObject &response, const QString &sent
 
 void RelayClient::retry(const QString &notice) {
     clearPresence();
-    applyState(QStringLiteral("retrying"), notice);
+    applyState(deviceHosted() ? QStringLiteral("offline") : QStringLiteral("retrying"), notice);
     const int delay = std::min(kMaxBackoffMs, kPollMs << std::min(failures_, 4));
     if (failures_ < 5) ++failures_;
     poll_.start(delay);

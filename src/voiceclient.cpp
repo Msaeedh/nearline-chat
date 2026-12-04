@@ -10,6 +10,8 @@
 #include <QJsonDocument>
 #include <QMediaDevices>
 #include <QNetworkRequest>
+#include <QNetworkProxy>
+#include "privatehost.h"
 #include <QPermissions>
 
 #include <algorithm>
@@ -152,6 +154,7 @@ void VoiceClient::bestEffortLeave() {
     if (!endpoint.isValid() || body.isEmpty()) return;
     body.insert(QStringLiteral("action"), QStringLiteral("leave"));
     QTimer::singleShot(100, this, [this, endpoint, body] {
+        network_.setProxy(PrivateHost::address(endpoint) ? QNetworkProxy(QNetworkProxy::NoProxy) : QNetworkProxy());
         auto *r = network_.post(postRequest(endpoint), QJsonDocument(body).toJson(QJsonDocument::Compact));
         connect(r, &QNetworkReply::finished, r, &QObject::deleteLater);
     });
@@ -237,6 +240,7 @@ void VoiceClient::request() {
     inFlightAction_ = action != QStringLiteral("poll");
     response_.clear();
     oversized_ = false;
+    network_.setProxy(PrivateHost::address(endpoint) ? QNetworkProxy(QNetworkProxy::NoProxy) : QNetworkProxy());
     auto *r = network_.post(postRequest(endpoint), QJsonDocument(body).toJson(QJsonDocument::Compact));
     reply_ = r;
     r->setReadBufferSize(responseLimit + 1);

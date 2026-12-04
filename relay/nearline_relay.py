@@ -21,8 +21,10 @@ import unicodedata
 from uuid import uuid4
 
 MAX_BODY = 8 * 1024 * 1024
-MAX_ATTACHMENT = 5 * 1024 * 1024
-MAX_ENCODED = ((MAX_ATTACHMENT + 2) // 3) * 4
+MAX_ATTACHMENT = 5 * 1024 * 1024  # legacy inline files and voice notes
+MAX_FILE = 50_000_000
+FILE_PART = 4_500_000  # divisible by three: concatenating canonical base64 has no interior padding
+FILE_PART_TTL = 90
 MAX_CURSOR = (1 << 53) - 1
 ROOM_QUEUE_BYTES = 16 * 1024 * 1024
 MAX_ROOMS = 8
@@ -85,23 +87,36 @@ def parse_item(obj, sender):
     if kind == "text":
         if not clean(msg, 2000, multiline=True) or not msg.strip() or label != "" or data != "":
             raise RequestError(400, "Invalid text message")
-    elif kind in ("file", "voice"):
+    elif kind in ("file", "voice", "file-part"):
         if (msg != "" or not clean(label, 160) or not label.strip() or label in (".", "..")
                 or "/" in label or "\\" in label or not isinstance(data, str) or not data):
             raise RequestError(400, "Invalid attachment")
-        if len(data) > MAX_ENCODED:
-            raise RequestError(413, "Attachment exceeds 5 MiB")
+        limit = MAX_ATTACHMENT
+        if kind == "file-part":
+            transfer, index, total, size = (obj.get(k) for k in ("transfer", "index", "total", "bytes"))
+            if (not checked(transfer, ID_RE) or any(type(value) is not int for value in (index, total, size))
+                    or not MAX_ATTACHMENT < size <= MAX_FILE or total != (size + FILE_PART - 1) // FILE_PART
+                    or not 0 <= index < total):
+                raise RequestError(400, "Invalid file part")
+            limit = min(FILE_PART, size - index * FILE_PART)
+        if len(data) > (limit + 2) // 3 * 4:
+            raise RequestError(413, "Attachment part exceeds its limit")
         try:
             decoded = base64.b64decode(data, validate=True)
         except (ValueError, binascii.Error):
             raise RequestError(400, "Invalid attachment encoding") from None
-        if not decoded or len(decoded) > MAX_ATTACHMENT:
-            raise RequestError(413, "Attachment exceeds 5 MiB")
+        if not decoded or len(decoded) > limit:
+            raise RequestError(413, "Attachment part exceeds its limit")
+        if kind == "file-part" and len(decoded) != limit:
+            raise RequestError(400, "File part has the wrong length")
         if base64.b64encode(decoded).decode("ascii") != data:
             raise RequestError(400, "Invalid attachment encoding")
     else:
         raise RequestError(400, "Unsupported message kind")
-    return {"id": mid, "to": to, "from": sender, "kind": kind, "text": msg, "name": label, "data": data}
+    item = {"id": mid, "to": to, "from": sender, "kind": kind, "text": msg, "name": label, "data": data}
+    if kind == "file-part":
+        item.update(transfer=transfer, index=index, total=total, bytes=size)
+    return item
 
 
 @dataclass
@@ -109,6 +124,7 @@ class Member:
     key_hash: bytes
     name: str
     seen: float
+    file_chunks: bool = False
 
 
 @dataclass
@@ -180,6 +196,7 @@ class Room:
     queue: list = field(default_factory=list)
     recent: dict = field(default_factory=dict)
     queue_size: int = 0
+    file_parts: dict = field(default_factory=dict)
     created: float = None
     touched: float = None
     calls: list = field(default_factory=list)
@@ -192,6 +209,8 @@ class Room:
         self.queue = [m for m in self.queue if now - m.added < MESSAGE_TTL
                       and not (m.value["to"] == member and m.value["seq"] <= cursor)]
         self.queue_size = sum(m.size for m in self.queue)
+        self.file_parts = {r: v for r, v in self.file_parts.items()
+                           if r in self.members and v[0] in self.members and now - v[-1] < FILE_PART_TTL}
         self.last_voice_request = {i: t for i, t in self.last_voice_request.items() if i in self.members}
         self.last_dial = {i: t for i, t in self.last_dial.items() if i in self.members}
         for call in self.calls:
@@ -373,6 +392,9 @@ class Relay:
                 or type(cursor) is not int or not 0 <= cursor <= MAX_CURSOR
                 or not isinstance(outgoing, list) or len(outgoing) > MAX_OUTBOX):
             raise RequestError(400, "Invalid sync request")
+        chunks = body.get("fileChunks", False)
+        if not isinstance(chunks, bool):
+            raise RequestError(400, "Invalid client capability")
         # Reject unauthenticated participants before decoding large attachments.
         # Do not keep the lock during this potentially expensive validation.
         with self.lock:
@@ -399,7 +421,7 @@ class Relay:
             elif len(r.members) == MAX_PEERS:
                 raise RequestError(503, "This room has reached its device limit")
             r.trim(now, identity, cursor)
-            r.members[identity] = Member(key_hash, name.strip(), now)
+            r.members[identity] = Member(key_hash, name.strip(), now, chunks)
             if r.created is not None:
                 r.touched = now
             accepted, rejected = [], []
@@ -421,6 +443,22 @@ class Relay:
                         or len(r.recent) >= MAX_DEDUP or r.queue_size + size > ROOM_QUEUE_BYTES
                         or sum(m.value["to"] == rid for m in r.queue) >= MAX_RECIPIENT_QUEUE):
                     continue
+                if item["kind"] == "file-part":
+                    if not r.members[rid].file_chunks:
+                        rejected.append(item["id"])
+                        continue
+                    signature = (identity, item["transfer"], item["name"], item["bytes"])
+                    active = r.file_parts.get(rid)
+                    if active is not None and active[:-2] != signature:
+                        # Keep streams ordered so the receiver only needs one assembly buffer.
+                        continue
+                    if item["index"] != (active[-2] if active else 0):
+                        rejected.append(item["id"])
+                        continue
+                    if item["index"] + 1 == item["total"]:
+                        r.file_parts.pop(rid, None)
+                    else:
+                        r.file_parts[rid] = (*signature, item["index"] + 1, now)
                 r.seq += 1
                 item["seq"] = r.seq
                 r.queue.append(Draft(item, now, size))
@@ -437,7 +475,8 @@ class Relay:
                         break
                     size += m.size
                     pending.append({k: v for k, v in m.value.items() if k != "to"})
-            peers = [{"id": peerid, "name": peer.name, "online": now - peer.seen < PRESENCE_TTL}
+            peers = [({"id": peerid, "name": peer.name, "online": now - peer.seen < PRESENCE_TTL}
+                      | ({"fileChunks": True} if peer.file_chunks else {}))
                      for peerid, peer in r.members.items() if peerid != identity]
             call = r.find_call(identity)
             inbound = call and call.mode == "direct" and not call.active and call.caller != identity

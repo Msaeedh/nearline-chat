@@ -10,6 +10,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 
 /** Android alerts from an already running Nearline session. Not a push service. */
 public final class NearlineNotifications {
@@ -18,6 +20,7 @@ public final class NearlineNotifications {
     private static final int REQUEST_NOTIFICATIONS = 20741;
     private static final int NOTICE_ID_BASE = 7300;
     private static final int NOTICE_SLOTS = 8;
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static int nextNotice = 0;
 
     private NearlineNotifications() {}
@@ -32,6 +35,11 @@ public final class NearlineNotifications {
     }
 
     public static void post(Context context, String kind) {
+        Context app = context.getApplicationContext();
+        MAIN.post(() -> postOnMain(app, kind));
+    }
+
+    private static void postOnMain(Context context, String kind) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null || !manager.areNotificationsEnabled()) return;
         if (Build.VERSION.SDK_INT >= 33
@@ -58,6 +66,7 @@ public final class NearlineNotifications {
         else if ("message".equals(kind)) body = "New chat message";
         else if ("file".equals(kind)) body = "New shared file";
         else if ("voice".equals(kind)) body = "New voice note";
+        else if ("host-online".equals(kind)) body = "A room host is back online";
         else if ("connection".equals(kind)) body = "Connection update";
 
         Notification notification = new Notification.Builder(context, channelId)
@@ -79,7 +88,10 @@ public final class NearlineNotifications {
     }
 
     public static void clearCalls(Context context) {
-        NotificationManager manager = context.getSystemService(NotificationManager.class);
-        if (manager != null) manager.cancel(NOTICE_ID_BASE + NOTICE_SLOTS);
+        Context app = context.getApplicationContext();
+        MAIN.post(() -> {
+            NotificationManager manager = app.getSystemService(NotificationManager.class);
+            if (manager != null) manager.cancel(NOTICE_ID_BASE + NOTICE_SLOTS);
+        });
     }
 }

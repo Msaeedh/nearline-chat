@@ -12,7 +12,7 @@
 
 namespace {
 void platformAlert(const QByteArray &method, const QString &kind = {}) {
-    QNativeInterface::QAndroidApplication::runOnAndroidMainThread([method, kind]() -> QVariant {
+    const auto invoke = [method, kind]() -> QVariant {
         const QJniObject context = QNativeInterface::QAndroidApplication::context();
         if (!context.isValid()) return {};
         const auto cls = "com/saeed/nearlinechat/NearlineNotifications";
@@ -26,7 +26,14 @@ void platformAlert(const QByteArray &method, const QString &kind = {}) {
                 "(Landroid/content/Context;)V", context.object<jobject>());
         }
         return {};
-    });
+    };
+    // Permission prompts require the visible Activity. Regular notifications
+    // use a Java main-thread Handler independently of Qt's Activity queue so
+    // a live room can alert while the app UI is in the background.
+    if (method == "requestPermission")
+        QNativeInterface::QAndroidApplication::runOnAndroidMainThread(invoke);
+    else
+        invoke();
 }
 }
 #endif

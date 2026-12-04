@@ -1,4 +1,5 @@
 #include "invites.h"
+#include "privatehost.h"
 
 #include "thirdparty/qrcodegen/qrcodegen.hpp"
 
@@ -17,7 +18,7 @@ constexpr int kInviteLimit = 1024;
 constexpr int kAddressLimit = 512;
 
 QUrl checkedAddress(const QUrl &value) {
-    if (!value.isValid() || value.scheme() != QStringLiteral("https")
+    if (!value.isValid() || (value.scheme() != QStringLiteral("https") && !PrivateHost::address(value))
         || value.host().isEmpty() || value.authority(QUrl::FullyEncoded).contains(QLatin1Char('@'))
         || value.hasQuery() || value.hasFragment() || value.toEncoded().size() > kAddressLimit
         || value.port(-1) == 0) {

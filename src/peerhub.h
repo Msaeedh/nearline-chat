@@ -39,6 +39,7 @@ public:
     void setActive(bool active);
     QString displayName() const { return displayName_; }
     void setDisplayName(const QString &name);
+    Q_INVOKABLE QString normalizedDisplayName(const QString &name) const;
     QVariantList peers() const;
     QVariantList messages() const;
     QString selectedPeerId() const { return selected_; }
@@ -71,6 +72,7 @@ private:
         qint64 seen = 0;
         bool online = false;
         bool canAttach = false;
+        bool largeFiles = false;
         QVariantList messages;
     };
     void broadcast();

@@ -8,7 +8,7 @@ from threading import Thread
 import unittest
 from uuid import uuid4
 
-from nearline_relay import DYNAMIC_ROOM_LIMIT, MAX_ATTACHMENT, MAX_BODY, Relay, Server
+from nearline_relay import DYNAMIC_ROOM_LIMIT, FILE_PART, MAX_ATTACHMENT, MAX_BODY, MAX_FILE, Relay, Server
 
 TOKEN = "room_" + "qZ8a" * 10
 KEY_A = "device_A_" + "V4gm" * 10
@@ -127,6 +127,54 @@ class RelayHttpTests(unittest.TestCase):
             cursor = current["cursor"]
         self.assertEqual(results, [("file", "test.bin"), ("voice", "note.m4a")])
         self.assertEqual(self.sync(self.b, cursor)["messages"], [])
+
+    def test_large_file_parts_through_http_and_size_boundary(self):
+        self.sync(self.a, fileChunks=True)
+        cursor = self.sync(self.b, fileChunks=True)["cursor"]
+        transfer = str(uuid4())
+        total = (MAX_FILE + FILE_PART - 1) // FILE_PART
+        sent_digest, recv_digest = hashlib.sha256(), hashlib.sha256()
+        for index in range(total):
+            size = min(FILE_PART, MAX_FILE - index * FILE_PART)
+            raw = bytes([index]) * size
+            sent_digest.update(raw)
+            item = self.msg(self.b, kind="file-part", text="", name="large.bin",
+                            transfer=transfer, bytes=MAX_FILE, total=total, index=index,
+                            data=base64.b64encode(raw).decode("ascii"))
+            if index == 0:
+                self.sync(self.a, items=[item | {"bytes": MAX_FILE + 1}], status=400, fileChunks=True)
+                bad = item | {"index": total}
+                self.sync(self.a, items=[bad], status=400, fileChunks=True)
+            out = self.sync(self.a, items=[item], fileChunks=True)
+            self.assertEqual(out["accepted"], [item["id"]])
+            inbox = self.sync(self.b, cursor, fileChunks=True)
+            self.assertEqual(len(inbox["messages"]), 1)
+            part = inbox["messages"][0]
+            self.assertEqual((part["transfer"], part["index"], part["total"], part["bytes"]),
+                             (transfer, index, total, MAX_FILE))
+            recv_digest.update(base64.b64decode(part["data"], validate=True))
+            cursor = inbox["cursor"]
+        self.assertEqual(sent_digest.digest(), recv_digest.digest())
+        self.assertEqual(self.sync(self.b, cursor, fileChunks=True)["messages"], [])
+
+    def test_large_file_recipient_slot_serializes_transfers(self):
+        self.sync(self.a, fileChunks=True)
+        self.sync(self.b, fileChunks=True)
+        third = str(uuid4())
+        self.sync(third, fileChunks=True)
+        size = MAX_ATTACHMENT + 1
+        data = base64.b64encode(b"a" * FILE_PART).decode("ascii")
+        item = self.msg(self.b, kind="file-part", text="", name="large.bin",
+                        transfer=str(uuid4()), bytes=size, total=2, index=0, data=data)
+        self.assertEqual(self.sync(self.a, items=[item], fileChunks=True)["accepted"], [item["id"]])
+        self.assertEqual(self.sync(self.a, items=[item], fileChunks=True)["accepted"], [item["id"]])
+        competing = item | {"id": str(uuid4()), "transfer": str(uuid4())}
+        result = self.sync(third, items=[competing], fileChunks=True)
+        self.assertEqual((result["accepted"], result["rejected"]), ([], []))
+        last = item | {"id": str(uuid4()), "index": 1,
+                       "data": base64.b64encode(b"b" * (size - FILE_PART)).decode("ascii")}
+        self.assertEqual(self.sync(self.a, items=[last], fileChunks=True)["accepted"], [last["id"]])
+        self.assertEqual(self.sync(third, items=[competing], fileChunks=True)["accepted"], [competing["id"]])
 
     def test_bad_attachments_capacity_and_expiry(self):
         self.sync(self.a)

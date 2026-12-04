@@ -27,6 +27,17 @@ int main(int argc, char **argv) {
         return fail("Invite round trip or clipboard isolation failed.");
     }
 
+    const auto privateAddress = QStringLiteral("http://192.168.10.2:54759");
+    const auto localInvite = invites.makeInvite(QUrl(privateAddress), room, key);
+    if (invites.parseInvite(localInvite).value(QStringLiteral("address")).toString() != privateAddress
+        || invites.qrImage(localInvite).isEmpty()) return fail("Private device invite failed.");
+    for (const auto &invalidAddress : {QStringLiteral("http://192.168.10.2:8080"),
+             QStringLiteral("http://8.8.8.8:54759"), QStringLiteral("http://127.0.0.1:54759"),
+             QStringLiteral("http://local-network.invalid:54759")}) {
+        if (!invites.makeInvite(QUrl(invalidAddress), room, key).isEmpty())
+            return fail("An unsafe device host was accepted.");
+    }
+
     const QStringList invalid{
         QStringLiteral("nearline://else?server=") + host + QStringLiteral("&room=x&key=") + key,
         uri + QStringLiteral("&room=other"),

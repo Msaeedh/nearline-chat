@@ -1,3 +1,4 @@
+#include "attachmentpayload.h"
 #include "peerhub.h"
 
 #include <QCoreApplication>
@@ -90,7 +91,11 @@ int main(int argc, char **argv) {
     CHECK(!a.sendPayload({{"kind","file"},{"name","../sample.zip"},{"data","YQ=="}}));
     CHECK(!a.sendPayload({{"kind","file"},{"name","sample.zip"},{"data","!!=="}}));
     CHECK(!a.sendPayload({{"kind","voice"},{"name","program.exe"},{"data","YQ=="}}));
-    const auto sample = QString::fromLatin1(QByteArray(5 * 1024 * 1024, 'x').toBase64());
+    {
+        const auto oversized = QString::fromLatin1(QByteArray(NearlineAttachment::maxBytes + 1, 'z').toBase64());
+        CHECK(!a.sendPayload({{"kind","file"},{"name","oversized.zip"},{"data",oversized}}));
+    }
+    const auto sample = QString::fromLatin1(QByteArray(NearlineAttachment::maxBytes, 'x').toBase64());
     CHECK(a.sendPayload({{"kind","file"},{"name","sample.zip"},{"data",sample}}));
     CHECK(until([&] { return message(a,2).value("delivery").toString() == "sent"
         && message(*b,2).value("kind").toString() == "file"; }, 8000));
