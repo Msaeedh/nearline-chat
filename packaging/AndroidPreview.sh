@@ -53,13 +53,22 @@ fi
 apk="${apks[0]}"
 # Keep repaired Android shared-library mappings intact in the shipped bytes.
 python3 "$root/packaging/android_elf_alignment.py" "$apk" --normalize "$build/nearline-unaligned.apk"
+echo 'Aligning the repacked APK ZIP.'
 "$build_tools/zipalign" -f -P 16 4 "$build/nearline-unaligned.apk" "$build/nearline-aligned.apk"
 apk="$build/nearline-aligned.apk"
 if [[ "$kind" == preview ]]; then
-    debug_key="$HOME/.android/debug.keystore"
-    test -f "$debug_key"
-    "$build_tools/apksigner" sign --ks "$debug_key" --ks-key-alias androiddebugkey \
-        --ks-pass pass:android --key-pass pass:android --out "$build/nearline-debug.apk" "$apk"
+    echo 'Creating a temporary debug key for the rebuilt preview APK.'
+    (
+        private="$(mktemp -d)"
+        trap 'rm -rf -- "$private"' EXIT
+        chmod 700 "$private"
+        debug_key="$private/nearline-debug.p12"
+        keytool -genkeypair -noprompt -storetype PKCS12 -keystore "$debug_key" \
+            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname 'CN=Android Debug,O=Android,C=US' -storepass android
+        "$build_tools/apksigner" sign --ks "$debug_key" --ks-key-alias androiddebugkey \
+            --ks-pass pass:android --key-pass pass:android --out "$build/nearline-debug.apk" "$apk"
+    )
     apk="$build/nearline-debug.apk"
 fi
 python3 "$root/packaging/android_elf_alignment.py" "$apk"
