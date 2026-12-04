@@ -14,8 +14,18 @@ image='system-images;android-35;google_apis;x86_64'
 test -c /dev/kvm
 sudo chmod a+rw /dev/kvm
 "$sdkmanager" --sdk_root="$ANDROID_HOME" --install emulator "$image"
-printf 'no\n' | "$avdmanager" create avd --force --name nearline_api35 --package "$image"
-log="$(mktemp)"
+state_dir="$(mktemp -d)"
+export ANDROID_USER_HOME="$state_dir"
+export ANDROID_EMULATOR_HOME="$state_dir"
+export ANDROID_AVD_HOME="$state_dir/avd"
+unset ANDROID_SDK_HOME
+mkdir -p "$ANDROID_AVD_HOME"
+printf 'no\n' | "$avdmanager" create avd --force --name nearline_api35 --package "$image" \
+    --path "$ANDROID_AVD_HOME/nearline_api35.avd"
+test -f "$ANDROID_AVD_HOME/nearline_api35.ini"
+devices="$("$emulator" -list-avds)"
+grep -Fxq nearline_api35 <<< "$devices"
+log="$state_dir/emulator.log"
 device=emulator-5554
 "$adb" start-server
 "$emulator" -avd nearline_api35 -port 5554 -accel on -gpu swiftshader_indirect \
@@ -30,12 +40,12 @@ cleanup() {
           grep -Ei 'nearline|linker|FATAL EXCEPTION|qt.*qml' | tail -70 || true
     fi
     kill "$emu" 2>/dev/null || true
-    rm -f -- "$log"
+    rm -rf -- "$state_dir"
 }
 trap cleanup EXIT
-timeout 240 "$adb" -s "$device" wait-for-device
 for attempt in $(seq 1 72); do
-    if [[ "$("$adb" -s "$device" shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then
+    if [[ "$("$adb" -s "$device" get-state 2>/dev/null || true)" == device ]] &&
+       [[ "$("$adb" -s "$device" shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then
         break
     fi
     kill -0 "$emu"
