@@ -2,26 +2,30 @@
 #include "attachmentpayload.h"
 
 #include <QCoreApplication>
-#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QTimer>
 #include <QFile>
 #include <QHostAddress>
 #include <QProcess>
 #include <QTcpServer>
 #include <QTemporaryDir>
-#include <QThread>
 
 #include <functional>
 
 namespace {
 bool await(const std::function<bool()> &condition, int timeout = 12000) {
-    QElapsedTimer clock;
-    clock.start();
-    while (!condition()) {
-        QCoreApplication::processEvents();
-        if (clock.elapsed() > timeout) return false;
-        QThread::msleep(12);
-    }
-    return true;
+    if (condition()) return true;
+    bool passed = false;
+    QEventLoop loop;
+    QTimer poll;
+    poll.setInterval(12);
+    QObject::connect(&poll, &QTimer::timeout, &loop, [&] {
+        if ((passed = condition())) loop.quit();
+    });
+    QTimer::singleShot(timeout, &loop, &QEventLoop::quit);
+    poll.start();
+    loop.exec();
+    return passed;
 }
 bool contains(const RelayClient &client, const QString &kind, const QString &text,
               bool outgoing, const QString &payload = {}) {
@@ -29,8 +33,8 @@ bool contains(const RelayClient &client, const QString &kind, const QString &tex
         const auto m = row.toMap();
         if (m.value("kind").toString() == kind && m.value("text").toString() == text
             && m.value("outgoing").toBool() == outgoing
-            && m.value("data").toString() == payload
-            && (!outgoing || m.value("delivery").toString() == QStringLiteral("accepted"))) return true;
+            && (!outgoing || m.value("delivery").toString() == QStringLiteral("accepted"))
+            && m.value("data").toString() == payload) return true;
     }
     return false;
 }
@@ -130,8 +134,8 @@ int main(int argc, char **argv) {
         const auto largeData = QString::fromLatin1(QByteArray(NearlineAttachment::maxBytes, 'y').toBase64());
         if (!right.sendPayload({{"kind", "file"}, {"name", largeName}, {"data", largeData}})
             || !await([&] {
-                return contains(left, QStringLiteral("file"), largeName, false, largeData)
-                    && contains(right, QStringLiteral("file"), largeName, true, largeData);
+                return contains(right, QStringLiteral("file"), largeName, true, largeData)
+                    && contains(left, QStringLiteral("file"), largeName, false, largeData);
             }, 70000)) return 19;
         left.disconnectRelay();
         if (!left.peers().isEmpty() || !left.messages().isEmpty() || left.state() != QStringLiteral("disconnected"))
