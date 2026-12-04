@@ -34,6 +34,16 @@ def align(raw, *, repair):
         raise ValueError("ELF tables extend outside file")
     programs = [list(PROGRAM.unpack_from(raw, phoff + i * phsize)) for i in range(phnum)]
     sections = [list(SECTION.unpack_from(raw, shoff + i * shsize)) for i in range(shnum)]
+    # Android's loader independently validates the section table and the .dynamic mapping.
+    if phoff % 8 or (shoff % 8 and not repair):
+        raise ValueError("misaligned ELF header table")
+    dyn_programs = [(p[2], p[5]) for p in programs if p[0] == 2]
+    dyn_sections = [(x[4], x[5]) for x in sections if x[1] == 6]
+    if len(dyn_programs) != 1 or dyn_programs != dyn_sections:
+        raise ValueError("the dynamic section and program header disagree")
+    dyn_off, dyn_size = dyn_programs[0]
+    if dyn_off % 8 or dyn_off + dyn_size > len(raw):
+        raise ValueError("unaligned or truncated dynamic section")
     loads = sorted((p for p in programs if p[0] == 1 and p[5]), key=lambda p: p[2])
     if not loads:
         raise ValueError("missing loadable ELF segments")
@@ -55,7 +65,7 @@ def align(raw, *, repair):
             raise ValueError("repair would split an existing ELF region")
         cuts[off] = add
         shift += add
-    if not cuts:
+    if not cuts and not shoff % 8:
         return raw
     def moved(offset):
         return offset + sum(add for cut, add in cuts.items() if cut <= offset)
@@ -67,6 +77,12 @@ def align(raw, *, repair):
         last = cut
     new.extend(raw[last:])
     h[6] = moved(shoff)
+    if h[6] % 8:
+        # Keep the trailing metadata outside every loadable segment. Bionic requires
+        # e_shoff to be aligned to alignof(Elf64_Shdr), even if offsets and sizes fit.
+        new.extend(bytes((-len(new)) % 8))
+        h[6] = len(new)
+        new.extend(bytes(shsize * shnum))
     HEADER.pack_into(new, 0, *h)
     for i, p in enumerate(programs):
         if p[5]:
