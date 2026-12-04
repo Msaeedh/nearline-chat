@@ -152,6 +152,30 @@ jobs:
           fi
           NEARLINE_OPENSSL_JOBS=4 bash packaging/AndroidOpenSsl.sh "$RUNNER_TEMP/nearline-openssl"
           printf 'NEARLINE_ANDROID_OPENSSL_DIR=%s/nearline-openssl\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Use Google's Maven Central mirror on CI
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle_init="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          mkdir -p "$gradle_init"
+          cat > "$gradle_init/nearline-maven-central.gradle" <<'GRADLE_INIT'
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+          def mirrorCentral = { repositories ->
+              repositories.withType(MavenArtifactRepository).all { repo ->
+                  if (repo.url?.host in ['repo.maven.apache.org', 'repo1.maven.org']) {
+                      repo.setUrl('https://maven-central.storage-download.googleapis.com/maven2/')
+                  }
+              }
+          }
+          gradle.beforeSettings { settings ->
+              mirrorCentral(settings.pluginManagement.repositories)
+              mirrorCentral(settings.dependencyResolutionManagement.repositories)
+          }
+          gradle.beforeProject { project ->
+              mirrorCentral(project.buildscript.repositories)
+              mirrorCentral(project.repositories)
+          }
+          GRADLE_INIT
       - name: Build the Android package
         shell: bash
         env:

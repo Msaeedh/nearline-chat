@@ -53,6 +53,9 @@ if(ANDROID)
     include(android/Setup.cmake)
 elseif(IOS)
     include(ios/Setup.cmake)
+    # The prebuilt FFmpeg archives are not usable in the x86_64 iOS simulator.
+    # Apple-native media supports the camera and audio APIs used by Nearline.
+    qt_import_plugins(NearlineChat INCLUDE Qt6::QDarwinMediaPlugin EXCLUDE Qt6::QFFmpegMediaPlugin)
 endif()
 if(IOS)
     enable_language(OBJCXX)
