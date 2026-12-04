@@ -118,6 +118,18 @@ bool RelayClient::connectToRelay(const QUrl &url, const QString &room, const QSt
     return true;
 }
 
+QUrl RelayClient::voiceEndpoint() const {
+    if (state_ != QStringLiteral("online") || endpoint_.isEmpty()) return {};
+    auto endpoint = endpoint_;
+    endpoint.setPath(QStringLiteral("/v1/voice"));
+    return endpoint;
+}
+
+QJsonObject RelayClient::voiceCredentials() const {
+    if (voiceEndpoint().isEmpty()) return {};
+    return {{"room", room_}, {"token", token_}, {"id", id_}, {"key", key_}};
+}
+
 void RelayClient::disconnectRelay() {
     poll_.stop();
     clearRequest();
@@ -132,6 +144,9 @@ void RelayClient::disconnectRelay() {
     cursor_ = 0;
     unacceptedSyncs_ = 0;
     failures_ = 0;
+    incomingCallId_.clear();
+    groupPresent_ = false;
+    hasVoiceRoster_ = false;
     applyState(QStringLiteral("disconnected"));
     emit peersChanged();
     emit selectedPeerChanged();
@@ -294,7 +309,9 @@ void RelayClient::record(const QString &peerId, const QJsonObject &message, bool
                                   {"kind", kind}, {"name", name}, {"data", message.value("data").toString()},
                                   {"time", QDateTime::currentDateTime().toString("HH:mm")},
                                   {"receivedAt", QDateTime::currentMSecsSinceEpoch()}});
+    const auto senderName = it->name;
     if (selected_ == peerId) emit messagesChanged();
+    if (!outgoing) emit incomingMessage(senderName, kind);
 }
 
 void RelayClient::completeSend(const QString &id, bool accepted) {
@@ -455,6 +472,13 @@ bool RelayClient::applyResponse(const QJsonObject &response, const QString &sent
 
     const auto before = peers();
     const auto previouslySelected = selectedPeerName();
+    // Initial snapshots and relay reconnects must not be announced as people joining.
+    const bool notifyPresence = state_ == QStringLiteral("online") && !response.value("cursorReset").toBool();
+    QHash<QString, QString> onlineBefore;
+    if (notifyPresence) {
+        for (auto it = peers_.cbegin(); it != peers_.cend(); ++it)
+            if (it->online) onlineBefore.insert(it.key(), it->name);
+    }
     // Update presence before rendering any incoming message. An offline peer may
     // be retained in session history even if it is absent from the latest roster.
     for (auto &peer : peers_) peer.online = false;
@@ -499,6 +523,30 @@ bool RelayClient::applyResponse(const QJsonObject &response, const QString &sent
         emit statusTextChanged();
     }
     if (previouslySelected != selectedPeerName()) emit selectedPeerChanged();
+    if (notifyPresence) {
+        QList<QPair<QString, bool>> changes;
+        for (auto it = peers_.cbegin(); it != peers_.cend(); ++it)
+            if (it->online && !onlineBefore.contains(it.key())) changes.push_back(qMakePair(it->name, true));
+        for (auto it = onlineBefore.cbegin(); it != onlineBefore.cend(); ++it)
+            if (!peers_.contains(it.key()) || !peers_.value(it.key()).online)
+                changes.push_back(qMakePair(it.value(), false));
+        for (const auto &change : std::as_const(changes))
+            emit memberPresenceChanged(change.first, change.second);
+    }
+    const auto voice = response.value(QStringLiteral("voice")).toObject();
+    // An older relay simply omits this object. Treat the first supported snapshot
+    // as baseline for group presence, but honor a genuine direct incoming invitation.
+    if (voice.value("groupActive").isBool() && voice.value("incoming").isString()) {
+        const auto call = voice.value("incoming").toString();
+        const bool group = voice.value("groupActive").toBool();
+        const bool announceGroup = notifyPresence && hasVoiceRoster_ && group && !groupPresent_;
+        const bool announceCall = isId(call) && call != incomingCallId_;
+        incomingCallId_ = isId(call) ? call : QString{};
+        groupPresent_ = group;
+        hasVoiceRoster_ = true;
+        if (announceCall) emit incomingCall(cleanSender(voice.value("peerName").toString()));
+        if (announceGroup) emit groupCallStarted();
+    }
     return true;
 }
 

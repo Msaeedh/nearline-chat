@@ -102,6 +102,7 @@ grep -Fxq 'lib/arm64-v8a/libssl_3.so' <<< "$entries"
 grep -Fxq 'lib/arm64-v8a/libcrypto_3.so' <<< "$entries"
 grep -Fxq 'assets/licenses/OpenSSL-3.5.10.txt' <<< "$entries"
 grep -q "^uses-permission: name='android.permission.RECORD_AUDIO'" <<< "$badging"
+grep -q "^uses-permission: name='android.permission.POST_NOTIFICATIONS'" <<< "$badging"
 grep -q '^assets/ThirdPartyNotices.txt$' <<< "$entries"
 grep -q '^assets/licenses/LGPL-3.0-only.txt$' <<< "$entries"
 

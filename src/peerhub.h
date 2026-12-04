@@ -58,6 +58,9 @@ signals:
     void messagesChanged();
     void selectedPeerChanged();
     void statusTextChanged();
+    void incomingMessage(const QString &senderName, const QString &kind);
+    void peerPresenceChanged(const QString &name, bool online);
+    void deliveryFailed(const QString &name);
 
 private:
     struct Peer {

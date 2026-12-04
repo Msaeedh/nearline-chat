@@ -57,7 +57,7 @@ done
 "$adb" -s "$device" install "$apk"
 "$adb" -s "$device" logcat -c
 package=com.saeed.nearlinechat
-"$adb" -s "$device" shell am start -W -n "$package/org.qtproject.qt.android.bindings.QtActivity"
+"$adb" -s "$device" shell am start -W -n "$package/$package.NearlineActivity"
 sleep 8
 "$adb" -s "$device" shell pidof "$package" | grep -Eq '[0-9]+'
 activities="$("$adb" -s "$device" shell dumpsys activity activities)"

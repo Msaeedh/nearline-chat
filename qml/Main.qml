@@ -17,7 +17,17 @@ ApplicationWindow {
     readonly property bool compact: width < 730
     property bool internetMode: false
     property bool lanPaused: false
+    readonly property var relay: rooms.active
     readonly property var mesh: internetMode ? relay : lanMesh
+    readonly property var activeRoom: rooms.roomList.find(room => room.active) || null
+    readonly property string roomTitle: activeRoom ? activeRoom.room : "Rooms"
+    readonly property int roomUnread: rooms.roomList.reduce((total, room) => total + room.unread, 0)
+    readonly property string roomDraftKey: internetMode ? (activeRoom ? activeRoom.id : "internet") : "nearby"
+    readonly property string conversationKey: activePeerId ? roomDraftKey + ":" + activePeerId : ""
+    readonly property bool voiceBusy: voice.state === "incoming" || voice.state === "outgoing" || voice.state === "active"
+    property string callNavigationNotice: ""
+    onRoomDraftKeyChanged: scheduleConversationContext()
+    onVoiceBusyChanged: if (!voiceBusy) callNavigationNotice = ""
     readonly property bool relayReady: relay.state === "online"
     readonly property bool relayBusy: relay.state === "connecting" || relay.state === "retrying"
     readonly property string relayLabel: relayReady ? "Connected" : relayBusy ? "Connecting…" :
@@ -82,19 +92,26 @@ ApplicationWindow {
         scrollAfterChange()
         ensureSettingVisible()
     }
-    onActivePeerIdChanged: {
+    onActivePeerIdChanged: scheduleConversationContext()
+    onInternetModeChanged: scheduleConversationContext()
+    function scheduleConversationContext() {
+        Qt.callLater(updateConversationContext)
+    }
+    function updateConversationContext() {
         mobileConversation = activePeerId.length > 0
-        if (composer) restoreDraft()
-        if (attachmentOwner && attachmentOwner !== activePeerId) clearAttachment()
+        if (composer && draftPeer !== conversationKey) restoreDraft()
+        if (attachmentOwner && attachmentOwner !== conversationKey) clearAttachment()
     }
     Component.onCompleted: {
+        checkPendingInvite()
         if (activePeerId) {
             mobileConversation = true
             restoreDraft()
         }
     }
     onClosing: function(event) {
-        if (Qt.platform.os === "android" && compact && mobileConversation && !settings.opened && !nameSheet.opened) {
+        if (Qt.platform.os === "android" && compact && mobileConversation && !settings.opened &&
+                !nameSheet.opened && !inviteSheet.opened && !noticeSheet.opened && !leaveRoomSheet.opened) {
             event.accepted = false
             leaveConversation()
         }
@@ -109,17 +126,61 @@ ApplicationWindow {
         if (!chunks[0]) return "?"
         return (Array.from(chunks[0])[0] + (chunks.length > 1 ? Array.from(chunks[chunks.length - 1])[0] : "")).toUpperCase()
     }
+    function canNavigateCall() {
+        if (!voiceBusy) return true
+        callNavigationNotice = "End or decline the current call before switching networks or rooms."
+        if (settings.opened) settings.close()
+        if (noticeSheet.opened) noticeSheet.close()
+        return false
+    }
     function chooseNetwork(useInternet) {
-        if (internetMode === useInternet) return
-        leaveConversation()
-        drafts = ({})
-        draftPeer = ""
-        composer.clear()
-        composerNotice = ""
+        if (internetMode === useInternet) return true
+        if (!canNavigateCall()) return false
+        stash()
         clearAttachment()
-        if (!useInternet) relay.disconnectRelay()
+        Qt.inputMethod.hide()
         lanMesh.active = !useInternet && !lanPaused
         internetMode = useInternet
+        return true
+    }
+    function switchRoom(roomId) {
+        if (activeRoom && roomId === activeRoom.id && internetMode) return true
+        if (!canNavigateCall()) return false
+        stash()
+        clearAttachment()
+        if (!rooms.activate(roomId)) return false
+        return chooseNetwork(true)
+    }
+    function createRoom() {
+        if (!canNavigateCall()) return
+        const url = relayUrl.text.trim()
+        if (!/^https:\/\//i.test(url)) {
+            connectionNotice = "Enter the HTTPS address of a relay that allows room creation."
+            return
+        }
+        if (!chooseNetwork(true)) return
+        connectionNotice = ""
+        Qt.inputMethod.hide()
+        rooms.create(url, lanMesh.displayName)
+    }
+    function requestLeave(roomId, roomName) {
+        if (activeRoom && roomId === activeRoom.id && !canNavigateCall()) return
+        leaveRoomSheet.roomId = roomId
+        leaveRoomSheet.roomName = roomName
+        leaveRoomSheet.open()
+    }
+    function leaveRoom(roomId) {
+        const kept = ({})
+        for (const key of Object.keys(drafts))
+            if (!key.startsWith(roomId + ":")) kept[key] = drafts[key]
+        drafts = kept
+        if (draftPeer.startsWith(roomId + ":")) draftPeer = ""
+        clearAttachment()
+        rooms.leave(roomId)
+    }
+    function openNotices() {
+        Qt.inputMethod.hide()
+        noticeSheet.open()
     }
     function joinRoom() {
         const url = relayUrl.text.trim()
@@ -130,17 +191,19 @@ ApplicationWindow {
             connectionNotice = "Enter an HTTPS server URL, a valid room ID and its invite key."
             return
         }
-        chooseNetwork(true)
-        relay.connectToRelay(url, room, token, lanMesh.displayName)
+        if (!canNavigateCall() || !chooseNetwork(true)) return
+        stash()
+        clearAttachment()
+        if (!rooms.join(url, room, token, lanMesh.displayName)) return
         relayKey.clear()
-        savedRelayLabel = room
         connectionNotice = ""
         Qt.inputMethod.hide()
         settings.close()
     }
     property string connectionNotice: ""
-    property string savedRelayLabel: ""
+    property bool addingRoom: false
     function showSettings(page) {
+        addingRoom = page === 1 && rooms.roomList.length === 0
         settingsPage = page
         connectionNotice = ""
         settings.open()
@@ -153,7 +216,7 @@ ApplicationWindow {
         if (!settings || !settings.opened || settingsPage !== 1) return
         Qt.callLater(function() {
             if (!settings.opened || settingsPage !== 1) return
-            const field = [relayUrl, relayRoom, relayKey].find(item => item.activeFocus)
+            const field = [relayUrl, relayRoom, relayKey, pastedInvite].find(item => item.activeFocus)
             const view = settingsScroll.contentItem
             if (!field || !view || view.height <= 0) return
             const y = field.mapToItem(settingsBody, 0, 0).y
@@ -182,7 +245,7 @@ ApplicationWindow {
     }
     function restoreDraft() {
         stash()
-        draftPeer = activePeerId
+        draftPeer = conversationKey
         composer.text = drafts[draftPeer] || ""
         composerNotice = ""
         Qt.callLater(chatList.positionViewAtEnd)
@@ -207,7 +270,7 @@ ApplicationWindow {
     }
     function chooseFile() {
         if (!canAttach || attachments.recording || activeAttachment) return
-        attachmentOwner = activePeerId
+        attachmentOwner = conversationKey
         Qt.inputMethod.hide()
         openFileDialog.open()
     }
@@ -216,14 +279,14 @@ ApplicationWindow {
             attachments.stopRecording()
             return
         }
-        if (!canAttach || activeAttachment) return
-        attachmentOwner = activePeerId
+        if (!canAttach || activeAttachment || voiceBusy) return
+        attachmentOwner = conversationKey
         composerNotice = ""
         Qt.inputMethod.hide()
         attachments.startRecording()
     }
     function sendAttachment() {
-        if (!canAttach || !activeAttachment || attachmentOwner !== activePeerId) return
+        if (!canAttach || !activeAttachment || attachmentOwner !== conversationKey) return
         if (mesh.sendPayload(activeAttachment)) {
             clearAttachment()
             composerNotice = ""
@@ -386,7 +449,74 @@ ApplicationWindow {
                     SmallDot { live: win.internetMode ? win.relayReady : !win.lanPaused }
                     SmallText { text: win.internetMode ? "PRIVATE RELAY ROOM" : "NEARBY NETWORK"; font.letterSpacing: 0.9 }
                 }
+                Action {
+                    objectName: "notificationsButton"
+                    text: notices.unreadCount > 0 ? (notices.unreadCount > 99 ? "99+" : String(notices.unreadCount)) : "Alerts"
+                    Accessible.name: notices.unreadCount > 0 ? "Notifications, " + notices.unreadCount + " unread" : "Notifications"
+                    base: notices.unreadCount > 0 ? win.tone : win.raised
+                    onClicked: win.openNotices()
+                }
                 Action { objectName: "settingsButton"; text: "Settings"; onClicked: win.showSettings(0) }
+            }
+
+            Rectangle {
+                objectName: "callControls"
+                visible: win.internetMode && win.voiceBusy
+                Layout.fillWidth: true
+                Layout.preferredHeight: callInfo.implicitHeight + 20
+                color: win.tone
+                radius: win.compact ? 0 : 14
+                ColumnLayout {
+                    id: callInfo
+                    anchors.fill: parent
+                    anchors.margins: 10
+                    spacing: 5
+                    RowLayout {
+                        Layout.fillWidth: true
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            LabelText {
+                                Layout.fillWidth: true
+                                text: voice.state === "incoming" ? "Incoming voice call" :
+                                      voice.state === "outgoing" ? "Calling…" :
+                                      voice.mode === "group" ? "Group voice" : "Voice call"
+                                font.weight: Font.DemiBold
+                            }
+                            SmallText {
+                                Layout.fillWidth: true
+                                text: voice.mode === "group" ? win.roomTitle + " · " + (voice.participants.length + 1) + " in call" :
+                                      (voice.peerName || win.roomTitle)
+                            }
+                        }
+                        AccentAction { text: "Accept"; visible: voice.state === "incoming"; objectName: "acceptCallButton"; enabled: !attachments.recording; onClicked: voice.accept() }
+                        Action { text: "Decline"; visible: voice.state === "incoming"; objectName: "declineCallButton"; onClicked: voice.decline() }
+                        Action {
+                            text: voice.muted ? "Unmute" : "Mute"
+                            visible: voice.state === "active"
+                            objectName: "muteCallButton"
+                            onClicked: voice.setMuted(!voice.muted)
+                        }
+                        Action {
+                            text: voice.state === "outgoing" ? "Cancel" : "Leave"
+                            visible: voice.state !== "incoming"
+                            objectName: "leaveCallButton"
+                            onClicked: voice.leave()
+                        }
+                    }
+                    SmallText {
+                        Layout.fillWidth: true
+                        visible: text.length > 0
+                        wrapMode: Text.WordWrap
+                        text: win.callNavigationNotice || voice.statusText
+                    }
+                    SmallText {
+                        Layout.fillWidth: true
+                        visible: voice.mode === "group" && voice.state === "active" && voice.participants.length > 0
+                        wrapMode: Text.WordWrap
+                        text: voice.participants.map(person => person.name).join(" · ")
+                    }
+                }
             }
 
             Rectangle {
@@ -442,7 +572,8 @@ ApplicationWindow {
                                     base: checked ? win.tone : win.raised
                                     stroke: checked ? win.accent : win.divider
                                     onClicked: {
-                                        win.showSettings(1)
+                                        if (win.activeRoom) win.chooseNetwork(true)
+                                        else win.showSettings(1)
                                         checked = Qt.binding(function() { return win.internetMode })
                                     }
                                 }
@@ -454,7 +585,7 @@ ApplicationWindow {
                                     Layout.fillWidth: true
                                     spacing: 2
                                     BadgeText { text: win.internetMode ? "INTERNET ROOM" : "DISCOVERY"; Layout.fillWidth: true }
-                                    LabelText { text: win.internetMode ? (win.savedRelayLabel || "Room people") : "Nearby people"; font.pixelSize: 22; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                                    LabelText { text: win.internetMode ? win.roomTitle : "Nearby people"; font.pixelSize: 22; font.weight: Font.DemiBold; Layout.fillWidth: true }
                                 }
                                 Action {
                                     objectName: "refreshButton"
@@ -468,6 +599,32 @@ ApplicationWindow {
                                         } else mesh.refresh()
                                     }
                                 }
+                            }
+                            RowLayout {
+                                visible: win.internetMode
+                                Layout.fillWidth: true
+                                spacing: 6
+                                Action {
+                                    text: win.roomUnread > 0 ? "Rooms · " + (win.roomUnread > 99 ? "99+" : win.roomUnread) : "Rooms"
+                                    Accessible.name: win.roomUnread > 0 ? "Rooms, " + win.roomUnread + " unread messages" : "Manage rooms"
+                                    Layout.fillWidth: true
+                                    objectName: "manageRoomsButton"
+                                    onClicked: win.showSettings(1)
+                                }
+                                Action {
+                                    text: voice.groupActive ? "Join voice" : "Group voice"
+                                    visible: win.relayReady
+                                    enabled: !win.voiceBusy && !attachments.recording
+                                    objectName: "joinGroupCallButton"
+                                    Accessible.name: voice.groupActive ? "Join group voice call" : "Start group voice call"
+                                    onClicked: voice.joinGroup()
+                                }
+                            }
+                            SmallText {
+                                visible: win.internetMode && !win.voiceBusy && voice.statusText.length > 0
+                                Layout.fillWidth: true
+                                wrapMode: Text.WordWrap
+                                text: voice.statusText
                             }
                             SmallText {
                                 text: win.internetMode ? (relay.statusText || win.relayLabel) :
@@ -632,7 +789,15 @@ ApplicationWindow {
                                         Layout.fillWidth: true
                                         spacing: 2
                                         LabelText { text: mesh.selectedPeerName || "Conversation"; font.pixelSize: 17; font.weight: Font.DemiBold; Layout.fillWidth: true }
-                                        SmallText { text: win.selectedOnline ? (win.internetMode ? "Online · Via relay" : "Nearby · Ready to chat") : "Offline · Messages unavailable"; Layout.fillWidth: true }
+                                        SmallText { text: win.selectedOnline ? (win.internetMode ? win.roomTitle + " · Online" : "Nearby · Ready to chat") : "Offline · Messages unavailable"; Layout.fillWidth: true }
+                                    }
+                                    Action {
+                                        text: "Call"
+                                        visible: win.internetMode
+                                        enabled: win.selectedOnline && win.relayReady && !win.voiceBusy && !attachments.recording
+                                        objectName: "dialCallButton"
+                                        Accessible.name: "Start voice call with " + mesh.selectedPeerName
+                                        onClicked: { Qt.inputMethod.hide(); voice.dial(win.activePeerId) }
                                     }
                                 }
                                 Rectangle { width: parent.width; height: 1; anchors.bottom: parent.bottom; color: win.divider }
@@ -834,7 +999,7 @@ ApplicationWindow {
                                             visible: !win.activeAttachment
                                             text: attachments.recording ? "Stop · " + win.formattedDuration(attachments.recordingSeconds) : "Voice"
                                             Accessible.name: attachments.recording ? "Finish recording voice note" : "Record voice note"
-                                            enabled: win.canAttach || attachments.recording
+                                            enabled: (win.canAttach && !win.voiceBusy) || attachments.recording
                                             onClicked: win.tapRecord()
                                         }
                                         Action {
@@ -930,7 +1095,7 @@ ApplicationWindow {
         const candidate = nameField.text.trim()
         if (!candidate.length) return
         lanMesh.displayName = candidate
-        relay.displayName = candidate
+        rooms.setDisplayName(candidate)
         nameSheet.close()
         Qt.inputMethod.hide()
     }
@@ -1020,6 +1185,7 @@ ApplicationWindow {
         padding: win.compact ? 12 : 18
         onClosed: {
             relayKey.clear()
+            pastedInvite.clear()
             Qt.inputMethod.hide()
         }
         contentItem: ColumnLayout {
@@ -1118,57 +1284,135 @@ ApplicationWindow {
                         spacing: 8
                         BadgeText { text: "INTERNET ROOM"; Layout.fillWidth: true }
                         LabelText { text: win.relayLabel; font.weight: Font.DemiBold; Layout.fillWidth: true }
-                        SmallText { text: "Get these three details from the room owner. Internet mode pauses local discovery."; wrapMode: Text.WordWrap; Layout.fillWidth: true }
-                        SettingInput {
-                            id: relayUrl
-                            objectName: "relayServerInput"
-                            Accessible.name: "Relay HTTPS address"
-                            placeholderText: "https://chat.example.com"
-                            inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoPredictiveText
-                            maximumLength: 255
-                        }
-                        SettingInput {
-                            id: relayRoom
-                            objectName: "relayRoomInput"
-                            Accessible.name: "Room ID"
-                            placeholderText: "Room ID"
-                            inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
-                            maximumLength: 64
-                        }
-                        SettingInput {
-                            id: relayKey
-                            objectName: "relayKeyInput"
-                            Accessible.name: "Invite key"
-                            placeholderText: "Invite key"
-                            echoMode: TextInput.Password
-                            inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
-                            maximumLength: 128
-                            onAccepted: win.joinRoom()
-                        }
-                        LabelText {
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                            visible: win.connectionNotice.length > 0
-                            color: win.dark ? "#ffac98" : "#973627"
-                            text: win.connectionNotice
-                        }
+                        SmallText { text: "Join with a private invite, or create a room on a relay that allows it. Joined rooms stay connected while Nearline is running."; wrapMode: Text.WordWrap; Layout.fillWidth: true }
                         RowLayout {
+                            visible: rooms.roomList.length > 0
                             Layout.fillWidth: true
+                            BadgeText { text: win.addingRoom ? "ADD A ROOM" : "JOINED ROOMS"; Layout.fillWidth: true }
                             Action {
-                                visible: win.internetMode
-                                text: "Back to local"
-                                objectName: "disconnectRelayButton"
-                                onClicked: win.chooseNetwork(false)
-                            }
-                            Item { Layout.fillWidth: true }
-                            AccentAction {
-                                text: "Join room"
-                                objectName: "joinRelayButton"
-                                enabled: relayUrl.text.trim().length > 0 && relayRoom.text.trim().length > 0 && relayKey.text.trim().length > 0
-                                onClicked: win.joinRoom()
+                                objectName: "showRoomFormButton"
+                                text: win.addingRoom ? "Joined rooms" : "Add room"
+                                onClicked: {
+                                    win.addingRoom = !win.addingRoom
+                                    win.connectionNotice = ""
+                                    Qt.inputMethod.hide()
+                                }
                             }
                         }
-                        SmallText { text: "The invite key is not saved. The relay can read room traffic; it is not end-to-end encrypted."; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                        Repeater {
+                            model: win.addingRoom ? [] : rooms.roomList
+                            delegate: Rectangle {
+                                id: roomRow
+                                required property var modelData
+                                Layout.fillWidth: true
+                                implicitHeight: roomActions.implicitHeight + 14
+                                color: modelData.active ? win.tone : win.raised
+                                border.color: modelData.active ? win.accent : win.divider
+                                radius: 11
+                                RowLayout {
+                                    id: roomActions
+                                    anchors.fill: parent
+                                    anchors.margins: 7
+                                    spacing: 5
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 1
+                                        LabelText { text: roomRow.modelData.room; Layout.fillWidth: true; font.weight: Font.DemiBold }
+                                        SmallText { text: (roomRow.modelData.active ? "Selected · " : "") + roomRow.modelData.state + (roomRow.modelData.unread > 0 ? " · " + roomRow.modelData.unread + " unread" : ""); Layout.fillWidth: true }
+                                    }
+                                    Action {
+                                        text: "Open"
+                                        objectName: "openRoom_" + roomRow.modelData.room
+                                        Accessible.name: "Open room " + roomRow.modelData.room
+                                        onClicked: if (win.switchRoom(roomRow.modelData.id)) settings.close()
+                                    }
+                                    Action {
+                                        text: "Invite"
+                                        Accessible.name: "Show private invite for " + roomRow.modelData.room
+                                        onClicked: rooms.showInvite(roomRow.modelData.id)
+                                    }
+                                    Action {
+                                        text: "Leave"
+                                        Accessible.name: "Leave room " + roomRow.modelData.room
+                                        onClicked: win.requestLeave(roomRow.modelData.id, roomRow.modelData.room)
+                                    }
+                                }
+                            }
+                        }
+                        ColumnLayout {
+                            visible: win.addingRoom || rooms.roomList.length === 0
+                            Layout.fillWidth: true
+                            spacing: 8
+                            RowLayout {
+                                Layout.fillWidth: true
+                                SettingInput {
+                                    id: pastedInvite
+                                    objectName: "pasteRoomInvite"
+                                    Accessible.name: "Paste private invite link"
+                                    placeholderText: "Paste private invite link"
+                                    echoMode: TextInput.Password
+                                    inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+                                    maximumLength: 900
+                                    onAccepted: win.fillInvite(text.trim())
+                                }
+                                Action {
+                                    text: "Load"
+                                    Accessible.name: "Load private invite"
+                                    enabled: pastedInvite.text.trim().length > 0
+                                    onClicked: win.fillInvite(pastedInvite.text.trim())
+                                }
+                            }
+                            SettingInput {
+                                id: relayUrl
+                                objectName: "relayServerInput"
+                                Accessible.name: "Relay HTTPS address"
+                                placeholderText: "https://chat.example.com"
+                                inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoPredictiveText
+                                maximumLength: 255
+                            }
+                            SettingInput {
+                                id: relayRoom
+                                objectName: "relayRoomInput"
+                                Accessible.name: "Room ID"
+                                placeholderText: "Room ID"
+                                inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                                maximumLength: 64
+                            }
+                            SettingInput {
+                                id: relayKey
+                                objectName: "relayKeyInput"
+                                Accessible.name: "Invite key"
+                                placeholderText: "Invite key"
+                                echoMode: TextInput.Password
+                                inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+                                maximumLength: 128
+                                onAccepted: win.joinRoom()
+                            }
+                            LabelText {
+                                Layout.fillWidth: true
+                                wrapMode: Text.WordWrap
+                                visible: text.length > 0
+                                color: win.connectionNotice.length > 0 ? (win.dark ? "#ffac98" : "#973627") : win.ink
+                                text: win.connectionNotice || rooms.statusText
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Action {
+                                    text: rooms.creating ? "Creating…" : "Create room"
+                                    objectName: "createRoomButton"
+                                    enabled: !rooms.creating && relayUrl.text.trim().length > 0
+                                    onClicked: win.createRoom()
+                                }
+                                Item { Layout.fillWidth: true }
+                                AccentAction {
+                                    text: "Join room"
+                                    objectName: "joinRelayButton"
+                                    enabled: relayUrl.text.trim().length > 0 && relayRoom.text.trim().length > 0 && relayKey.text.trim().length > 0
+                                    onClicked: win.joinRoom()
+                                }
+                            }
+                        }
+                        SmallText { text: "Invite keys stay in memory for this session. Use Local to return to Nearby. The relay can read room traffic, including live calls; it is not end-to-end encrypted."; wrapMode: Text.WordWrap; Layout.fillWidth: true }
                         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: win.divider }
                         RowLayout {
                             Layout.fillWidth: true
@@ -1205,6 +1449,20 @@ ApplicationWindow {
                         }
                         SmallText { text: "Turn this off to send only with the Send button."; wrapMode: Text.WordWrap; Layout.fillWidth: true }
                         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: win.divider }
+                        BadgeText { text: "NOTIFICATIONS"; Layout.fillWidth: true }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            LabelText { text: "In-app alerts"; Layout.fillWidth: true }
+                            Switch { checked: notices.enabled; onToggled: notices.enabled = checked; Accessible.name: "In-app alerts" }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: Qt.platform.os === "android"
+                            LabelText { text: "Android system alerts"; Layout.fillWidth: true }
+                            Switch { checked: notices.systemAlerts; onToggled: notices.systemAlerts = checked; Accessible.name: "Android system alerts" }
+                        }
+                        SmallText { text: "Alerts work while Nearline is running. No background push alerts."; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: win.divider }
                         BadgeText { text: "FILES, VOICE & PRIVACY"; Layout.fillWidth: true }
                         SmallText { text: "Attachments are limited to 5 MiB. They stay in this session unless you save them. Voice notes never send until you tap Send."; wrapMode: Text.WordWrap; Layout.fillWidth: true }
                         SmallText { text: "Do not open unfamiliar files. Local chat is not encrypted. Internet chat uses HTTPS, but the relay operator can read it."; wrapMode: Text.WordWrap; Layout.fillWidth: true }
@@ -1215,13 +1473,236 @@ ApplicationWindow {
         onOpened: if (settingsScroll.contentItem) settingsScroll.contentItem.contentY = 0
     }
 
+    function fillInvite(value) {
+        const fields = invites.parseInvite(value)
+        if (!fields || !fields.address || !fields.room || !fields.key) {
+            connectionNotice = "This is not a valid Nearline invite."
+            return false
+        }
+        showSettings(1)
+        addingRoom = true
+        relayUrl.text = String(fields.address)
+        relayRoom.text = String(fields.room)
+        relayKey.text = String(fields.key)
+        pastedInvite.clear()
+        connectionNotice = "Invite loaded. Review the server address, then choose Join room."
+        return true
+    }
+    function checkPendingInvite() {
+        const pending = invites.takePendingInvite()
+        if (pending.length) fillInvite(pending)
+    }
+    Connections {
+        target: invites
+        function onPendingInviteAvailable() { win.checkPendingInvite() }
+    }
+    Connections {
+        target: rooms
+        function onInviteChanged() {
+            if (rooms.inviteKey.length && !inviteSheet.opened) {
+                Qt.inputMethod.hide()
+                inviteSheet.open()
+            }
+        }
+    }
+
+    Sheet {
+        id: inviteSheet
+        objectName: "roomInviteSheet"
+        width: Math.min(440, win.width - 22)
+        height: Math.max(168, Math.min(win.height - win.keyboardLift - 24, 503))
+        padding: win.compact ? 12 : 18
+        onClosed: {
+            privateInvite.feedback = ""
+            rooms.clearInvite()
+        }
+        contentItem: ColumnLayout {
+            spacing: 9
+            RowLayout {
+                Layout.fillWidth: true
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+                    BadgeText { text: "PRIVATE INVITE"; Layout.fillWidth: true }
+                    LabelText { text: rooms.inviteRoom || "Room invite"; font.pixelSize: 23; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                }
+                Action { text: "Done"; onClicked: inviteSheet.close() }
+            }
+            ScrollView {
+                id: inviteScroll
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                contentWidth: availableWidth
+                contentHeight: privateInvite.implicitHeight
+                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                ColumnLayout {
+                    id: privateInvite
+                    width: Math.max(0, inviteScroll.availableWidth - 5)
+                    spacing: 9
+                    property string feedback: ""
+                    readonly property string invite: rooms.inviteKey.length
+                        ? invites.makeInvite(rooms.inviteAddress, rooms.inviteRoom, rooms.inviteKey) : ""
+                    SmallText {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        text: "Anyone with this invite can join. Share the link or QR only with people you trust."
+                    }
+                    Rectangle {
+                        visible: privateInvite.invite.length > 0
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.preferredWidth: Math.min(205, privateInvite.width)
+                        Layout.preferredHeight: Layout.preferredWidth
+                        radius: 5
+                        color: "#ffffff"
+                        Image {
+                            anchors.fill: parent
+                            source: inviteSheet.opened && privateInvite.invite.length ? invites.qrImage(privateInvite.invite) : ""
+                            sourceSize.width: 256
+                            sourceSize.height: 256
+                            cache: false
+                            smooth: false
+                            fillMode: Image.PreserveAspectFit
+                            Accessible.name: "Private room invite QR code"
+                        }
+                    }
+                    SmallText { text: rooms.inviteAddress; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere }
+                    SmallText { text: "Room ID: " + rooms.inviteRoom; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Action {
+                            text: "Copy invite key"
+                            Layout.fillWidth: true
+                            enabled: rooms.inviteKey.length > 0
+                            onClicked: { notices.copyText(rooms.inviteKey); privateInvite.feedback = "Invite key copied." }
+                        }
+                        AccentAction {
+                            text: "Copy invite link"
+                            Layout.fillWidth: true
+                            enabled: privateInvite.invite.length > 0
+                            onClicked: { notices.copyText(privateInvite.invite); privateInvite.feedback = "Private invite link copied." }
+                        }
+                    }
+                    SmallText { Layout.fillWidth: true; visible: text.length > 0; text: privateInvite.feedback }
+                }
+            }
+        }
+    }
+
+    Sheet {
+        id: leaveRoomSheet
+        objectName: "leaveRoomSheet"
+        property string roomId: ""
+        property string roomName: ""
+        contentItem: ColumnLayout {
+            spacing: 10
+            LabelText { text: "Leave " + leaveRoomSheet.roomName + "?"; Layout.fillWidth: true; font.pixelSize: 20; font.weight: Font.DemiBold; wrapMode: Text.WordWrap }
+            SmallText {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: "You’ll stop receiving activity from this room and lose its local session history. You can join again with a valid invite."
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                Action { text: "Cancel"; onClicked: leaveRoomSheet.close() }
+                AccentAction { text: "Leave room"; onClicked: { win.leaveRoom(leaveRoomSheet.roomId); leaveRoomSheet.close() } }
+            }
+        }
+    }
+
+    Sheet {
+        id: noticeSheet
+        objectName: "notificationsSheet"
+        width: Math.min(450, win.width - 22)
+        height: Math.max(168, Math.min(win.height - win.keyboardLift - 24, 490))
+        padding: win.compact ? 12 : 18
+        contentItem: ColumnLayout {
+            spacing: 9
+            RowLayout {
+                Layout.fillWidth: true
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+                    BadgeText { text: "ACTIVITY"; Layout.fillWidth: true }
+                    LabelText { text: "Notifications"; font.pixelSize: 23; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                }
+                Action { text: "Done"; onClicked: noticeSheet.close() }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                SmallText { text: notices.unreadCount + " unread"; Layout.fillWidth: true }
+                Action { text: "Mark all read"; objectName: "markAllNoticesRead"; enabled: notices.unreadCount > 0; onClicked: notices.markAllRead() }
+                Action { text: "Clear"; enabled: notices.entries.length > 0; onClicked: notices.clear() }
+            }
+            Item {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                LabelText {
+                    visible: noticeList.count === 0
+                    anchors.centerIn: parent
+                    width: parent.width - 16
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
+                    text: notices.enabled ? "You’re all caught up." : "In-app alerts are turned off."
+                }
+                ListView {
+                    id: noticeList
+                    anchors.fill: parent
+                    clip: true
+                    spacing: 6
+                    model: notices.entries
+                    ScrollBar.vertical: ScrollBar {}
+                    delegate: Button {
+                        id: noticeRow
+                        required property var modelData
+                        width: ListView.view.width - 4
+                        padding: 9
+                        font.family: win.font.family
+                        Accessible.name: modelData.title + ". " + modelData.body
+                        background: Rectangle {
+                            radius: 11
+                            color: noticeRow.modelData.read ? win.sidebar : win.tone
+                            border.color: noticeRow.modelData.read ? win.divider : win.accent
+                        }
+                        contentItem: ColumnLayout {
+                            spacing: 3
+                            RowLayout {
+                                Layout.fillWidth: true
+                                SmallDot { live: !noticeRow.modelData.read }
+                                LabelText {
+                                    Layout.fillWidth: true
+                                    text: noticeRow.modelData.title
+                                    font.weight: Font.DemiBold
+                                    wrapMode: Text.WordWrap
+                                }
+                                SmallText { text: noticeRow.modelData.time || "" }
+                            }
+                            SmallText {
+                                Layout.fillWidth: true
+                                text: noticeRow.modelData.body
+                                wrapMode: Text.WordWrap
+                            }
+                        }
+                        onClicked: {
+                            notices.markRead(modelData.id)
+                            const roomId = modelData.roomId
+                            if (roomId && rooms.roomList.some(room => room.id === roomId) && win.switchRoom(roomId))
+                                noticeSheet.close()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     FileDialog {
         id: openFileDialog
         objectName: "openFileDialog"
         title: "Choose a file up to 5 MiB"
         fileMode: FileDialog.OpenFile
         onAccepted: {
-            if (win.attachmentOwner !== win.activePeerId || !win.canAttach) return
+            if (win.attachmentOwner !== win.conversationKey || !win.canAttach) return
             const payload = attachments.prepareFile(selectedFile)
             win.fileDraft = payload.kind ? payload : null
             win.composerNotice = ""

@@ -1,0 +1,346 @@
+#include "roomhub.h"
+
+#include <QHostAddress>
+#include <QJsonDocument>
+#include <QRegularExpression>
+#include <QUuid>
+
+#include <algorithm>
+#include <utility>
+
+namespace {
+constexpr qsizetype maxRooms = 6;
+constexpr qsizetype maxReplyBytes = 4096;
+constexpr int createTimeoutMs = 10000;
+
+bool validInvite(const QString &room, const QString &key) {
+    static const QRegularExpression nameRule(QStringLiteral("\\A[A-Za-z0-9_-]{1,64}\\z"));
+    static const QRegularExpression keyRule(QStringLiteral("\\A[A-Za-z0-9_-]{32,128}\\z"));
+    return nameRule.match(room).hasMatch() && keyRule.match(key).hasMatch();
+}
+}
+
+RoomHub::RoomHub(QObject *parent) : RoomHub(false, parent) {}
+RoomHub::RoomHub(bool allowLoopbackHttp, QObject *parent)
+    : QObject(parent), allowLoopbackHttp_(allowLoopbackHttp),
+      idle_(new RelayClient(allowLoopbackHttp, this)) {}
+
+RelayClient *RoomHub::active() const { return selected_ ? selected_ : idle_; }
+
+QVariantList RoomHub::roomList() const {
+    QVariantList list;
+    list.reserve(rooms_.size());
+    for (const auto &room : rooms_) {
+        list.append(QVariantMap{
+            {QStringLiteral("id"), room.id}, {QStringLiteral("room"), room.name},
+            {QStringLiteral("address"), room.base.toString(QUrl::FullyEncoded)},
+            {QStringLiteral("state"), room.client->state()},
+            {QStringLiteral("active"), room.client == selected_},
+            {QStringLiteral("unread"), room.unread},
+        });
+    }
+    return list;
+}
+
+QUrl RoomHub::normalizedBase(const QUrl &input) const {
+    const auto scheme = input.scheme();
+    const auto path = input.path();
+    if (!input.isValid() || input.host().isEmpty()
+        || !input.userInfo().isEmpty() || input.hasQuery() || input.hasFragment()
+        || (scheme != QStringLiteral("https")
+            && !(allowLoopbackHttp_ && scheme == QStringLiteral("http")
+                 && QHostAddress(input.host()).isLoopback()))
+        || !(path.isEmpty() || path == QStringLiteral("/") || path == QStringLiteral("/v1/sync")
+             || path == QStringLiteral("/v1/rooms"))) {
+        return {};
+    }
+    auto base = input;
+    base.setPath(QString{});
+    if ((scheme == QStringLiteral("https") && base.port() == 443)
+        || (scheme == QStringLiteral("http") && base.port() == 80)) base.setPort(-1);
+    return base;
+}
+
+QString RoomHub::roomFor(const RelayClient *client) const {
+    const auto it = std::find_if(rooms_.cbegin(), rooms_.cend(),
+                                 [client](const Room &r) { return r.client == client; });
+    return it != rooms_.cend() ? it->id : QString{};
+}
+
+bool RoomHub::join(const QUrl &url, const QString &room, const QString &token,
+                   const QString &name) {
+    const auto base = normalizedBase(url);
+    if (base.isEmpty() || !validInvite(room, token)) {
+        setStatus(tr("Enter a valid HTTPS relay address, room ID, and invite key."));
+        return false;
+    }
+    const auto previous = std::find_if(rooms_.begin(), rooms_.end(), [&](const Room &r) {
+        return r.base == base && r.name == room;
+    });
+    if (previous != rooms_.end()) {
+        auto *client = previous->client;
+        // Don't replace a live room or its chat history if the user enters a different key.
+        if (previous->token != token && client->state() != QStringLiteral("rejected")) {
+            setStatus(tr("You already joined this room with another key. Leave it before using a new invite."));
+            return false;
+        }
+        const auto id = previous->id;
+        if (previous->token != token && revealedId_ == id) clearInvite();
+        previous->token = token;
+        if (!client->connectToRelay(base, room, token, name)) {
+            setStatus(client->statusText());
+            return false;
+        }
+        activate(id);
+        return true;
+    }
+    if (rooms_.size() >= maxRooms) {
+        setStatus(tr("You can be joined to six rooms at once. Leave one before adding another."));
+        return false;
+    }
+    auto *client = new RelayClient(allowLoopbackHttp_, this);
+    if (!client->connectToRelay(base, room, token, name)) {
+        setStatus(client->statusText());
+        client->deleteLater();
+        return false;
+    }
+    const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    rooms_.append(Room{id, base, room, token, client});
+    connect(client, &RelayClient::stateChanged, this, [this, client, id, room] {
+        emit roomListChanged();
+        emit connectionChanged(id, room, client->state());
+    });
+    connect(client, &RelayClient::incomingMessage, this, [this, client, id, room](
+                const QString &senderName, const QString &kind) {
+        if (selected_ != client) {
+            auto entry = std::find_if(rooms_.begin(), rooms_.end(),
+                                      [client](const Room &r) { return r.client == client; });
+            if (entry != rooms_.end() && entry->unread < 999) {
+                ++entry->unread;
+                emit roomListChanged();
+            }
+        }
+        emit incomingMessage(id, room, senderName, kind);
+    });
+    connect(client, &RelayClient::memberPresenceChanged, this, [this, id, room](
+                const QString &personName, bool online) {
+        emit memberPresenceChanged(id, room, personName, online);
+    });
+    connect(client, &RelayClient::incomingCall, this, [this, id, room](const QString &peerName) {
+        emit incomingCall(id, room, peerName);
+    });
+    connect(client, &RelayClient::groupCallStarted, this, [this, id, room] {
+        emit groupCallStarted(id, room);
+    });
+    activate(id);
+    return true;
+}
+
+bool RoomHub::activate(const QString &roomId) {
+    auto it = std::find_if(rooms_.begin(), rooms_.end(),
+                                 [&](const Room &r) { return r.id == roomId; });
+    if (it == rooms_.end()) return false;
+    setStatus({});
+    if (selected_ != it->client) {
+        clearInvite();
+        selected_ = it->client;
+        it->unread = 0;
+        emit activeChanged();
+        emit roomListChanged();
+    }
+    return true;
+}
+
+bool RoomHub::leave(const QString &roomId) {
+    const auto it = std::find_if(rooms_.begin(), rooms_.end(),
+                                 [&](const Room &r) { return r.id == roomId; });
+    if (it == rooms_.end()) return false;
+    RelayClient *client = it->client;
+    rooms_.erase(it);
+    if (revealedId_ == roomId) clearInvite();
+    if (selected_ == client) {
+        selected_ = rooms_.isEmpty() ? nullptr : rooms_.constLast().client;
+        if (selected_) rooms_.last().unread = 0;
+        emit activeChanged();
+    }
+    client->disconnect(this);
+    client->disconnectRelay();
+    client->deleteLater();
+    setStatus({});
+    emit roomListChanged();
+    return true;
+}
+
+void RoomHub::leaveAll() {
+    if (createReply_) {
+        auto *reply = createReply_.data();
+        createReply_.clear();
+        reply->disconnect(this);
+        reply->abort();
+        reply->deleteLater();
+        createBase_.clear();
+        createName_.clear();
+        createBuffer_.clear();
+        emit creatingChanged();
+    }
+    clearInvite();
+    const bool wasJoined = selected_ != nullptr;
+    selected_ = nullptr;
+    const auto previous = std::exchange(rooms_, QList<Room>{});
+    for (const auto &room : previous) {
+        room.client->disconnect(this);
+        room.client->disconnectRelay();
+        room.client->deleteLater();
+    }
+    setStatus({});
+    if (wasJoined) emit activeChanged();
+    if (!previous.isEmpty()) emit roomListChanged();
+}
+
+void RoomHub::setDisplayName(const QString &name) {
+    idle_->setDisplayName(name);
+    for (const auto &room : std::as_const(rooms_)) room.client->setDisplayName(name);
+    if (creating()) createName_ = name;
+}
+
+bool RoomHub::showInviteFor(const Room &room) {
+    inviteAddress_ = room.base.toString(QUrl::FullyEncoded);
+    inviteRoom_ = room.name;
+    inviteKey_ = room.token;
+    revealedId_ = room.id;
+    emit inviteChanged();
+    return true;
+}
+
+bool RoomHub::showInvite(const QString &roomId) {
+    const auto id = roomId.isEmpty() ? roomFor(active()) : roomId;
+    const auto it = std::find_if(rooms_.cbegin(), rooms_.cend(),
+                                 [&](const Room &room) { return room.id == id; });
+    if (it == rooms_.cend() || it->client->state() == QStringLiteral("rejected")) {
+        clearInvite();
+        return false;
+    }
+    return showInviteFor(*it);
+}
+
+void RoomHub::clearInvite() {
+    if (revealedId_.isEmpty()) return;
+    revealedId_.clear();
+    inviteAddress_.clear();
+    inviteRoom_.clear();
+    inviteKey_.clear();
+    emit inviteChanged();
+}
+
+void RoomHub::setStatus(const QString &status) {
+    if (statusText_ == status) return;
+    statusText_ = status;
+    emit statusTextChanged();
+}
+
+bool RoomHub::create(const QUrl &url, const QString &name) {
+    if (creating()) return false;
+    const auto base = normalizedBase(url);
+    if (base.isEmpty()) {
+        setStatus(tr("Enter the HTTPS address of a relay that supports room creation."));
+        return false;
+    }
+    if (rooms_.size() >= maxRooms) {
+        setStatus(tr("You can be joined to six rooms at once. Leave one before creating another."));
+        return false;
+    }
+
+    auto endpoint = base;
+    endpoint.setPath(QStringLiteral("/v1/rooms"));
+    QNetworkRequest request(endpoint);
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    request.setRawHeader("Accept", "application/json");
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+    request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
+    request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
+    request.setAttribute(QNetworkRequest::AuthenticationReuseAttribute, QNetworkRequest::Manual);
+    request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
+    request.setAttribute(QNetworkRequest::CacheSaveControlAttribute, false);
+    request.setTransferTimeout(createTimeoutMs);
+
+    clearInvite();
+    createBase_ = base;
+    createName_ = name;
+    createBuffer_.clear();
+    responseOversize_ = false;
+    auto *reply = network_.post(request, QByteArrayLiteral("{}"));
+    createReply_ = reply;
+    reply->setReadBufferSize(maxReplyBytes + 1);
+    emit creatingChanged();
+    setStatus(tr("Creating a private room…"));
+
+    connect(reply, &QNetworkReply::readyRead, this, [this, reply] {
+        if (createReply_ != reply) return;
+        createBuffer_.append(reply->read(maxReplyBytes - createBuffer_.size() + 1));
+        if (createBuffer_.size() > maxReplyBytes) {
+            responseOversize_ = true;
+            reply->abort();
+        }
+    });
+    connect(reply, &QNetworkReply::finished, this, [this, reply] { finishCreate(reply); });
+    // Transfer timeout alone can be extended by a trickle of bytes.
+    QTimer::singleShot(createTimeoutMs, reply, [this, reply] {
+        if (createReply_ == reply) reply->abort();
+    });
+    return true;
+}
+
+void RoomHub::finishCreate(QNetworkReply *reply) {
+    if (createReply_ != reply) return;
+    const auto base = std::exchange(createBase_, QUrl{});
+    const auto name = std::exchange(createName_, QString{});
+    const int http = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const auto error = reply->error();
+    if (!responseOversize_ && reply->bytesAvailable() > 0)
+        createBuffer_.append(reply->read(maxReplyBytes - createBuffer_.size() + 1));
+    const auto raw = std::exchange(createBuffer_, QByteArray{});
+    createReply_.clear();
+    reply->deleteLater();
+    emit creatingChanged();
+
+    if (responseOversize_ || raw.size() > maxReplyBytes) {
+        setStatus(tr("The relay returned an oversized room response."));
+        return;
+    }
+    if (http == 403 || http == 404 || http == 405 || http == 501) {
+        setStatus(tr("Room creation is unavailable on this relay. Ask the operator to enable it."));
+        return;
+    }
+    if (http == 429 || http == 503) {
+        setStatus(tr("The relay has reached its room or request limit. Try again later."));
+        return;
+    }
+    if (http >= 300 && http < 400) {
+        setStatus(tr("The relay redirected the request. Enter its final HTTPS address."));
+        return;
+    }
+    if (error == QNetworkReply::SslHandshakeFailedError) {
+        setStatus(tr("The relay’s HTTPS certificate could not be verified."));
+        return;
+    }
+    if (error != QNetworkReply::NoError || (http != 200 && http != 201)) {
+        setStatus(tr("Could not create the room. Check the relay address and connection."));
+        return;
+    }
+    const auto json = QJsonDocument::fromJson(raw).object();
+    const auto room = json.value(QStringLiteral("room")).toString();
+    const auto token = json.value(QStringLiteral("token")).toString();
+    if (!validInvite(room, token)) {
+        setStatus(tr("The relay returned an invalid room invite."));
+        return;
+    }
+    // A user could join the last free local slot during the create request. Never
+    // discard the invite the relay created: it can still be shared or joined later.
+    if (!join(base, room, token, name)) {
+        showInviteFor(Room{QStringLiteral("pending"), base, room, token, nullptr});
+        setStatus(tr("Room created. Leave one of your other rooms, then join with this invite."));
+        return;
+    }
+    showInvite();
+    setStatus(tr("Room created. Share the invite privately."));
+}

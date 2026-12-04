@@ -3,11 +3,12 @@ import base64
 import hashlib
 from http.client import HTTPConnection
 import json
+import struct
 from threading import Thread
 import unittest
 from uuid import uuid4
 
-from nearline_relay import MAX_ATTACHMENT, MAX_BODY, Relay, Server
+from nearline_relay import DYNAMIC_ROOM_LIMIT, MAX_ATTACHMENT, MAX_BODY, Relay, Server
 
 TOKEN = "room_" + "qZ8a" * 10
 KEY_A = "device_A_" + "V4gm" * 10
@@ -57,6 +58,19 @@ class RelayHttpTests(unittest.TestCase):
 
     def msg(self, to, **fields):
         return {"id": str(uuid4()), "to": to, "kind": "text", "text": "سلام Nearline"} | fields
+
+    def voice(self, identity, action="poll", *, status=200, tick=True, **extra):
+        if tick:
+            self.now += .15
+        request = {"room": "friends", "token": TOKEN, "id": identity,
+                   "key": KEY_A if identity == self.a else KEY_B, "action": action} | extra
+        code, reply = self.request("POST", "/v1/voice", request)
+        self.assertEqual(code, status, reply)
+        return reply
+
+    @staticmethod
+    def tone(sample, count=1920):
+        return base64.b64encode(struct.pack("<h", sample) * count).decode("ascii")
 
     def test_health_and_private_room(self):
         self.assertEqual(self.request("GET", "/healthz"), (200, {"ok": True}))
@@ -138,6 +152,106 @@ class RelayHttpTests(unittest.TestCase):
         reset = self.sync(self.b, (1 << 53) - 1)
         self.assertTrue(reset["cursorReset"])
         self.assertEqual([x["id"] for x in reset["messages"]], [sent["id"]])
+
+    def test_room_creation_opt_in_and_expiry(self):
+        self.assertEqual(self.request("POST", "/v1/rooms", {})[0], 403)
+        self.relay.allow_room_create = True
+        self.assertEqual(self.request("POST", "/v1/rooms", {"room": "friends"})[0], 400)
+        rooms = set()
+        for i in range(DYNAMIC_ROOM_LIMIT):
+            if i == 4:
+                # The reverse proxy's loopback source shares the small creation budget.
+                self.assertEqual(self.request("POST", "/v1/rooms", {}, {"Content-Type": "application/json",
+                                  "X-Forwarded-For": "192.0.2.4"})[0], 429)
+                self.now += 61
+            code, info = self.request("POST", "/v1/rooms", {})
+            self.assertEqual(code, 200, info)
+            self.assertNotIn(info["room"], rooms)
+            rooms.add(info["room"])
+            self.assertEqual(len(info["token"]), 43)
+            self.assertEqual(self.sync(self.a, room=info["room"], token=info["token"])["peers"], [])
+        self.now += 61
+        self.assertEqual(self.request("POST", "/v1/rooms", {})[0], 503)
+        self.now += 7201
+        self.relay.expire()
+        self.sync(self.a, room=info["room"], token=info["token"], status=403)
+        self.assertEqual(self.request("POST", "/v1/rooms", {})[0], 200)
+        self.assertEqual(self.sync(self.a)["peers"], [])
+
+    def test_direct_voice_consent_auth_and_disconnect(self):
+        self.voice(self.a, status=403)
+        self.sync(self.a)
+        self.sync(self.b, room="other", token=TOKEN[::-1])
+        self.voice(self.b, status=403)
+        self.voice(self.a, "dial", to=self.b, status=409)
+        self.sync(self.b)
+        self.voice(self.b, key=KEY_A, status=403)
+        dialed = self.voice(self.a, "dial", to=self.b)
+        self.assertEqual((dialed["state"], dialed["peerName"]), ("outgoing", "مینا"))
+        self.assertEqual(self.voice(self.a, pcm=self.tone(1000))["pcm"], "")
+        self.assertEqual(self.voice(self.b)["state"], "incoming")
+        self.assertEqual(self.voice(self.b, "accept")["pcm"], "")
+        self.assertEqual(self.voice(self.a)["state"], "active")
+        self.voice(self.a, pcm=self.tone(900))
+        self.assertEqual(self.voice(self.b, pcm=self.tone(-700))["pcm"], self.tone(900))
+        self.assertEqual(self.voice(self.a)["pcm"], self.tone(-700))
+        self.assertEqual(self.voice(self.b, "leave")["state"], "idle")
+        self.assertEqual(self.voice(self.a)["state"], "idle")
+        self.voice(self.b, "accept", status=409)
+
+    def test_group_voice_scoping_mixing_expiry_and_limit(self):
+        others = [str(uuid4()) for _ in range(3)]
+        for i in (self.a, self.b, *others):
+            self.sync(i)
+        started = self.voice(self.a, "join-group")
+        self.assertEqual((started["state"], started["mode"], started["participants"]), ("active", "group", []))
+        present = self.voice(self.b)
+        self.assertEqual((present["state"], present["groupActive"]), ("idle", True))
+        self.assertEqual(self.voice(self.b, "join-group")["state"], "active")
+        for i in others[:2]:
+            self.voice(i, "join-group")
+        self.voice(others[-1], "join-group", status=409)
+        self.voice(self.a, pcm=self.tone(18000))
+        self.voice(self.b, pcm=self.tone(18000))
+        self.assertEqual(self.voice(others[0])["pcm"], self.tone(32767))
+        self.assertEqual(self.voice(others[-1])["pcm"], "")
+        self.voice(self.a, pcm=self.tone(1000, 3201), status=400)
+        self.voice(self.a, pcm="YQ==", status=400)
+        self.voice(self.b, pcm=self.tone(200), tick=False)
+        self.voice(self.b, tick=False, status=429)
+        self.now += 1
+        self.assertEqual(self.voice(others[1])["pcm"], "")
+        self.now += 7
+        self.relay.expire()
+        self.sync(others[-1])
+        self.assertFalse(self.voice(others[-1])["groupActive"])
+
+    def test_sync_voice_alerts_are_targeted_and_clear(self):
+        idle = {"incoming": "", "peerName": "", "groupActive": False}
+        observer = str(uuid4())
+        self.assertEqual(self.sync(self.a)["voice"], idle)
+        self.sync(self.b)
+        self.sync(observer)
+        self.voice(self.a, "dial", to=self.b)
+        expected = self.sync(self.b)["voice"]
+        self.assertRegex(expected["incoming"], r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
+        self.assertNotEqual(expected["incoming"], self.a)
+        self.assertEqual((expected["peerName"], expected["groupActive"]), ("Saeed", False))
+        self.assertEqual(self.sync(self.b)["voice"], expected)
+        self.assertEqual(self.sync(self.a)["voice"], idle)
+        self.assertEqual(self.sync(observer)["voice"], idle)
+        self.assertEqual(self.sync(self.b, room="other", token=TOKEN[::-1])["voice"], idle)
+        self.voice(self.b, "accept")
+        self.assertEqual(self.sync(self.b)["voice"], idle)
+        self.voice(self.b, "leave")
+        self.now += 3
+        self.voice(self.a, "dial", to=self.b)
+        self.assertNotEqual(self.sync(self.b)["voice"]["incoming"], expected["incoming"])
+        self.voice(self.b, "decline")
+        self.voice(observer, "join-group")
+        self.assertEqual(self.sync(self.b)["voice"], idle | {"groupActive": True})
+        self.now += 7
+        self.assertEqual(self.sync(self.b)["voice"], idle)
 
 
 if __name__ == "__main__":

@@ -306,7 +306,8 @@ void PeerHub::receiveDiscovery() {
             if (found->sources.size() < 8) found->sources.insert(packet.senderAddress());
             continue;
         }
-        const bool changedPeer = !found->online || found->name != name;
+        const bool becameOnline = !found->online;
+        const bool changedPeer = becameOnline || found->name != name;
         if (changedPeer) {
             changed = true;
             if (candidate == selected_) selectionChanged = true;
@@ -319,6 +320,7 @@ void PeerHub::receiveDiscovery() {
         found->online = true;
         found->canAttach = json.value("attachments").toBool();
         found->seen = clock_.elapsed();
+        if (becameOnline) emit peerPresenceChanged(name, true);
     }
     if (changed) {
         emit peersChanged();
@@ -334,6 +336,7 @@ void PeerHub::expirePeers() {
         if (peer.online && clock_.elapsed() - peer.seen >= options_.expiryMs) {
             peer.online = false;
             changed = true;
+            emit peerPresenceChanged(peer.name, false);
         }
     }
     if (changed) {
@@ -393,6 +396,7 @@ bool PeerHub::recordMessage(const QString &peerId, const QString &messageId, con
     row["_sequence"] = ++sequence_;
     attachmentHistoryBytes_ += row.value("data").toString().size();
     it->messages.push_back(row);
+    if (!outgoing) emit incomingMessage(it->name, payload.value("kind").toString());
     pruneAttachments();
     if (selected_ == peerId) emit messagesChanged();
     return true;
@@ -406,6 +410,7 @@ void PeerHub::updateDelivery(const QString &peerId, const QString &messageId, co
         if (row.value("outgoing").toBool() && row.value("messageId").toString() == messageId) {
             row["delivery"] = delivery;
             entry = row;
+            if (delivery == QStringLiteral("failed")) emit deliveryFailed(it->name);
             if (selected_ == peerId) emit messagesChanged();
             break;
         }

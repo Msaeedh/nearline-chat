@@ -1,0 +1,86 @@
+#pragma once
+
+#include "relayclient.h"
+
+#include <QNetworkAccessManager>
+#include <QPointer>
+#include <QVariantList>
+
+class RoomHub final : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(RelayClient* active READ active NOTIFY activeChanged)
+    Q_PROPERTY(QVariantList roomList READ roomList NOTIFY roomListChanged)
+    Q_PROPERTY(bool creating READ creating NOTIFY creatingChanged)
+    Q_PROPERTY(QString statusText READ statusText NOTIFY statusTextChanged)
+    Q_PROPERTY(QString inviteAddress READ inviteAddress NOTIFY inviteChanged)
+    Q_PROPERTY(QString inviteRoom READ inviteRoom NOTIFY inviteChanged)
+    Q_PROPERTY(QString inviteKey READ inviteKey NOTIFY inviteChanged)
+
+public:
+    explicit RoomHub(QObject *parent = nullptr);
+    explicit RoomHub(bool allowLoopbackHttp, QObject *parent = nullptr);
+
+    RelayClient *active() const;
+    QVariantList roomList() const;
+    bool creating() const { return createReply_ != nullptr; }
+    QString statusText() const { return statusText_; }
+    QString inviteAddress() const { return inviteAddress_; }
+    QString inviteRoom() const { return inviteRoom_; }
+    QString inviteKey() const { return inviteKey_; }
+
+    Q_INVOKABLE bool join(const QUrl &url, const QString &room, const QString &token,
+                          const QString &name);
+    Q_INVOKABLE bool create(const QUrl &url, const QString &name);
+    Q_INVOKABLE bool activate(const QString &roomId);
+    Q_INVOKABLE bool leave(const QString &roomId);
+    Q_INVOKABLE void leaveAll();
+    Q_INVOKABLE void setDisplayName(const QString &name);
+    Q_INVOKABLE bool showInvite(const QString &roomId = {});
+    Q_INVOKABLE void clearInvite();
+
+signals:
+    void activeChanged();
+    void roomListChanged();
+    void creatingChanged();
+    void statusTextChanged();
+    void inviteChanged();
+    void incomingMessage(const QString &roomId, const QString &roomName, const QString &senderName,
+                         const QString &kind);
+    void connectionChanged(const QString &roomId, const QString &roomName, const QString &state);
+    void memberPresenceChanged(const QString &roomId, const QString &roomName,
+                               const QString &personName, bool online);
+    void incomingCall(const QString &roomId, const QString &roomName, const QString &peerName);
+    void groupCallStarted(const QString &roomId, const QString &roomName);
+
+private:
+    struct Room {
+        QString id;
+        QUrl base;
+        QString name;
+        QString token;
+        RelayClient *client;
+        int unread = 0;
+    };
+
+    QUrl normalizedBase(const QUrl &input) const;
+    QString roomFor(const RelayClient *client) const;
+    bool showInviteFor(const Room &room);
+    void finishCreate(QNetworkReply *reply);
+    void setStatus(const QString &status);
+
+    const bool allowLoopbackHttp_;
+    RelayClient *const idle_;
+    RelayClient *selected_ = nullptr;
+    QList<Room> rooms_;
+    QNetworkAccessManager network_;
+    QPointer<QNetworkReply> createReply_;
+    QUrl createBase_;
+    QString createName_;
+    QByteArray createBuffer_;
+    bool responseOversize_ = false;
+    QString statusText_;
+    QString inviteAddress_;
+    QString inviteRoom_;
+    QString inviteKey_;
+    QString revealedId_;
+};

@@ -32,6 +32,11 @@ public:
     QString selectedPeerName() const;
     QString statusText() const;
     QString state() const { return state_; }
+    // Native voice transport uses the same validated relay and member proof.
+    // These are intentionally not Qt properties, slots, or QML invokables.
+    QUrl voiceEndpoint() const;
+    QJsonObject voiceCredentials() const;
+
 
     Q_INVOKABLE bool connectToRelay(const QUrl &url, const QString &room, const QString &token,
                                     const QString &name);
@@ -48,6 +53,10 @@ signals:
     void selectedPeerChanged();
     void statusTextChanged();
     void stateChanged();
+    void incomingMessage(const QString &senderName, const QString &kind);
+    void memberPresenceChanged(const QString &personName, bool online);
+    void incomingCall(const QString &peerName);
+    void groupCallStarted();
 
 private:
     struct Peer {
@@ -91,4 +100,7 @@ private:
     int failures_ = 0;
     qint64 cursor_ = 0;
     QString sentId_;
+    QString incomingCallId_;
+    bool groupPresent_ = false;
+    bool hasVoiceRoster_ = false;
 };

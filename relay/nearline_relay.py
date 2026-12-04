@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Invite-only, bounded in-memory HTTP relay; run behind a local HTTPS proxy."""
 import argparse
+from array import array
 import base64
 import binascii
+from collections import deque
 from dataclasses import dataclass, field
 import hashlib
 import hmac
@@ -10,10 +12,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import re
+import secrets
 import socket
+import sys
 import threading
 import time
 import unicodedata
+from uuid import uuid4
 
 MAX_BODY = 8 * 1024 * 1024
 MAX_ATTACHMENT = 5 * 1024 * 1024
@@ -30,6 +35,20 @@ MESSAGE_TTL = 10 * 60
 MEMBER_TTL = 20 * 60
 PRESENCE_TTL = 10
 MIN_SYNC_INTERVAL = 0.6
+DYNAMIC_ROOM_LIMIT = 8
+ROOM_IDLE_TTL = 2 * 60 * 60
+ROOM_MAX_TTL = 24 * 60 * 60
+ROOM_CREATE_WINDOW = 60
+ROOM_CREATE_LIMIT = 6
+ROOM_CREATE_SOURCE_LIMIT = 4
+MAX_VOICE_PCM = 6400
+MAX_VOICE_BODY = 10 * 1024
+MAX_GROUP_PEOPLE = 4
+VOICE_POLL_MIN = 0.055
+VOICE_OFFER_TTL = 25
+VOICE_PRESENCE_TTL = 6
+VOICE_FRAME_TTL = 0.65
+VOICE_DIAL_INTERVAL = 2
 ROOM_RE = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{32,128}\Z")
 ID_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
@@ -100,6 +119,60 @@ class Draft:
 
 
 @dataclass
+class VoiceCall:
+    mode: str
+    participants: dict
+    created: float
+    caller: str = ""
+    active: bool = False
+    audio: dict = field(default_factory=dict)
+    offer_id: str = field(default_factory=lambda: str(uuid4()))
+
+    def remove(self, identity):
+        self.participants.pop(identity, None)
+        self.audio = {pair: stream for pair, stream in self.audio.items() if identity not in pair}
+        if self.mode == "direct":
+            self.participants.clear()
+            self.audio.clear()
+
+    @staticmethod
+    def trim_stream(stream, now):
+        while stream and now - stream[0][0] >= VOICE_FRAME_TTL:
+            stream.popleft()
+
+    def send(self, sender, raw, now):
+        for recipient in self.participants:
+            if recipient != sender:
+                stream = self.audio.setdefault((recipient, sender), deque(maxlen=2))
+                self.trim_stream(stream, now)
+                stream.append((now, raw))
+
+    def receive(self, recipient, now):
+        sources = []
+        for sender in self.participants:
+            stream = self.audio.get((recipient, sender))
+            if not stream:
+                continue
+            self.trim_stream(stream, now)
+            if stream:
+                # Bound queued audio delay; consume at most one frame per exchange.
+                sources.append(stream.popleft()[1])
+        if not sources:
+            return ""
+        if len(sources) == 1:
+            return base64.b64encode(sources[0]).decode("ascii")
+        tracks = [array("h", raw) for raw in sources]
+        if sys.byteorder != "little":
+            for samples in tracks:
+                samples.byteswap()
+        mixed = array("h", (max(-32768, min(32767, sum(track[i] for track in tracks if i < len(track))))
+                             for i in range(max(map(len, tracks)))))
+        if sys.byteorder != "little":
+            mixed.byteswap()
+        return base64.b64encode(mixed.tobytes()).decode("ascii")
+
+
+@dataclass
 class Room:
     secret_hash: bytes
     seq: int
@@ -107,6 +180,11 @@ class Room:
     queue: list = field(default_factory=list)
     recent: dict = field(default_factory=dict)
     queue_size: int = 0
+    created: float = None
+    touched: float = None
+    calls: list = field(default_factory=list)
+    last_voice_request: dict = field(default_factory=dict)
+    last_dial: dict = field(default_factory=dict)
 
     def trim(self, now, member=None, cursor=0):
         self.members = {k: v for k, v in self.members.items() if now - v.seen < MEMBER_TTL}
@@ -114,21 +192,174 @@ class Room:
         self.queue = [m for m in self.queue if now - m.added < MESSAGE_TTL
                       and not (m.value["to"] == member and m.value["seq"] <= cursor)]
         self.queue_size = sum(m.size for m in self.queue)
+        self.last_voice_request = {i: t for i, t in self.last_voice_request.items() if i in self.members}
+        self.last_dial = {i: t for i, t in self.last_dial.items() if i in self.members}
+        for call in self.calls:
+            if not call.active:
+                if now - call.created >= VOICE_OFFER_TTL:
+                    call.remove(call.caller)
+                elif call.caller not in self.members or now - call.participants[call.caller] >= VOICE_PRESENCE_TTL:
+                    call.remove(call.caller)
+                continue
+            for identity, last_seen in list(call.participants.items()):
+                if identity not in self.members or now - last_seen >= VOICE_PRESENCE_TTL:
+                    call.remove(identity)
+            for pair, stream in list(call.audio.items()):
+                call.trim_stream(stream, now)
+                if not stream:
+                    del call.audio[pair]
+        self.calls = [call for call in self.calls if call.participants]
+
+    def find_call(self, identity):
+        return next((call for call in self.calls if identity in call.participants), None)
+
+    def group_call(self):
+        return next((call for call in self.calls if call.mode == "group"), None)
 
 
 class Relay:
-    def __init__(self, config, clock=time.monotonic):
+    def __init__(self, config, clock=time.monotonic, *, allow_room_create=False):
         start = time.time_ns() // 1_000_000 * 1024
         self.rooms = {name: Room(digest(token), start) for name, token in config.items()}
         self.clock = clock
         self.lock = threading.Lock()
         self.unknown = bytes(32)
+        self.allow_room_create = allow_room_create
+        self.creations = deque()
+
+    def trim_rooms(self, now):
+        for name, room in list(self.rooms.items()):
+            if room.created is not None and (now - room.created >= ROOM_MAX_TTL or now - room.touched >= ROOM_IDLE_TTL):
+                del self.rooms[name]
+            else:
+                room.trim(now)
 
     def expire(self):
         with self.lock:
             now = self.clock()
-            for room in self.rooms.values():
-                room.trim(now)
+            self.trim_rooms(now)
+
+    def authenticate_room(self, room, token, now):
+        r = self.rooms.get(room)
+        if r and r.created is not None and (now - r.created >= ROOM_MAX_TTL or now - r.touched >= ROOM_IDLE_TTL):
+            del self.rooms[room]
+            r = None
+        match = hmac.compare_digest(digest(token), r.secret_hash if r else self.unknown)
+        if not r or not match:
+            raise RequestError(403, "Invalid room or invite token")
+        return r
+
+    def create_room(self, body, source):
+        if not self.allow_room_create:
+            raise RequestError(403, "This relay does not allow room creation")
+        if not isinstance(body, dict) or body:
+            raise RequestError(400, "Expected an empty JSON object")
+        with self.lock:
+            now = self.clock()
+            while self.creations and now - self.creations[0][0] >= ROOM_CREATE_WINDOW:
+                self.creations.popleft()
+            if (len(self.creations) >= ROOM_CREATE_LIMIT
+                    or sum(previous == source for _, previous in self.creations) >= ROOM_CREATE_SOURCE_LIMIT):
+                raise RequestError(429, "Too many new rooms. Try again shortly.")
+            self.trim_rooms(now)
+            if sum(r.created is not None for r in self.rooms.values()) >= DYNAMIC_ROOM_LIMIT:
+                raise RequestError(503, "This relay has reached its temporary room limit")
+            room = "room-" + secrets.token_urlsafe(12)
+            while room in self.rooms:
+                room = "room-" + secrets.token_urlsafe(12)
+            token = secrets.token_urlsafe(32)
+            start = time.time_ns() // 1_000_000 * 1024
+            self.rooms[room] = Room(digest(token), start, created=now, touched=now)
+            self.creations.append((now, source))
+            return {"room": room, "token": token}
+
+    def voice(self, body):
+        if not isinstance(body, dict):
+            raise RequestError(400, "Expected a JSON object")
+        room, token, identity, key, action = (body.get(k) for k in ("room", "token", "id", "key", "action"))
+        target = body.get("to", "")
+        audio = body.get("pcm", "")
+        if (not checked(room, ROOM_RE) or not checked(token, TOKEN_RE)
+                or not checked(identity, ID_RE) or not checked(key, TOKEN_RE)
+                or action not in ("poll", "dial", "accept", "decline", "join-group", "leave")
+                or not isinstance(audio, str) or len(audio) > ((MAX_VOICE_PCM + 2) // 3) * 4
+                or (action == "dial" and (not checked(target, ID_RE) or target == identity))
+                or (action != "dial" and target != "")
+                or (action != "poll" and audio)):
+            raise RequestError(400, "Invalid voice request")
+        try:
+            raw = base64.b64decode(audio, validate=True)
+        except (ValueError, binascii.Error):
+            raise RequestError(400, "Invalid voice frame") from None
+        if len(raw) % 2 or len(raw) > MAX_VOICE_PCM or base64.b64encode(raw).decode("ascii") != audio:
+            raise RequestError(400, "Invalid voice frame")
+        with self.lock:
+            now = self.clock()
+            r = self.authenticate_room(room, token, now)
+            r.trim(now)
+            member = r.members.get(identity)
+            if (not member or now - member.seen >= PRESENCE_TTL
+                    or not hmac.compare_digest(digest(key), member.key_hash)):
+                raise RequestError(403, "Join the room before using voice")
+            if now - r.last_voice_request.get(identity, float("-inf")) < VOICE_POLL_MIN:
+                raise RequestError(429, "Voice requests are too frequent")
+            r.last_voice_request[identity] = now
+            call = r.find_call(identity)
+            if action == "dial":
+                peer = r.members.get(target)
+                if not peer or now - peer.seen >= PRESENCE_TTL:
+                    raise RequestError(409, "That person is offline")
+                if call or r.find_call(target):
+                    raise RequestError(409, "Someone is already in a call")
+                if now - r.last_dial.get(identity, float("-inf")) < VOICE_DIAL_INTERVAL:
+                    raise RequestError(429, "Wait a moment before calling again")
+                r.last_dial[identity] = now
+                call = VoiceCall("direct", {identity: now, target: now}, now, caller=identity)
+                r.calls.append(call)
+            elif action in ("accept", "decline"):
+                if not call or call.mode != "direct" or call.active or call.caller == identity:
+                    raise RequestError(409, "This invitation is no longer available")
+                if action == "accept":
+                    call.active = True
+                    call.participants = dict.fromkeys(call.participants, now)
+                else:
+                    call.remove(identity)
+                    r.calls.remove(call)
+                    call = None
+            elif action == "join-group":
+                if call and call.mode != "group":
+                    raise RequestError(409, "Leave the direct call before joining group voice")
+                if not call:
+                    call = r.group_call()
+                    if not call:
+                        call = VoiceCall("group", {}, now, active=True)
+                        r.calls.append(call)
+                    if len(call.participants) >= MAX_GROUP_PEOPLE:
+                        raise RequestError(409, "Group voice is full")
+                    call.participants[identity] = now
+            elif action == "leave":
+                if call:
+                    call.remove(identity)
+                    if not call.participants:
+                        r.calls.remove(call)
+                    call = None
+            pcm = ""
+            if not call:
+                state = "idle"
+                mode = ""
+                others = []
+            else:
+                call.participants[identity] = now
+                mode = call.mode
+                state = ("active" if call.active else "outgoing" if identity == call.caller else "incoming")
+                others = [{"id": i, "name": r.members[i].name} for i in call.participants
+                          if i != identity and i in r.members]
+                if call.active:
+                    if raw:
+                        call.send(identity, raw, now)
+                    pcm = call.receive(identity, now)
+            return {"state": state, "mode": mode, "peerName": (others[0]["name"] if others and mode == "direct" else ""),
+                    "participants": others, "groupActive": r.group_call() is not None, "pcm": pcm}
 
     def sync(self, body):
         if not isinstance(body, dict):
@@ -142,10 +373,10 @@ class Relay:
                 or type(cursor) is not int or not 0 <= cursor <= MAX_CURSOR
                 or not isinstance(outgoing, list) or len(outgoing) > MAX_OUTBOX):
             raise RequestError(400, "Invalid sync request")
-        r = self.rooms.get(room)
-        match = hmac.compare_digest(digest(token), r.secret_hash if r else self.unknown)
-        if not r or not match:
-            raise RequestError(403, "Invalid room or invite token")
+        # Reject unauthenticated participants before decoding large attachments.
+        # Do not keep the lock during this potentially expensive validation.
+        with self.lock:
+            self.authenticate_room(room, token, self.clock())
         key_hash = digest(key)
         out = [parse_item(msg, identity) for msg in outgoing]
         if len({msg["id"] for msg in out}) != len(out):
@@ -153,6 +384,7 @@ class Relay:
 
         with self.lock:
             now = self.clock()
+            r = self.authenticate_room(room, token, now)
             # A process restart can invalidate an old cursor. An ahead-of-server
             # cursor must never delete queued data or skip everyone else's sync.
             reset = cursor > r.seq
@@ -168,6 +400,8 @@ class Relay:
                 raise RequestError(503, "This room has reached its device limit")
             r.trim(now, identity, cursor)
             r.members[identity] = Member(key_hash, name.strip(), now)
+            if r.created is not None:
+                r.touched = now
             accepted, rejected = [], []
             for item in out:
                 rid = item["to"]
@@ -205,8 +439,13 @@ class Relay:
                     pending.append({k: v for k, v in m.value.items() if k != "to"})
             peers = [{"id": peerid, "name": peer.name, "online": now - peer.seen < PRESENCE_TTL}
                      for peerid, peer in r.members.items() if peerid != identity]
+            call = r.find_call(identity)
+            inbound = call and call.mode == "direct" and not call.active and call.caller != identity
+            voice = {"incoming": call.offer_id if inbound else "",
+                     "peerName": r.members[call.caller].name if inbound else "",
+                     "groupActive": r.group_call() is not None}
             return {"peers": peers, "messages": pending, "cursor": through, "cursorReset": reset,
-                    "accepted": accepted, "rejected": rejected}
+                    "accepted": accepted, "rejected": rejected, "voice": voice}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -221,7 +460,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, {"error": "Not found"})
 
     def do_POST(self):
-        if self.path != "/v1/sync":
+        if self.path not in ("/v1/sync", "/v1/rooms", "/v1/voice"):
             self.reply(404, {"error": "Not found"})
             return
         try:
@@ -229,8 +468,9 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("Transfer-Encoding") or len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,12}", lengths[0]):
                 raise RequestError(400, "Invalid content length")
             length = int(lengths[0])
-            if not 0 < length <= MAX_BODY:
-                raise RequestError(413, "Request exceeds 8 MiB")
+            limit = MAX_BODY if self.path == "/v1/sync" else MAX_VOICE_BODY if self.path == "/v1/voice" else 1024
+            if not 0 < length <= limit:
+                raise RequestError(413, "Request exceeds this endpoint's size limit")
             if self.headers.get_content_type() != "application/json":
                 raise RequestError(415, "Expected application/json")
             raw = self.rfile.read(length)
@@ -240,7 +480,15 @@ class Handler(BaseHTTPRequestHandler):
                 payload = json.loads(raw.decode("utf-8"))
             except (UnicodeError, ValueError, RecursionError):
                 raise RequestError(400, "Invalid JSON") from None
-            self.reply(200, self.server.relay.sync(payload))
+            if self.path == "/v1/voice":
+                result = self.server.relay.voice(payload)
+            elif self.path == "/v1/rooms":
+                # Trust socket metadata only. For loopback proxy deployments, the
+                # per-source ceiling is shared, not bypassable with a fake XFF.
+                result = self.server.relay.create_room(payload, self.client_address[0])
+            else:
+                result = self.server.relay.sync(payload)
+            self.reply(200, result)
         except RequestError as exc:
             self.reply(exc.status, {"error": str(exc)})
         except (TimeoutError, ConnectionError):
@@ -309,11 +557,11 @@ class Server(ThreadingHTTPServer):
             self.slots.release()
 
 
-def load_config(path):
+def load_config(path, allow_empty=False):
     if path.stat().st_size > 8192:
         raise ValueError("configuration exceeds 8 KiB")
     entries = json.loads(path.read_text(encoding="utf-8"))
-    if (not isinstance(entries, dict) or not 1 <= len(entries) <= MAX_ROOMS
+    if (not isinstance(entries, dict) or not (0 if allow_empty else 1) <= len(entries) <= MAX_ROOMS
             or not all(checked(k, ROOM_RE) and checked(v, TOKEN_RE) for k, v in entries.items())
             or len(set(entries.values())) != len(entries)):
         raise ValueError("provide 1–8 named rooms with distinct 32–128 character URL-safe tokens")
@@ -324,14 +572,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True, help="private JSON room-to-token mapping")
     parser.add_argument("--port", type=int, default=8765, help="loopback TCP port (default: 8765)")
+    parser.add_argument("--allow-room-create", action="store_true",
+                        help="allow anyone on this relay to create a private temporary room")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("port must be 1–65535")
     try:
-        config = load_config(args.config)
+        config = load_config(args.config, allow_empty=args.allow_room_create)
     except (OSError, ValueError, RecursionError):
         parser.error("cannot read private room config; expected a JSON object of valid room/token pairs")
-    with Server(("127.0.0.1", args.port), Relay(config)) as server:
+    with Server(("127.0.0.1", args.port), Relay(config, allow_room_create=args.allow_room_create)) as server:
         print(f"Nearline relay listening on 127.0.0.1:{args.port}", flush=True)
         try:
             server.serve_forever()

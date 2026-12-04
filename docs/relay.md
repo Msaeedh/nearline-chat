@@ -35,7 +35,25 @@ These commands assume a Debian/Ubuntu-style server with Python 3, systemd, and C
    curl --fail https://chat.example.com/healthz
    ```
 
-   A healthy relay replies `{"ok":true}`. If you already terminate HTTPS with another proxy, keep the relay accessible only on loopback and forward `/v1/sync` and `/healthz` to it. Do not send room tokens over public plaintext HTTP.
+   A healthy relay replies `{"ok":true}`. If you already terminate HTTPS with another proxy, keep the relay accessible only on loopback and forward `/v1/sync`, `/v1/voice`, `/v1/rooms`, and `/healthz` to it. Do not send room tokens over public plaintext HTTP.
+
+## Let anyone create a private room in the app
+
+Relay operators can enable self-service room creation. It is off by default, since it is an unauthenticated, capacity-limited action on the server. Once enabled, **anyone who can reach the relay can create a room**; they still need the random invite key to join somebody else's room. Rooms are not listed publicly.
+
+1. If you already run Nearline's relay, install the new `relay/nearline_relay.py` over the previous script, and update your proxy to include the new paths above. Do not overwrite your existing `rooms.json`. Validate and reload the proxy.
+2. Run `sudo systemctl edit nearline-relay` and add a service override:
+
+   ```ini
+   [Service]
+   ExecStart=
+   ExecStart=/usr/bin/python3 -B /opt/nearline/nearline_relay.py --config /etc/nearline/rooms.json --allow-room-create
+   ```
+
+   Restart with `sudo systemctl restart nearline-relay`. If you only want self-service rooms, `rooms.json` may contain an empty object (`{}`) with this option.
+3. In the app, enter that relay's HTTPS address in **Settings → Connection** and use **Create room**. Share the generated room ID and key only with people you want to invite, along with the relay address. Other people enter those three values and select **Join room**.
+
+Created rooms are temporary: the relay holds at most eight, separate from configured rooms. A temporary room expires after two hours without a client sync, after 24 hours at most, or when the relay restarts. Relay creation is limited to six requests per minute globally and four per actual socket source. A default loopback proxy shares the latter limit across all visitors; a forwarded IP header does not override it. Use a configured room for a long-lived invite, and enable self-service only on a relay you are prepared to operate.
 
 ## Connect the apps
 
@@ -43,12 +61,18 @@ Open Internet mode and enter the relay URL, room name, and invite token once. Fo
 
 If both devices are connected but cannot see each other, check that they use the same room and server, the exact invite token, and that both are in Internet mode. If HTTPS fails, check the domain's DNS/certificate and `/healthz` from the client network. Guest Wi-Fi isolation affects Nearby mode, not the hosted relay.
 
+## Voice calls
+
+Voice calls require an updated app and relay, and both apps must be open in the same **Internet** room. Choose an online person and call them; their microphone is used only after they accept and grant permission. **Group voice** is a joinable call inside the room for up to four people, not a call that rings every room member. Participants can mute or leave; group voice ends when all participants leave. The relay discards old audio frames instead of queuing them for later playback.
+
+Use headphones if you hear echo. This preview uses short mono audio frames over HTTPS and does not provide acoustic echo cancellation, noise suppression, or background calls. A nearby VPS will usually give better latency than a distant one. Voice is not end-to-end encrypted; the relay handles audio in memory and does not record it.
+
 ## Privacy and limits
 
 - HTTPS protects the device-to-relay connection. This is **not end-to-end encryption**: the server operator can inspect message content, files and voice notes. Do not share the invite in public or use the preview for sensitive conversations.
 - The room token grants room access, not an individual account. Remove unknown participants by rotating the invite and sharing its replacement privately. Relay identity is local to the running app and doesn't provide a durable account.
 - The relay writes no chat history to disk. Unfetched messages expire after about ten minutes or on server restart. A successfully synced cursor lets the relay remove earlier fetched messages. After sufficiently long backgrounding or an app restart, delivery is not guaranteed. There are no push notifications; presence is approximate.
-- Small private groups only: eight configured rooms, sixteen remembered devices per room, a 5 MiB limit per attachment and explicit queue/request limits. A server-accepted message is not a read receipt. If a recipient is unknown or a room is saturated, a message is not accepted. Max size, expiry and rate limits protect server resources.
+- Small private groups only: eight configured rooms plus eight temporary rooms if enabled, sixteen remembered devices per room, four participants per voice group, a 5 MiB limit per attachment and explicit queue/request limits. A server-accepted message is not a read receipt. If a recipient is unknown or a room is saturated, a message is not accepted. Max size, expiry and rate limits protect server resources.
 
 ## Local verification and operator notes
 

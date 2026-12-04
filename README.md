@@ -18,6 +18,7 @@ On the same Wi-Fi, Nearline finds other people automatically. Nobody has to host
 
 | Version | Changes |
 | --- | --- |
+| **v0.4.0** | Private room creation, six joined rooms, QR invites, direct and group Internet voice, and a notification center. |
 | [**v0.3.1 preview**](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.3.1) | Corrects the native-library layout in the Android APK; CI verified the released APK installs and opens on an Android 15 emulator. |
 | [**v0.3.0 preview**](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.3.0) | Custom Nearline launcher icon for Android and Windows. This Android preview uses debug signing, not a permanent key. |
 | [**v0.2.0**](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.2.0) | Voice notes and file sharing, invite-only Internet rooms with reconnect, an Android keyboard-aware composer, and expanded connection, appearance, and chat settings. [Server setup](docs/relay.md). |
@@ -26,11 +27,15 @@ On the same Wi-Fi, Nearline finds other people automatically. Nobody has to host
 
 ## See it in action
 
+| Joined Internet rooms | Notification center |
+| --- | --- |
+| <img src="docs/nearline-v040-rooms.png" alt="Two joined Nearline rooms with Open, Invite, and Leave controls" width="275"> | <img src="docs/nearline-v040-alerts.png" alt="Nearline notification center with connection, incoming call, and message events" width="275"> |
+
 | Compact chat · Files and voice | Compact settings · Appearance |
 | --- | --- |
 | <img src="docs/nearline-v020-chat.png" alt="Nearline Chat at phone width, with file and voice buttons in the composer" width="275"> | <img src="docs/nearline-v020-settings.png" alt="Nearline settings at phone width with Appearance, Connection and Chat pages" width="275"> |
 
-Captured from the running app with a real local conversation at phone width. These are Linux Qt layout captures, not Android device screenshots. [See the original desktop view](docs/nearline-desktop.png).
+Captured from the running app at phone width with demo rooms, alerts, and a real local conversation. These are Linux Qt layout captures, not Android device screenshots. [See the original desktop view](docs/nearline-desktop.png).
 
 ## Get started
 
@@ -47,6 +52,16 @@ If nobody appears, check that Nearline is open on both devices, that they're on 
 In **Settings**, choose **Internet** and use the same HTTPS relay address, room, and private room key on both devices. A friend can join from another Wi-Fi network or mobile data. An administrator sets up the relay once; chat participants don't configure addresses, port forwarding, or firewalls.
 
 The client reconnects with backoff while open. A relay acceptance means the server has accepted the message, not that the recipient has read it. This is not a permanent mailbox: relay messages are kept temporarily in memory, and Android background delivery is not supported. See [server setup and troubleshooting](docs/relay.md). This repository includes the relay software; it does not operate a public relay.
+
+### Rooms, calls, and invites
+
+- **Create a room:** In **Settings → Connection**, enter an updated relay's HTTPS address and choose **Create room**. Everyone can create invite-only rooms once the relay operator enables self-service. The relay does not list private rooms publicly.
+- **Join and switch:** Join with the server, room ID, and key, or paste a private invite. Stay joined to up to **six** rooms while Nearline is running. Use **Rooms** to switch, share, or leave. Usable membership and invites are session-only.
+- **Share:** Open the selected room's invite to show its QR code or copy the invite link. If your phone's camera opens Nearline, review the relay and tap **Join room**. If it only shows the text, copy it into the invite field. The QR contains the key, so share it privately. See [QR invite tips](docs/invites.md).
+- **Call:** Call an online person in an Internet room or join that room's **Group voice** (up to **four** participants). Only one live call can run at a time. Calls use the microphone after you choose to join or accept and grant permission. On Android calls end when Nearline goes into the background. Headphones are recommended.
+- **Notifications:** The bell shows new messages, files, voice notes, calls, room activity, and connection status across your joined rooms. Optional Android system alerts work while Nearline is running. This is not background push, and system alerts omit message contents and invite keys.
+
+Room creation and calls require the relay to be [updated and configured](docs/relay.md). This repository does not run a public relay. Voice is transported over HTTPS to the relay, not end-to-end encrypted.
 
 ## What’s in this version
 
@@ -67,7 +82,7 @@ cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-If CMake can’t locate Qt, set `CMAKE_PREFIX_PATH` to the Qt installation for your compiler. Tests cover local peer discovery, bidirectional messages, delivery acknowledgments, bounds, and a real offscreen Qt Quick window.
+If CMake can’t locate Qt, set `CMAKE_PREFIX_PATH` to the Qt installation for your compiler. Tests cover LAN messages, delivery acknowledgments, relay reconnect, simultaneous rooms, voice call state, QR encoding, and an offscreen Qt Quick window. Android preview CI additionally installs and opens the exact ARM64 APK on an Android 15 emulator.
 
 | Path | Responsibility |
 | --- | --- |
