@@ -8,17 +8,17 @@ On the same Wi-Fi, Nearline finds other people automatically. Nobody has to host
 
 ## Downloads and release history
 
-**Recommended: v0.3.1 preview.** This is the build with the Android startup fix. The released APK was installed and opened in CI on an Android 15 emulator.
+**Recommended: v0.4.0 preview.** This release adds Internet voice calls, multiple rooms, private QR invites, and a notification center. The released APK was installed and opened in CI on an Android 15 emulator.
 
-- [Download Android ARM64 APK](https://github.com/Msaeedh/nearline-chat/releases/download/v0.3.1/NearlineChat-v0.3.1-android-arm64-preview.apk)
-- [Download Windows x64 portable ZIP](https://github.com/Msaeedh/nearline-chat/releases/download/v0.3.1/NearlineChat-v0.3.1-windows-x64.zip)
-- [Release notes and checksums](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.3.1) · [Build pipeline](https://github.com/Msaeedh/nearline-chat/actions/runs/47371213362)
+- [Download Android ARM64 APK](https://github.com/Msaeedh/nearline-chat/releases/download/v0.4.0/NearlineChat-v0.4.0-android-arm64-preview.apk)
+- [Download Windows x64 portable ZIP](https://github.com/Msaeedh/nearline-chat/releases/download/v0.4.0/NearlineChat-v0.4.0-windows-x64.zip)
+- [Release notes and checksums](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.4.0) · [Build pipeline](https://github.com/Msaeedh/nearline-chat/actions/runs/47385430587)
 
-[Browse older releases](https://github.com/Msaeedh/nearline-chat/releases). GitHub’s “Latest” label excludes previews, so use the links above for this fix.
+[Browse older releases](https://github.com/Msaeedh/nearline-chat/releases). GitHub’s “Latest” label excludes previews, so use the links above for the newest build.
 
 | Version | Changes |
 | --- | --- |
-| **v0.4.0** | Private room creation, six joined rooms, QR invites, direct and group Internet voice, and a notification center. |
+| [**v0.4.0 preview**](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.4.0) | Private room creation, six joined rooms, QR invites, direct and group Internet voice, and a notification center. |
 | [**v0.3.1 preview**](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.3.1) | Corrects the native-library layout in the Android APK; CI verified the released APK installs and opens on an Android 15 emulator. |
 | [**v0.3.0 preview**](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.3.0) | Custom Nearline launcher icon for Android and Windows. This Android preview uses debug signing, not a permanent key. |
 | [**v0.2.0**](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.2.0) | Voice notes and file sharing, invite-only Internet rooms with reconnect, an Android keyboard-aware composer, and expanded connection, appearance, and chat settings. [Server setup](docs/relay.md). |
