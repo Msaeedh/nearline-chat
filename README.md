@@ -8,7 +8,13 @@ On the same Wi-Fi, Nearline finds other people automatically. Nobody has to host
 
 ## Downloads and release history
 
-[**Download the latest stable version**](https://github.com/Msaeedh/nearline-chat/releases/latest). Open **Assets** for the Android ARM64 APK, Windows x64 ZIP, or the SHA-256 files.
+**Recommended: v0.3.1 preview.** This is the build with the Android startup fix. The released APK was installed and opened in CI on an Android 15 emulator.
+
+- [Download Android ARM64 APK](https://github.com/Msaeedh/nearline-chat/releases/download/v0.3.1/NearlineChat-v0.3.1-android-arm64-preview.apk)
+- [Download Windows x64 portable ZIP](https://github.com/Msaeedh/nearline-chat/releases/download/v0.3.1/NearlineChat-v0.3.1-windows-x64.zip)
+- [Release notes and checksums](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.3.1) · [Build pipeline](https://github.com/Msaeedh/nearline-chat/actions/runs/47371213362)
+
+[Browse older releases](https://github.com/Msaeedh/nearline-chat/releases). GitHub’s “Latest” label excludes previews, so use the links above for this fix.
 
 | Version | Changes |
 | --- | --- |
@@ -28,11 +34,11 @@ Captured from the running app with a real local conversation at phone width. The
 
 ## Get started
 
-1. Download the build for your device from [Releases](https://github.com/Msaeedh/nearline-chat/releases).
+1. Download the build for your device from [Downloads and release history](#downloads-and-release-history).
 2. Open Nearline on two devices connected to the same Wi-Fi or LAN. Pick display names you’ll recognize.
 3. Choose a person and send a text, attach a file, or record a voice note. Voice notes are drafts until you send them. Open **Settings** to customize appearance, motion, and the keyboard.
 
-On Windows, extract the **x64 ZIP** before opening the executable. On Android, install the **arm64 APK** on a device you control; Android may ask you to allow installation from the app that opened the file. GitHub APKs are sideloaded, not distributed through Google Play. Once you install a release signed with the permanent Nearline key, later releases signed by that same key can install over it. If you have the older debug-signed v0.2.0 or earlier, uninstall it once before installing the first permanently signed release; that clears its local settings.
+On Windows, extract the **x64 ZIP** before opening the executable. On Android, install the **arm64 APK** on a device you control; Android may ask you to allow installation from the app that opened the file. GitHub APKs are sideloaded, not distributed through Google Play. If Android refuses to update a previously installed debug preview, uninstall the old preview and then install the new one. Uninstalling clears Nearline’s local settings.
 
 If nobody appears, check that Nearline is open on both devices, that they're on the same trusted private network, and that your network allows devices to see each other. Guest Wi-Fi often blocks this. On Windows, if asked, allow access on **Private networks** only. Reopen or refresh the nearby list after changing networks.
 
