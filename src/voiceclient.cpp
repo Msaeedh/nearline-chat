@@ -12,7 +12,7 @@
 #include <QNetworkRequest>
 #include <QNetworkProxy>
 #include "privatehost.h"
-#include <QPermissions>
+#include "microphoneaccess.h"
 
 #include <algorithm>
 #include <cstring>
@@ -350,32 +350,48 @@ void VoiceClient::preparePlayback() {
     }
 }
 
+void VoiceClient::openMicrophoneSettings() {
+    if (!MicrophoneAccess::openSettings()) {
+        mediaNotice_ = tr("Open system Settings, choose Nearline, and allow microphone access. You can still listen.");
+        emit changed();
+    }
+}
+
+void VoiceClient::retryMicrophone() {
+    if (state_ != active || suspended_ || !intended_ || muted_ || permissionPending_) return;
+    captureUnavailable_ = microphoneNeedsSettings_ = false;
+    mediaNotice_.clear();
+    prepareCapture();
+    emit changed();
+}
+
 void VoiceClient::prepareCapture() {
     if (source_ || permissionPending_ || captureUnavailable_ || muted_ || !intended_ || !qGuiApp) return;
-    const QMicrophonePermission permission;
-    const auto status = qGuiApp->checkPermission(permission);
-    if (status == Qt::PermissionStatus::Undetermined) {
-        permissionPending_ = true;
-        const auto epoch = generation_;
-        qGuiApp->requestPermission(permission, this, [this, epoch](const QPermission &result) {
-            if (epoch != generation_) return;
-            permissionPending_ = false;
-            if (state_ != active || suspended_ || !intended_ || muted_) return;
-            if (result.status() == Qt::PermissionStatus::Granted) prepareCapture();
-            else {
-                captureUnavailable_ = true;
-                mediaNotice_ = tr("Microphone permission denied. You can still listen.");
-                emit changed();
-            }
-        });
-        return;
-    }
-    if (status == Qt::PermissionStatus::Denied) {
-        captureUnavailable_ = true;
-        mediaNotice_ = tr("Microphone permission denied. You can still listen.");
+    permissionPending_ = true;
+    const auto epoch = generation_;
+    MicrophoneAccess::request(this, [this, epoch](MicrophoneAccess::Result result) {
+        if (epoch != generation_) return;
+        permissionPending_ = false;
+        if (state_ != active || suspended_ || !intended_ || muted_) return;
+        if (result == MicrophoneAccess::Result::Granted) {
+            microphoneNeedsSettings_ = false;
+            mediaNotice_.clear();
+            startAudioSource();
+            emit changed();
+            return;
+        }
+        captureUnavailable_ = true; // do not ask again on subsequent relay packets
+        microphoneNeedsSettings_ = result == MicrophoneAccess::Result::SettingsRequired;
+        mediaNotice_ = microphoneNeedsSettings_
+            ? tr("Microphone permission is off. You can still listen; allow it in Settings and rejoin.")
+            : result == MicrophoneAccess::Result::RetryableDenial
+                ? tr("Microphone access was denied. You can listen or try the microphone again.")
+                : tr("Microphone access could not be checked. You can listen or try again.");
         emit changed();
-        return;
-    }
+    });
+}
+
+void VoiceClient::startAudioSource() {
     const auto device = QMediaDevices::defaultAudioInput();
     inputFormat_ = chooseFormat(device);
     if (device.isNull() || !inputFormat_.isValid()) {
@@ -413,6 +429,7 @@ void VoiceClient::stopMedia() {
     ++generation_;
     permissionPending_ = false;
     captureUnavailable_ = false;
+    microphoneNeedsSettings_ = false;
     stopCapture();
     pump_.stop();
     speaker_ = nullptr;

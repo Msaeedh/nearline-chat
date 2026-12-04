@@ -16,7 +16,7 @@ public:
     using Response = QPair<int, QJsonObject>;
     using Clock = std::function<qint64()>;
 
-    DeviceProtocol(QString room, QString token, Clock clock = {});
+    DeviceProtocol(QString room, QString token, Clock clock = {}, QString owner = {});
     Response handle(const QByteArray &path, const QJsonObject &body);
     static constexpr bool voiceSupported() { return true; }
 
@@ -29,6 +29,7 @@ private:
         qint64 dial = -100'000;
         qint64 deliveredThrough = 0;
         bool fileChunks = false;
+        QString photo;
     };
     struct Message {
         QJsonObject value;
@@ -70,6 +71,8 @@ private:
 
     QString room_;
     const QByteArray secretHash_;
+    const QByteArray ownerHash_;
+    QString title_, description_;
     Clock clock_;
     QElapsedTimer elapsed_;
     qint64 seq_ = 0;

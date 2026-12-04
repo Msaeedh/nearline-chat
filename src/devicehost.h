@@ -25,6 +25,7 @@ public:
     QString address() const { return address_; }
     QString room() const { return room_; }
     QString key() const { return key_; }
+    QString ownerKey() const { return ownerKey_; }
     QString error() const { return error_; }
     QStringList networks() const;
     Q_INVOKABLE void refreshNetworks() { emit changed(); }
@@ -47,5 +48,5 @@ private:
     QTimer monitor_;
     QHostAddress bind_;
     int prefix_ = 0;
-    QString address_, room_, key_, error_;
+    QString address_, room_, key_, ownerKey_, error_;
 };

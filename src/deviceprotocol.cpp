@@ -88,9 +88,10 @@ QJsonObject checkedMessage(const QJsonObject &raw, const QString &sender) {
     const auto id = raw.value("id").toString();
     const auto recipient = raw.value("to").toString();
     const auto kind = raw.value("kind").toString();
-    if (!validId(id) || !validId(recipient) || recipient == sender) return {};
+    if (!validId(id) || recipient == sender
+        || (kind == QLatin1String("room-text") ? recipient != QLatin1String("@room") : !validId(recipient))) return {};
     QJsonObject message{{"id", id}, {"to", recipient}, {"from", sender}, {"kind", kind}};
-    if (kind == QLatin1String("text")) {
+    if (kind == QLatin1String("text") || kind == QLatin1String("room-text")) {
         const auto value = raw.value("text").toString();
         if (!validText(value, 2000, true) || value.toUtf8().size() > 3072) return {};
         message.insert("text", value);
@@ -123,8 +124,9 @@ QJsonObject checkedMessage(const QJsonObject &raw, const QString &sender) {
 }
 }
 
-DeviceProtocol::DeviceProtocol(QString room, QString token, Clock clock)
-    : room_(std::move(room)), secretHash_(digest(token)), clock_(std::move(clock)),
+DeviceProtocol::DeviceProtocol(QString room, QString token, Clock clock, QString owner)
+    : room_(std::move(room)), secretHash_(digest(token)), ownerHash_(owner.isEmpty() ? QByteArray{} : digest(owner)),
+      clock_(std::move(clock)),
       seq_(QDateTime::currentMSecsSinceEpoch() * 1024) {
     elapsed_.start();
 }
@@ -158,6 +160,32 @@ DeviceProtocol::Response DeviceProtocol::sync(const QJsonObject &body, const QSt
     if (!newMember && now - member->seen < 600) return fail(429, "Sync too frequent");
     if (newMember && members_.size() >= 16) return fail(503, "This room has reached its device limit");
 
+    const auto photo = body.value("photo").toString();
+    if ((!body.value("photo").isUndefined() && !body.value("photo").isString()) || photo.size() > 16 * 1024)
+        return fail(400, "Invalid profile photo");
+    if (!photo.isEmpty()) {
+        const auto image = decode(photo, 12 * 1024);
+        if (!image.startsWith("\xff\xd8\xff") || !image.endsWith("\xff\xd9"))
+            return fail(400, "Invalid profile photo");
+    }
+    const auto chat = body.value("roomChat");
+    const auto owner = body.value("roomOwner").toString();
+    const auto options = body.value("roomOptions");
+    if ((!chat.isUndefined() && !chat.isBool()) || (!owner.isEmpty() && !validCredential(owner))
+        || (!options.isUndefined() && !options.isObject())) return fail(400, "Invalid room options");
+    const bool ownsRoom = !owner.isEmpty() && !ownerHash_.isEmpty() && equalHash(digest(owner), ownerHash_);
+    QString newTitle, newDescription;
+    if (options.isObject()) {
+        if (!ownsRoom) return fail(403, "Room owner authorization required");
+        const auto fields = options.toObject();
+        const auto title = fields.value("title"), description = fields.value("description");
+        if (!title.isString() || !description.isString()) return fail(400, "Invalid room options");
+        newTitle = title.toString();
+        newDescription = description.toString();
+        if ((!newTitle.isEmpty() && !validText(newTitle, 64))
+            || (!newDescription.isEmpty() && !validText(newDescription, 250)))
+            return fail(400, "Invalid room options");
+    }
     QList<QJsonObject> out;
     QSet<QString> seen;
     const auto batch = outValue.toArray();
@@ -167,6 +195,11 @@ DeviceProtocol::Response DeviceProtocol::sync(const QJsonObject &body, const QSt
         if (item.isEmpty() || seen.contains(id)) return fail(400, "Invalid message");
         seen.insert(id);
         out.append(std::move(item));
+    }
+
+    if (options.isObject()) {
+        title_ = newTitle;
+        description_ = newDescription;
     }
 
     // Only the authenticated recipient can acknowledge their own previously
@@ -181,10 +214,11 @@ DeviceProtocol::Response DeviceProtocol::sync(const QJsonObject &body, const QSt
             ++it;
         }
     }
-    if (newMember) member = members_.insert(identity, Member{key, name, now});
+    if (newMember) member = members_.insert(identity, Member{key, name, now, -100000, -100000, 0, false, {}});
     member->name = name.trimmed();
     member->seen = now;
     member->fileChunks = body.value("fileChunks").toBool();
+    member->photo = photo;
 
     QJsonArray accepted, rejected, pending, peers;
     for (auto &item : out) {
@@ -198,7 +232,8 @@ DeviceProtocol::Response DeviceProtocol::sync(const QJsonObject &body, const QSt
         }
         const auto to = members_.constFind(recipient);
         const bool part = item.value("kind").toString() == QLatin1String("file-part");
-        if (to == members_.cend() || (part && !to->fileChunks)) {
+        if ((to == members_.cend() && (recipient != QLatin1String("@room") || !chat.toBool()))
+            || (part && !to->fileChunks)) {
             rejected.append(id);
             continue;
         }
@@ -223,6 +258,13 @@ DeviceProtocol::Response DeviceProtocol::sync(const QJsonObject &body, const QSt
             }
         }
         const auto size = item.value("data").toString().size() + 8192;
+        if (recipient == QLatin1String("@room") && std::count_if(queue_.cbegin(), queue_.cend(),
+            [&](const Message &m) { return m.recipient == recipient; }) >= 40) {
+            const auto oldest = std::find_if(queue_.begin(), queue_.end(),
+                [&](const Message &m) { return m.recipient == recipient; });
+            queueSize_ -= oldest->size;
+            queue_.erase(oldest);
+        }
         if (queue_.size() >= 256 || recent_.size() >= 1536 || queueSize_ + size > queueLimit
             || std::count_if(queue_.cbegin(), queue_.cend(), [&](const Message &m) { return m.recipient == recipient; }) >= 40)
             continue;
@@ -240,8 +282,10 @@ DeviceProtocol::Response DeviceProtocol::sync(const QJsonObject &body, const QSt
     qint64 last = since;
     qsizetype size = 0;
     for (const auto &message : std::as_const(queue_)) {
-        if (message.recipient != identity || message.seq <= since) continue;
-        if (size + message.size > bodyLimit - 65536 || pending.size() >= 24) {
+        const bool roomMessage = message.recipient == QLatin1String("@room") && chat.toBool()
+            && message.value.value(QStringLiteral("from")).toString() != identity;
+        if ((message.recipient != identity && !roomMessage) || message.seq <= since) continue;
+        if (size + message.size > bodyLimit - 384 * 1024 || pending.size() >= 24) {
             through = last;
             break;
         }
@@ -253,7 +297,7 @@ DeviceProtocol::Response DeviceProtocol::sync(const QJsonObject &body, const QSt
     for (auto it = members_.cbegin(); it != members_.cend(); ++it) {
         if (it.key() != identity)
             peers.append(QJsonObject{{"id", it.key()}, {"name", it->name}, {"online", now - it->seen < presenceTtl},
-                {"fileChunks", it->fileChunks}});
+                {"fileChunks", it->fileChunks}, {"photo", it->photo}});
     }
     const int ci = callFor(identity);
     const bool inbound = ci >= 0 && !calls_.at(ci).active && calls_.at(ci).caller != identity;
@@ -261,7 +305,8 @@ DeviceProtocol::Response DeviceProtocol::sync(const QJsonObject &body, const QSt
         {"peerName", inbound ? members_.value(calls_.at(ci).caller).name : QString{}},
         {"groupActive", groupCall() >= 0}};
     return {200, {{"peers", peers}, {"messages", pending}, {"cursor", through},
-        {"cursorReset", reset}, {"accepted", accepted}, {"rejected", rejected}, {"voice", voiceInfo}}};
+        {"cursorReset", reset}, {"accepted", accepted}, {"rejected", rejected}, {"voice", voiceInfo},
+        {"roomChat", true}, {"roomOwner", ownsRoom}, {"roomTitle", title_}, {"roomDescription", description_}}};
 }
 
 bool DeviceProtocol::online(const QString &identity, qint64 now) const {

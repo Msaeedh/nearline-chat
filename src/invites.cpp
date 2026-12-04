@@ -2,8 +2,20 @@
 #include "privatehost.h"
 
 #include "thirdparty/qrcodegen/qrcodegen.hpp"
+#include "thirdparty/quirc/quirc.h"
 
 #include <QBuffer>
+#include <QClipboard>
+#include <QCoreApplication>
+#include <QFile>
+#include <QDesktopServices>
+#include <QImageReader>
+#include <QPermissions>
+#include <QSaveFile>
+#include <QVideoFrame>
+#include <QVideoSink>
+#include <cstring>
+#include <memory>
 #include <QGuiApplication>
 #include <QImage>
 #include <QRegularExpression>
@@ -11,6 +23,11 @@
 #include <utility>
 #ifdef Q_OS_ANDROID
 #include <QJniObject>
+#include <QJniEnvironment>
+#endif
+
+#ifdef Q_OS_IOS
+bool shareInvitePngOnIos(const QByteArray &png);
 #endif
 
 namespace {
@@ -45,6 +62,9 @@ bool checkedKey(const QString &value) {
 }
 
 Invites::Invites(QObject *parent) : QObject(parent) {
+#ifdef Q_OS_IOS
+    QDesktopServices::setUrlHandler(QStringLiteral("nearline"), this, "stageIosInvite");
+#endif
 #ifdef Q_OS_ANDROID
     // Java owns the incoming Intent. Check only while foregrounded; a warm link
     // may arrive without an application-state transition.
@@ -62,6 +82,22 @@ Invites::Invites(QObject *parent) : QObject(parent) {
     QTimer::singleShot(0, this, [checkAppState] { checkAppState(qGuiApp->applicationState()); });
 #endif
 }
+
+Invites::~Invites() {
+#ifdef Q_OS_IOS
+    QDesktopServices::unsetUrlHandler(QStringLiteral("nearline"));
+#endif
+}
+
+#ifdef Q_OS_IOS
+void Invites::stageIosInvite(const QUrl &url) {
+    const auto text = url.toString(QUrl::FullyEncoded);
+    if (!parseInvite(text).isEmpty()) {
+        pendingInvite_ = text;
+        emit pendingInviteAvailable();
+    }
+}
+#endif
 
 QString Invites::makeInvite(const QUrl &address, const QString &room, const QString &key) const {
     const QUrl server = checkedAddress(address);
@@ -120,6 +156,11 @@ QVariantMap Invites::parseInvite(const QString &invite) const {
 }
 
 QUrl Invites::qrImage(const QString &invite) const {
+    const auto png = renderQrPng(invite);
+    return png.isEmpty() ? QUrl{} : QUrl::fromEncoded("data:image/png;base64," + png.toBase64(), QUrl::StrictMode);
+}
+
+QByteArray Invites::renderQrPng(const QString &invite) const {
     const auto fields = parseInvite(invite);
     if (fields.isEmpty()) {
         return {};
@@ -158,10 +199,135 @@ QUrl Invites::qrImage(const QString &invite) const {
         if (!output.open(QIODevice::WriteOnly) || !raster.save(&output, "PNG")) {
             return {};
         }
-        return QUrl::fromEncoded("data:image/png;base64," + png.toBase64(), QUrl::StrictMode);
+        return png;
     } catch (const std::exception &) {
         return {};
     }
+}
+
+QString Invites::clipboardInvite() const {
+    // Read only in response to an explicit Paste action; never watch the clipboard.
+    if (!qobject_cast<QGuiApplication *>(QCoreApplication::instance())) return {};
+    const auto text = QGuiApplication::clipboard()->text().trimmed();
+    return parseInvite(text).isEmpty() ? QString{} : text;
+}
+
+QString Invites::decodeQrImage(const QImage &image) const {
+    if (image.isNull() || image.width() < 21 || image.height() < 21) return {};
+    constexpr int maxSide = 1280;
+    const auto fit = image.width() > maxSide || image.height() > maxSide
+        ? image.scaled(maxSide, maxSide, Qt::KeepAspectRatio, Qt::SmoothTransformation) : image;
+    const auto grayscale = fit.convertToFormat(QImage::Format_Grayscale8);
+    if (grayscale.isNull() || grayscale.width() < 21 || grayscale.height() < 21) return {};
+
+    const std::unique_ptr<quirc, decltype(&quirc_destroy)> decoder(quirc_new(), quirc_destroy);
+    if (!decoder || quirc_resize(decoder.get(), grayscale.width(), grayscale.height()) != 0) return {};
+    auto *pixels = quirc_begin(decoder.get(), nullptr, nullptr);
+    for (int y = 0; y < grayscale.height(); ++y)
+        std::memcpy(pixels + static_cast<size_t>(y) * grayscale.width(),
+                    grayscale.constScanLine(y), grayscale.width());
+    quirc_end(decoder.get());
+    for (int i = 0; i < qMin(quirc_count(decoder.get()), 8); ++i) {
+        quirc_code code{};
+        quirc_data data{};
+        quirc_extract(decoder.get(), i, &code);
+        auto result = quirc_decode(&code, &data);
+        if (result == QUIRC_ERROR_DATA_ECC) {
+            quirc_flip(&code);
+            result = quirc_decode(&code, &data);
+        }
+        if (result != QUIRC_SUCCESS || data.payload_len < 1 || data.payload_len > kInviteLimit) continue;
+        const auto candidate = QString::fromUtf8(reinterpret_cast<const char *>(data.payload), data.payload_len);
+        if (!parseInvite(candidate).isEmpty()) return candidate.trimmed();
+    }
+    return {};
+}
+
+QString Invites::decodeQrFile(const QUrl &file) const {
+    if (!file.isLocalFile() && file.scheme() != QStringLiteral("content")) return {};
+    QFile input(file.isLocalFile() ? file.toLocalFile() : file.toString());
+    constexpr qint64 maxFile = 20 * 1024 * 1024;
+    if (!input.open(QIODevice::ReadOnly) || input.size() > maxFile) return {};
+    // Put even a content provider with no reliable length behind an explicit limit.
+    auto bytes = input.read(maxFile + 1);
+    if (bytes.isEmpty() || bytes.size() > maxFile) return {};
+    QBuffer buffer(&bytes);
+    if (!buffer.open(QIODevice::ReadOnly)) return {};
+    QImageReader reader(&buffer);
+    const auto format = reader.format().toLower();
+    if (format != "png" && format != "jpeg" && format != "jpg") return {};
+    reader.setAutoTransform(true);
+    const auto size = reader.size();
+    if (!size.isValid() || qint64(size.width()) * size.height() > 48'000'000) return {};
+    if (size.width() > 1280 || size.height() > 1280)
+        reader.setScaledSize(size.scaled(1280, 1280, Qt::KeepAspectRatio));
+    return decodeQrImage(reader.read());
+}
+
+bool Invites::saveQrImage(const QString &invite, const QUrl &file) const {
+    if (!file.isLocalFile()) return false;
+    const auto png = renderQrPng(invite);
+    if (png.isEmpty()) return false;
+    QSaveFile output(file.toLocalFile());
+    return output.open(QIODevice::WriteOnly) && output.write(png) == png.size() && output.commit();
+}
+
+bool Invites::shareQrImage(const QString &invite) const {
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+    const auto png = renderQrPng(invite);
+    if (png.isEmpty()) return false;
+#ifdef Q_OS_ANDROID
+    const auto activity = QNativeInterface::QAndroidApplication::context();
+    if (!activity.isValid()) return false;
+    QJniEnvironment env;
+    const auto raw = env->NewByteArray(png.size());
+    if (!raw) {
+        env.checkAndClearExceptions();
+        return false;
+    }
+    const auto array = QJniObject::fromLocalRef(raw);
+    env->SetByteArrayRegion(array.object<jbyteArray>(), 0, png.size(),
+                            reinterpret_cast<const jbyte *>(png.constData()));
+    if (env.checkAndClearExceptions()) return false;
+    return QJniObject::callStaticMethod<jboolean>("com/saeed/nearlinechat/NearlineInviteShare",
+        "share", "(Landroid/content/Context;[B)Z", activity.object<jobject>(), array.object<jbyteArray>());
+#else
+    return shareInvitePngOnIos(png);
+#endif
+#else
+    Q_UNUSED(invite);
+    return false;
+#endif
+}
+
+void Invites::requestScannerCamera() {
+    const QCameraPermission camera;
+    const auto status = qApp->checkPermission(camera);
+    if (status != Qt::PermissionStatus::Undetermined) {
+        emit scannerCameraPermission(status == Qt::PermissionStatus::Granted);
+        return;
+    }
+    qApp->requestPermission(camera, this, [this](const QPermission &result) {
+        emit scannerCameraPermission(result.status() == Qt::PermissionStatus::Granted);
+    });
+}
+
+void Invites::setScannerVideo(QObject *videoSink) {
+    disconnect(scannerConnection_);
+    scannerConnection_ = {};
+    scannerInterval_.invalidate();
+    auto *sink = qobject_cast<QVideoSink *>(videoSink);
+    if (!sink) return;
+    scannerConnection_ = connect(sink, &QVideoSink::videoFrameChanged, this, [this](const QVideoFrame &frame) {
+        if (scannerInterval_.isValid() && scannerInterval_.elapsed() < 300) return;
+        scannerInterval_.start();
+        if (!frame.isValid() || frame.width() > 4096 || frame.height() > 4096) return;
+        const auto invite = decodeQrImage(frame.toImage());
+        if (!invite.isEmpty()) {
+            setScannerVideo(nullptr);
+            emit scannerInviteDecoded(invite);
+        }
+    });
 }
 
 QString Invites::takePendingInvite() {

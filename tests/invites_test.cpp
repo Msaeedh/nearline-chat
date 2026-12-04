@@ -1,6 +1,11 @@
 #include "invites.h"
 
-#include <QCoreApplication>
+#include <QClipboard>
+#include <QGuiApplication>
+#include <QTemporaryDir>
+#include <QTransform>
+#include <QVideoFrame>
+#include <QVideoSink>
 #include <QFile>
 #include <QImage>
 
@@ -13,7 +18,7 @@ int fail(const char *reason) {
 }
 
 int main(int argc, char **argv) {
-    QCoreApplication app(argc, argv);
+    QGuiApplication app(argc, argv);
     Invites invites;
     const auto host = QStringLiteral("https://chat.example.invalid:8443");
     const auto room = QStringLiteral("my-room_42");
@@ -69,6 +74,39 @@ int main(int argc, char **argv) {
     if (img.isNull() || img.width() != img.height() || img.width() < 150
         || img.pixel(0, 0) != qRgb(255, 255, 255)) {
         return fail("QR raster or quiet zone is invalid.");
+    }
+
+    if (invites.decodeQrImage(img) != uri
+        || invites.decodeQrImage(img.transformed(QTransform().rotate(90))) != uri) {
+        return fail("Generated QR did not decode, including after camera rotation.");
+    }
+    QImage blank(200, 200, QImage::Format_RGB32);
+    blank.fill(Qt::white);
+    if (!invites.decodeQrImage(blank).isEmpty()) return fail("Blank image decoded as an invite.");
+
+    QTemporaryDir images;
+    if (!images.isValid()) return fail("Could not create isolation directory.");
+    const auto path = QUrl::fromLocalFile(images.filePath(QStringLiteral("private-invite.png")));
+    if (!invites.saveQrImage(uri, path) || invites.decodeQrFile(path) != uri
+        || invites.saveQrImage("https://example.invalid", path)
+        || !invites.decodeQrFile(QUrl("https://example.invalid/not-a-local-resource.png")).isEmpty()) {
+        return fail("Save and import validation failed.");
+    }
+
+    QGuiApplication::clipboard()->setText(QStringLiteral("  ") + uri + QStringLiteral("\n"));
+    if (invites.clipboardInvite() != uri || !invites.takePendingInvite().isEmpty())
+        return fail("Clipboard did not stage only.");
+    QGuiApplication::clipboard()->setText(QStringLiteral("https://example.invalid"));
+    if (!invites.clipboardInvite().isEmpty()) return fail("Non-invite was read as an invite.");
+
+    QVideoSink sink;
+    QString cameraInvite;
+    QObject::connect(&invites, &Invites::scannerInviteDecoded,
+                     [&cameraInvite](const QString &result) { cameraInvite = result; });
+    invites.setScannerVideo(&sink);
+    sink.setVideoFrame(QVideoFrame(img));
+    if (cameraInvite != uri || !invites.takePendingInvite().isEmpty()) {
+        return fail("Camera pipeline did not decode for review.");
     }
 
     // Write only a synthetic test invite when an optional PNG path is supplied.

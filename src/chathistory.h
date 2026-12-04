@@ -1,0 +1,35 @@
+#pragma once
+
+#include <QPair>
+#include <QMap>
+#include <QString>
+#include <QVariantList>
+#include <QVariantMap>
+
+// Local app data, scoped by a one-way digest. No room invite or network
+// credentials are stored in message records. Attachments are isolated from
+// user-managed download copies; clearing chat removes only its private cache.
+class ChatHistory {
+public:
+    explicit ChatHistory(QString scope = {});
+
+    static QString scopeFor(const QString &transport, const QString &conversation);
+    QString ownId() const;
+    QPair<QString, QString> memberIdentity() const;
+    QMap<QString, QString> savedPeers(qsizetype limit) const;
+    QString roomOwnershipProof() const;
+    void setRoomOwnershipProof(const QString &proof) const;
+    qint64 roomDiscardBefore() const;
+    bool setRoomDiscardBefore(qint64 cursor) const;
+    QVariantList load(const QString &peerId) const;
+    bool save(const QString &peerId, const QString &name, const QVariantList &rows) const;
+    bool clear(const QString &peerId) const;
+    void archive(const QString &peerId, QVariantMap &row) const;
+
+private:
+    QString peerDir(const QString &peerId) const;
+    QString archiveFile(const QString &directory, const QVariantMap &row) const;
+    void pruneAttachments() const;
+    QString root_;
+    QString scope_;
+};

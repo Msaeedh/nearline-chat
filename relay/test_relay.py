@@ -226,6 +226,31 @@ class RelayHttpTests(unittest.TestCase):
         self.assertEqual(self.request("POST", "/v1/rooms", {})[0], 200)
         self.assertEqual(self.sync(self.a)["peers"], [])
 
+    def test_room_chat_metadata_and_owner_proof(self):
+        self.relay.allow_room_create = True
+        status, invite = self.request("POST", "/v1/rooms", {})
+        self.assertEqual(status, 200)
+        room = {"room": invite["room"], "token": invite["token"]}
+        owner = invite["owner"]
+        self.assertNotEqual(owner, invite["token"])
+        options = {"title": "Project meeting", "description": "Bring a notebook"}
+        self.sync(self.a, **room, roomOwner=invite["token"], roomOptions=options, status=403)
+        ack = self.sync(self.a, **room, roomChat=True, roomOwner=owner, roomOptions=options)
+        self.assertTrue(ack["roomOwner"])
+        self.assertNotIn("owner", ack)
+        who = self.sync(self.b, **room, roomChat=True)
+        self.assertEqual(who["roomTitle"], options["title"])
+        self.assertFalse(who["roomOwner"])
+        item = self.msg("@room", kind="room-text")
+        self.assertEqual(self.sync(self.a, items=[item], **room, roomChat=True)["accepted"], [item["id"]])
+        self.assertEqual(self.sync(self.b, **room)["messages"], [])  # legacy client
+        received = self.sync(self.b, **room, roomChat=True)["messages"]
+        self.assertEqual([msg["id"] for msg in received], [item["id"]])
+        self.assertEqual(self.sync(self.b, **room, roomChat=True, cursor=received[-1]["seq"])["messages"], [])
+        self.assertEqual(self.sync(self.b, **room, roomChat=True, items=[self.msg("@room")], status=400)["error"],
+                         "Invalid message or recipient")
+        self.assertEqual(self.sync(self.b, room="other", token=TOKEN[::-1], roomChat=True)["messages"], [])
+
     def test_direct_voice_consent_auth_and_disconnect(self):
         self.voice(self.a, status=403)
         self.sync(self.a)

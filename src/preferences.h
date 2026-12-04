@@ -3,6 +3,7 @@
 #include "profilephoto.h"
 
 #include <QObject>
+#include <QtMinMax>
 #include <QSettings>
 #include <QString>
 
@@ -15,10 +16,18 @@ class Preferences final : public QObject {
     Q_PROPERTY(bool reduceMotion READ reduceMotion WRITE setReduceMotion NOTIFY reduceMotionChanged FINAL)
     Q_PROPERTY(QUrl profilePhoto READ profilePhoto NOTIFY profilePhotoChanged FINAL)
     Q_PROPERTY(QUrl draftProfilePhoto READ draftProfilePhoto NOTIFY draftProfilePhotoChanged FINAL)
+    Q_PROPERTY(bool showMessageTime READ showMessageTime WRITE setShowMessageTime NOTIFY showMessageTimeChanged FINAL)
+    Q_PROPERTY(bool compactMessages READ compactMessages WRITE setCompactMessages NOTIFY compactMessagesChanged FINAL)
+    Q_PROPERTY(int chatFontSize READ chatFontSize WRITE setChatFontSize NOTIFY chatFontSizeChanged FINAL)
+    Q_PROPERTY(bool profilePhotoShared READ profilePhotoShared WRITE setProfilePhotoShared NOTIFY profilePhotoSharedChanged FINAL)
 public:
     explicit Preferences(QObject *parent = nullptr) : QObject(parent) {
         const auto mode = settings_.value(QStringLiteral("appearance/theme")).toString();
-        mode_ = mode == QStringLiteral("light") ? mode : QStringLiteral("dark");
+        mode_ = validTheme(mode) ? mode : QStringLiteral("dark");
+        chatFontSize_ = qBound(12, settings_.value(QStringLiteral("input/chatFontSize"), 15).toInt(), 24);
+        showMessageTime_ = settings_.value(QStringLiteral("input/showMessageTime"), true).toBool();
+        compactMessages_ = settings_.value(QStringLiteral("input/compactMessages"), false).toBool();
+        profilePhotoShared_ = settings_.value(QStringLiteral("profile/sharePhoto"), false).toBool();
         const auto palette = settings_.value(QStringLiteral("appearance/palette")).toString();
         if (validPalette(palette)) palette_ = palette;
         sendOnEnter_ = settings_.value(QStringLiteral("input/sendOnEnter"), true).toBool();
@@ -37,7 +46,7 @@ public:
     QString paletteName() const { return palette_; }
 
     void setThemeMode(const QString &mode) {
-        if ((mode != QStringLiteral("light") && mode != QStringLiteral("dark")) || mode == mode_) return;
+        if (!validTheme(mode) || mode == mode_) return;
         mode_ = mode;
         settings_.setValue(QStringLiteral("appearance/theme"), mode_);
         emit themeModeChanged();
@@ -52,6 +61,39 @@ public:
 
     bool sendOnEnter() const { return sendOnEnter_; }
     bool reduceMotion() const { return reduceMotion_; }
+    int chatFontSize() const { return chatFontSize_; }
+    bool showMessageTime() const { return showMessageTime_; }
+    bool compactMessages() const { return compactMessages_; }
+
+    void setShowMessageTime(bool enabled) {
+        if (showMessageTime_ == enabled) return;
+        showMessageTime_ = enabled;
+        settings_.setValue(QStringLiteral("input/showMessageTime"), enabled);
+        emit showMessageTimeChanged();
+    }
+
+    void setCompactMessages(bool enabled) {
+        if (compactMessages_ == enabled) return;
+        compactMessages_ = enabled;
+        settings_.setValue(QStringLiteral("input/compactMessages"), enabled);
+        emit compactMessagesChanged();
+    }
+    bool profilePhotoShared() const { return profilePhotoShared_; }
+
+    void setChatFontSize(int px) {
+        px = qBound(12, px, 24);
+        if (chatFontSize_ == px) return;
+        chatFontSize_ = px;
+        settings_.setValue(QStringLiteral("input/chatFontSize"), px);
+        emit chatFontSizeChanged();
+    }
+
+    void setProfilePhotoShared(bool enabled) {
+        if (profilePhotoShared_ == enabled) return;
+        profilePhotoShared_ = enabled;
+        settings_.setValue(QStringLiteral("profile/sharePhoto"), enabled);
+        emit profilePhotoSharedChanged();
+    }
 
     void setSendOnEnter(bool enabled) {
         if (sendOnEnter_ == enabled) return;
@@ -78,11 +120,15 @@ public:
         return true;
     }
     Q_INVOKABLE void removeProfilePhoto() { setDraftPhoto({}); }
-    Q_INVOKABLE bool saveProfilePhoto() {
-        if (draftPhoto_ == savedPhoto_) return true;
-        if (!NearlineProfilePhoto::save(draftPhoto_)) return false;
+    Q_INVOKABLE bool saveProfilePhoto() { return saveProfile(profilePhotoShared_); }
+    Q_INVOKABLE bool saveProfile(bool sharePhoto) {
+        const bool changed = draftPhoto_ != savedPhoto_;
+        if (changed && !NearlineProfilePhoto::save(draftPhoto_)) return false;
         savedPhoto_ = draftPhoto_;
-        emit profilePhotoChanged();
+        // Publish only after both values are consistent. An opted-out photo
+        // replacement must never be published between the two changes.
+        setProfilePhotoShared(sharePhoto);
+        if (changed) emit profilePhotoChanged();
         return true;
     }
 
@@ -94,6 +140,10 @@ signals:
     void reduceMotionChanged();
     void themeModeChanged();
     void paletteNameChanged();
+    void chatFontSizeChanged();
+    void showMessageTimeChanged();
+    void compactMessagesChanged();
+    void profilePhotoSharedChanged();
 
 private:
     void setDraftPhoto(const QByteArray &photo) {
@@ -104,6 +154,10 @@ private:
 
     QByteArray savedPhoto_;
     QByteArray draftPhoto_;
+    static bool validTheme(const QString &theme) {
+        return theme == QStringLiteral("light") || theme == QStringLiteral("dark")
+            || theme == QStringLiteral("hacker");
+    }
     static bool validPalette(const QString &palette) {
         return palette == QStringLiteral("aurora") || palette == QStringLiteral("ember")
             || palette == QStringLiteral("iris");
@@ -112,6 +166,10 @@ private:
     QSettings settings_;
     bool sendOnEnter_ = true;
     bool reduceMotion_ = false;
+    int chatFontSize_ = 15;
+    bool showMessageTime_ = true;
+    bool compactMessages_ = false;
+    bool profilePhotoShared_ = false;
     QString mode_ = QStringLiteral("dark");
     QString palette_ = QStringLiteral("aurora");
 };

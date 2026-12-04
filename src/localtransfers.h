@@ -1,0 +1,63 @@
+#pragma once
+#include <QObject>
+#include <QTcpServer>
+#include <QVariantList>
+#include <QUrl>
+#include <QJsonObject>
+
+class QTcpSocket;
+class PeerHub;
+
+class LocalTransfers final : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QVariantList tasks READ tasks NOTIFY changed)
+    Q_PROPERTY(QVariantList downloads READ downloads NOTIFY changed)
+    Q_PROPERTY(QVariantList shares READ shares NOTIFY changed)
+    Q_PROPERTY(QVariantList remoteShares READ remoteShares NOTIFY changed)
+    Q_PROPERTY(QString message READ message NOTIFY changed)
+public:
+    explicit LocalTransfers(PeerHub *hub, const QString &directory = {}, bool persist = true, QObject *parent = nullptr);
+    ~LocalTransfers() override;
+    QVariantList tasks() const;
+    QVariantList downloads() const { return downloads_; }
+    QVariantList shares() const;
+    QVariantList remoteShares() const { return remote_; }
+    QString message() const { return message_; }
+
+    Q_INVOKABLE QVariantMap draft(const QUrl &file) const;
+    Q_INVOKABLE bool offer(const QString &peerId, const QUrl &file);
+    Q_INVOKABLE bool browse(const QString &peerId);
+    Q_INVOKABLE bool addShare(const QUrl &file);
+    Q_INVOKABLE void removeShare(const QString &id);
+    Q_INVOKABLE bool download(const QString &peerId, const QString &shareId, bool confirmed);
+    Q_INVOKABLE void accept(const QString &id);
+    Q_INVOKABLE void decline(const QString &id);
+    Q_INVOKABLE void cancel(const QString &id);
+    Q_INVOKABLE void removeDownload(const QString &id, bool removeFile);
+    Q_INVOKABLE QUrl copyUrl(const QString &id) const;
+    Q_INVOKABLE QUrl downloadsFolder() const;
+signals:
+    void changed();
+    void incomingOffer();
+private:
+    struct Job;
+    bool start(const QString &peer, const QString &operation, const QString &item = {}, const QString &path = {},
+               const QString &name = {}, qint64 size = -1, bool approvedLarge = false);
+    Job *makeJob(QTcpSocket *socket);
+    Job *lookup(const QString &id) const;
+    void advance(Job *job);
+    void pump(Job *job);
+    void finish(Job *job, const QString &status, bool abort = false);
+    void notify(const QString &status);
+    bool beginReceive(Job *job);
+    void persist();
+    QJsonObject manifest() const;
+    QString storedFile(const QString &id, const QString &name = {}) const;
+
+    PeerHub *const hub_;
+    QTcpServer server_;
+    QString directory_, message_, remotePeer_;
+    bool persist_;
+    QList<Job*> jobs_;
+    QVariantList shares_, remote_, downloads_, recent_;
+};

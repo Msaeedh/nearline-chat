@@ -131,6 +131,22 @@ int main(int argc, char **argv) {
         if (!right.join(url, freshRoom, freshKey, QStringLiteral("Mina"))
             || !await([&] { return !peer(right.active(), QStringLiteral("Ali")).isEmpty()
                                 && !peer(left.active(), QStringLiteral("Mina")).isEmpty(); })) return 16;
+        if (!await([&] { return left.active()->roomOwner() && left.active()->roomChatSupported()
+                                 && right.active()->roomChatSupported(); })
+            || right.active()->roomOwner() || right.active()->updateRoomOptions("Fake name", "Forged")
+            || !left.active()->updateRoomOptions("Weekend plans", "Everyone is welcome here.")
+            || !await([&] { return right.active()->roomTitle() == "Weekend plans"
+                                 && right.active()->roomDescription() == "Everyone is welcome here."; })) return 22;
+        left.setViewedRoom(roomInfo(left, freshRoom).value("id").toString());
+        if (!right.active()->sendRoomText("Hello to the whole room")
+            || !await([&] {
+                const auto groupRows = left.active()->roomMessages(), senderRows = right.active()->roomMessages();
+                return groupRows.size() == 1 && senderRows.size() == 1
+                    && groupRows.first().toMap().value("text") == "Hello to the whole room"
+                    && senderRows.first().toMap().value("delivery") == "accepted";
+            })
+            || !left.active()->messages().isEmpty() || !alpha->roomMessages().isEmpty()
+            || roomInfo(left, freshRoom).value("unread").toInt() != 0) return 23;
         left.setDisplayName(QStringLiteral("New Ali"));
         if (!await([&] { return !peer(right.active(), QStringLiteral("New Ali")).isEmpty(); })
             || alpha->displayName() != QStringLiteral("New Ali")) return 17;

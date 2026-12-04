@@ -17,6 +17,7 @@ class QTemporaryFile;
 
 class Attachments final : public QObject {
     Q_OBJECT
+    Q_PROPERTY(bool microphoneNeedsSettings READ microphoneNeedsSettings NOTIFY stateChanged)
     Q_PROPERTY(bool recording READ recording NOTIFY stateChanged)
     Q_PROPERTY(int recordingSeconds READ recordingSeconds NOTIFY stateChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY stateChanged)
@@ -30,6 +31,8 @@ public:
     QVariantMap voiceDraft() const { return voiceDraft_; }
 
     Q_INVOKABLE QVariantMap prepareFile(const QUrl &url);
+    bool microphoneNeedsSettings() const { return microphoneNeedsSettings_; }
+    Q_INVOKABLE void openMicrophoneSettings();
     Q_INVOKABLE void startRecording();
     Q_INVOKABLE void stopRecording();
     Q_INVOKABLE void cancelRecording();
@@ -46,6 +49,8 @@ private:
     QVariantMap voiceDraft_;
     bool starting_ = false;
     bool permissionPending_ = false;
+    bool microphoneNeedsSettings_ = false;
+    quint64 permissionGeneration_ = 0;
     bool recording_ = false;
     bool discard_ = false;
     QElapsedTimer elapsed_;

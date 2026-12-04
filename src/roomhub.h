@@ -32,8 +32,11 @@ public:
                           const QString &name);
     Q_INVOKABLE bool create(const QUrl &url, const QString &name);
     Q_INVOKABLE bool activate(const QString &roomId);
+    Q_INVOKABLE void refreshRooms();
+    Q_INVOKABLE void setViewedRoom(const QString &roomId);
     Q_INVOKABLE bool leave(const QString &roomId);
     Q_INVOKABLE void leaveAll();
+    void setSharedProfilePhoto(const QByteArray &jpeg);
     Q_INVOKABLE void setDisplayName(const QString &name);
     Q_INVOKABLE bool showInvite(const QString &roomId = {});
     Q_INVOKABLE void clearInvite();
@@ -78,9 +81,11 @@ private:
     QString createName_;
     QByteArray createBuffer_;
     bool responseOversize_ = false;
+    QByteArray sharedAvatar_;
     QString statusText_;
     QString inviteAddress_;
     QString inviteRoom_;
     QString inviteKey_;
     QString revealedId_;
+    QString viewedRoom_;
 };

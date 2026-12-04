@@ -24,6 +24,8 @@ class VoiceClient final : public QObject {
     Q_PROPERTY(QVariantList participants READ participants NOTIFY changed)
     Q_PROPERTY(bool groupActive READ groupActive NOTIFY changed)
     Q_PROPERTY(QString statusText READ statusText NOTIFY changed)
+    Q_PROPERTY(bool microphoneNeedsSettings READ microphoneNeedsSettings NOTIFY changed)
+    Q_PROPERTY(bool canRetryMicrophone READ canRetryMicrophone NOTIFY changed)
     Q_PROPERTY(bool muted READ muted WRITE setMuted NOTIFY changed)
 public:
     explicit VoiceClient(QObject *parent = nullptr);
@@ -40,6 +42,10 @@ public:
     bool muted() const { return muted_; }
     QString statusText() const;
 
+    bool microphoneNeedsSettings() const { return microphoneNeedsSettings_; }
+    bool canRetryMicrophone() const { return captureUnavailable_ && !microphoneNeedsSettings_ && !muted_; }
+    Q_INVOKABLE void openMicrophoneSettings();
+    Q_INVOKABLE void retryMicrophone();
     Q_INVOKABLE void dial(const QString &peerId);
     Q_INVOKABLE void accept();
     Q_INVOKABLE void decline();
@@ -59,6 +65,7 @@ private:
     void bestEffortLeave();
     void preparePlayback();
     void prepareCapture();
+    void startAudioSource();
     void stopCapture();
     void stopMedia();
     void onCaptureReady();
@@ -76,6 +83,7 @@ private:
     bool oversized_ = false, inFlightAction_ = false;
     bool suspended_ = false, intended_ = false, muted_ = false, groupActive_ = false;
     bool mediaOpened_ = false, permissionPending_ = false, captureUnavailable_ = false;
+    bool microphoneNeedsSettings_ = false;
     quint64 generation_ = 0;
     int failures_ = 0;
     QString state_ = QStringLiteral("idle");

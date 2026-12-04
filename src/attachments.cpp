@@ -8,12 +8,13 @@
 #include <QFile>
 #include <QDir>
 #include <QFileInfo>
+#include <QDateTime>
 #include <QMediaCaptureSession>
 #include <QMediaDevices>
 #include <QMediaFormat>
 #include <QMediaPlayer>
 #include <QMediaRecorder>
-#include <QPermissions>
+#include "microphoneaccess.h"
 #include <QSaveFile>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
@@ -105,26 +106,36 @@ QVariantMap Attachments::prepareFile(const QUrl &url) {
     return packet("file", originalName(url, path), bytes);
 }
 
+void Attachments::openMicrophoneSettings() {
+    if (!MicrophoneAccess::openSettings())
+        notice(tr("Open system Settings, choose Nearline, and allow microphone access."));
+}
+
 void Attachments::startRecording() {
     if (starting_ || recording_ || permissionPending_) return;
-    const QMicrophonePermission permission;
-    switch (qApp->checkPermission(permission)) {
-    case Qt::PermissionStatus::Undetermined:
-        permissionPending_ = true;
-        qApp->requestPermission(permission, this, [this](const QPermission &result) {
-            if (!permissionPending_) return;
-            permissionPending_ = false;
-            if (result.status() == Qt::PermissionStatus::Granted) recordAuthorized();
-            else notice(tr("Microphone access was not granted."));
-        });
-        return;
-    case Qt::PermissionStatus::Denied:
-        notice(tr("Enable microphone access for Nearline in system settings."));
-        return;
-    case Qt::PermissionStatus::Granted:
-        recordAuthorized();
-        return;
+    if (microphoneNeedsSettings_) {
+        microphoneNeedsSettings_ = false;
+        emit stateChanged();
     }
+    const auto epoch = ++permissionGeneration_;
+    permissionPending_ = true;
+    MicrophoneAccess::request(this, [this, epoch](MicrophoneAccess::Result result) {
+        if (epoch != permissionGeneration_) return;
+        permissionPending_ = false;
+        if (result == MicrophoneAccess::Result::Granted) {
+            recordAuthorized();
+            return;
+        }
+        microphoneNeedsSettings_ = result == MicrophoneAccess::Result::SettingsRequired;
+        if (microphoneNeedsSettings_) {
+            notice(tr("Enable microphone access for Nearline in system settings, then try again."));
+        } else if (result == MicrophoneAccess::Result::RetryableDenial) {
+            notice(tr("Microphone access was denied. Tap Record to try again."));
+        } else {
+            notice(tr("The microphone permission request could not finish. Try again."));
+        }
+        emit stateChanged();
+    });
 }
 
 void Attachments::recordAuthorized() {
@@ -198,6 +209,7 @@ void Attachments::stopRecording() {
 }
 
 void Attachments::cancelRecording() {
+    ++permissionGeneration_;
     permissionPending_ = false;
     discard_ = true;
     stopRecording();
@@ -235,8 +247,12 @@ void Attachments::play(const QVariantMap &payload) {
         notice(tr("This is not a supported voice note."));
         return;
     }
-    const auto bytes = NearlineAttachment::decode(payload.value("data").toString(),
-        payload.value("kind").toString() == "voice" ? NearlineAttachment::maxVoiceBytes : NearlineAttachment::maxBytes);
+    auto bytes = NearlineAttachment::decode(payload.value("data").toString(), NearlineAttachment::maxVoiceBytes);
+    if (bytes.isEmpty()) {
+        QFile archived(payload.value("archivePath").toString());
+        if (archived.open(QIODevice::ReadOnly) && archived.size() <= NearlineAttachment::maxVoiceBytes)
+            bytes = archived.read(NearlineAttachment::maxVoiceBytes);
+    }
     if (!NearlineAttachment::voiceContainerMatches(name, bytes)) {
         notice(tr("This voice note is unavailable or uses an unsupported format."));
         return;
@@ -267,22 +283,45 @@ void Attachments::play(const QVariantMap &payload) {
 
 bool Attachments::save(const QVariantMap &payload, const QUrl &url) {
     const auto path = filePath(url);
-    const auto bytes = NearlineAttachment::decode(payload.value("data").toString(),
+    const auto archived = payload.value("archivePath").toString();
+    const auto localCopy = payload.value("localCopy").toString();
+    const auto sourcePath = !archived.isEmpty() ? archived : localCopy;
+    if (archived.isEmpty() && payload.contains(QStringLiteral("localSourceModified"))) {
+        const QFileInfo original(sourcePath);
+        if (original.size() != payload.value(QStringLiteral("localSourceLength")).toLongLong()
+            || original.lastModified().toMSecsSinceEpoch() != payload.value(QStringLiteral("localSourceModified")).toLongLong()) {
+            notice(tr("The original file has moved or changed."));
+            return false;
+        }
+    }
+    QFile source(sourcePath);
+    const bool streamed = !sourcePath.isEmpty() && source.open(QIODevice::ReadOnly) && source.size() > 0;
+    const auto bytes = streamed ? QByteArray{} : NearlineAttachment::decode(payload.value("data").toString(),
         payload.value("kind").toString() == "voice" ? NearlineAttachment::maxVoiceBytes : NearlineAttachment::maxBytes);
-    if (path.isEmpty() || bytes.isEmpty()) {
+    if (path.isEmpty() || (!streamed && bytes.isEmpty())) {
         notice(tr("Choose a destination for an available attachment."));
         return false;
     }
+    const auto copy = [&](QIODevice &target) {
+        if (!streamed) return target.write(bytes) == bytes.size();
+        const auto original = QFileInfo(sourcePath).canonicalFilePath();
+        if (path == sourcePath || (!original.isEmpty() && QFileInfo(path).canonicalFilePath() == original)) return false;
+        while (!source.atEnd()) {
+            const QByteArray chunk = source.read(256 * 1024);
+            if (chunk.isEmpty() || target.write(chunk) != chunk.size()) return false;
+        }
+        return true;
+    };
     bool written = false;
 #ifdef Q_OS_ANDROID
     if (url.scheme() == QStringLiteral("content")) {
         QFile f(path);
-        written = f.open(QIODevice::WriteOnly | QIODevice::Truncate) && f.write(bytes) == bytes.size() && f.flush();
+        written = f.open(QIODevice::WriteOnly | QIODevice::Truncate) && copy(f) && f.flush();
     } else
 #endif
     {
         QSaveFile f(path);
-        written = f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size() && f.commit();
+        written = f.open(QIODevice::WriteOnly) && copy(f) && f.commit();
     }
     notice(written ? tr("Attachment saved.") : tr("Could not save this attachment."));
     return written;

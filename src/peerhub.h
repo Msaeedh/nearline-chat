@@ -1,5 +1,7 @@
 #pragma once
 
+#include "chathistory.h"
+
 #include <QElapsedTimer>
 #include <QHash>
 #include <QHostAddress>
@@ -9,6 +11,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTimer>
+#include <QUrl>
 #include <QUdpSocket>
 #include <QVariantList>
 
@@ -31,6 +34,7 @@ public:
         int heartbeatMs = 2200;
         int expiryMs = 8500;
         bool savePreferences = true;
+        bool saveHistory = true;
     };
 
     explicit PeerHub(QObject *parent = nullptr);
@@ -46,11 +50,23 @@ public:
     QString selectedPeerName() const;
     QString statusText() const;
     quint16 discoveryPort() const { return discovery_.localPort(); }
+    QString localTransferIdentity() const { return id_; }
+    void setLocalTransferPort(quint16 port);
+    QPair<QHostAddress, quint16> localTransferRoute(const QString &peerId) const;
+    bool localTransferPeer(const QString &peerId, const QHostAddress &source) const;
+    Q_INVOKABLE bool localTransferAvailable(const QString &peerId) const;
+    void recordStreamedFile(const QString &peerId, const QString &transferId, const QString &name,
+                            const QString &localCopy, bool outgoing);
+
+
+    void setSharedProfilePhoto(QByteArray jpeg);
+    Q_INVOKABLE void requestProfilePhoto(const QString &peerId);
 
     Q_INVOKABLE void selectPeer(const QString &id);
     Q_INVOKABLE bool send(const QString &message);
     Q_INVOKABLE bool sendPayload(const QVariantMap &payload);
     Q_INVOKABLE void refresh();
+    Q_INVOKABLE bool deleteSelectedChat();
 
 signals:
     void activeChanged();
@@ -62,6 +78,7 @@ signals:
     void incomingMessage(const QString &senderName, const QString &kind);
     void peerPresenceChanged(const QString &name, bool online);
     void deliveryFailed(const QString &name);
+    void profilePhotoReady(const QString &peerId, const QUrl &photo);
 
 private:
     struct Peer {
@@ -73,6 +90,8 @@ private:
         bool online = false;
         bool canAttach = false;
         bool largeFiles = false;
+        quint16 transferPort = 0;
+        QByteArray avatarHash;
         QVariantList messages;
     };
     void broadcast();
@@ -89,6 +108,7 @@ private:
     bool listen();
 
     DiscoveryOptions options_;
+    ChatHistory history_;
     QElapsedTimer clock_;
     QTimer heartbeat_;
     QTcpServer server_;
@@ -96,10 +116,14 @@ private:
     QHash<QString, Peer> peers_;
     QString id_;
     QString displayName_;
+    QByteArray sharedAvatar_;
+    QByteArray sharedAvatarHash_;
+    QSet<QString> avatarRequests_;
     QString selected_;
     QString notice_;
     bool active_ = true;
     int activeAttachments_ = 0;
+    quint16 localTransferPort_ = 0;
     quint64 sequence_ = 0;
     qsizetype attachmentHistoryBytes_ = 0;
     int activeInbound_ = 0;

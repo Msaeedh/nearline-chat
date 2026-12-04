@@ -104,6 +104,13 @@ int main(int argc, char **argv) {
             || !left.sendPayload({{"kind", "voice"}, {"name", voice}, {"data", voiceData}})
             || left.sendPayload({{"kind", "file"}, {"name", QStringLiteral("../escape.txt")}, {"data", fileData}}))
             return 10;
+        const auto canceled = QStringLiteral("cancel-before-send.txt");
+        if (!left.sendPayload({{"kind", "file"}, {"name", canceled}, {"data", fileData}})) return 20;
+        const auto staged = left.messages().last().toMap();
+        const auto canceledId = staged.value("messageId").toString();
+        if (!staged.value("canCancel").toBool() || !left.cancelQueuedAttachment(canceledId)
+            || left.cancelQueuedAttachment(canceledId)
+            || left.messages().last().toMap().value("delivery").toString() != QStringLiteral("canceled")) return 21;
         if (!await([&] {
             return contains(right, QStringLiteral("text"), greeting, false)
                 && contains(left, QStringLiteral("text"), greeting, true)
@@ -112,7 +119,8 @@ int main(int argc, char **argv) {
                 && contains(right, QStringLiteral("voice"), voice, false, voiceData)
                 && contains(left, QStringLiteral("voice"), voice, true, voiceData);
         })) return 11;
-        if (left.messages().size() != 3 || right.messages().size() != 3) return 12;
+        if (left.messages().size() != 4 || right.messages().size() != 3
+            || contains(right, QStringLiteral("file"), canceled, false, fileData)) return 12;
         stop();
         if (!await([&] { return left.state() == QStringLiteral("retrying")
                                && right.state() == QStringLiteral("retrying"); })) return 13;

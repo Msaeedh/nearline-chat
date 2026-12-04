@@ -1,0 +1,243 @@
+#include "chathistory.h"
+#include "attachmentpayload.h"
+
+#include <QCryptographicHash>
+#include <QDir>
+#include <QDirIterator>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
+#include <QSet>
+#include <QDateTime>
+#include <QStandardPaths>
+#include <QRegularExpression>
+#include <QUuid>
+
+#include <algorithm>
+
+namespace {
+constexpr qint64 maxMetadata = 1024 * 1024;
+constexpr qint64 maxArchive = 1024LL * 1024 * 1024;
+constexpr qsizetype maxRows = 160;
+
+QString uuid() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
+bool isUuid(const QString &value) {
+    return value.size() == 36 && !QUuid(value).isNull()
+        && QUuid(value).toString(QUuid::WithoutBraces) == value;
+}
+bool validProof(const QString &value) {
+    static const QRegularExpression allowed(QStringLiteral(R"(\A[A-Za-z0-9_-]{32,128}\z)"));
+    return allowed.match(value).hasMatch();
+}
+bool isPeer(const QString &value) { return isUuid(value) || value == QStringLiteral("@room"); }
+QString hash(const QString &value) {
+    return QString::fromLatin1(QCryptographicHash::hash(value.toUtf8(), QCryptographicHash::Sha256).toHex());
+}
+QVariantMap readObject(const QString &path) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly) || file.size() > maxMetadata) return {};
+    return QJsonDocument::fromJson(file.read(maxMetadata + 1)).object().toVariantMap();
+}
+bool writeBytes(const QString &path, const QByteArray &bytes) {
+    if (!QDir().mkpath(QFileInfo(path).path())) return false;
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) return false;
+    file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    return file.write(bytes) == bytes.size() && file.commit();
+}
+bool writeObject(const QString &path, const QVariantMap &object) {
+    const auto bytes = QJsonDocument::fromVariant(object).toJson(QJsonDocument::Compact);
+    return !bytes.isEmpty() && bytes.size() <= maxMetadata && writeBytes(path, bytes);
+}
+}
+
+ChatHistory::ChatHistory(QString scope) {
+    if (scope.isEmpty()) return;
+    const auto path = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    if (path.isEmpty()) return;
+    root_ = QDir(path).filePath(QStringLiteral("history-v1"));
+    scope_ = QDir(root_).filePath(hash(scope));
+}
+
+QString ChatHistory::scopeFor(const QString &transport, const QString &conversation) {
+    return transport + u'\n' + hash(conversation);
+}
+
+QPair<QString, QString> ChatHistory::memberIdentity() const {
+    if (scope_.isEmpty()) return {uuid(), uuid() + uuid()};
+    const auto path = QDir(scope_).filePath(QStringLiteral("member.json"));
+    const auto previous = readObject(path);
+    auto id = previous.value("id").toString();
+    auto proof = previous.value("proof").toString();
+    if (isUuid(id) && proof.size() == 72 && isUuid(proof.left(36)) && isUuid(proof.right(36)))
+        return {id, proof};
+    id = uuid();
+    proof = uuid() + uuid();
+    writeObject(path, {{"id", id}, {"proof", proof}});
+    return {id, proof};
+}
+
+QString ChatHistory::ownId() const { return memberIdentity().first; }
+
+QString ChatHistory::roomOwnershipProof() const {
+    if (scope_.isEmpty()) return {};
+    const auto path = QDir(scope_).filePath(QStringLiteral("room-owner.json"));
+    const auto proof = readObject(path).value(QStringLiteral("proof")).toString();
+    return validProof(proof) ? proof : QString();
+}
+
+void ChatHistory::setRoomOwnershipProof(const QString &proof) const {
+    if (scope_.isEmpty() || !validProof(proof)) return;
+    const auto path = QDir(scope_).filePath(QStringLiteral("room-owner.json"));
+    writeObject(path, {{QStringLiteral("proof"), proof}});
+}
+
+qint64 ChatHistory::roomDiscardBefore() const {
+    if (scope_.isEmpty()) return 0;
+    const auto path = QDir(scope_).filePath(QStringLiteral("room-discard.json"));
+    const auto cursor = readObject(path).value(QStringLiteral("through")).toLongLong();
+    return qBound(qint64(0), cursor, qint64(9007199254740991LL));
+}
+
+bool ChatHistory::setRoomDiscardBefore(qint64 cursor) const {
+    if (scope_.isEmpty()) return false;
+    const auto path = QDir(scope_).filePath(QStringLiteral("room-discard.json"));
+    if (cursor <= 0) return !QFileInfo::exists(path) || QFile::remove(path);
+    return writeObject(path, {{QStringLiteral("through"), QString::number(cursor)}});
+}
+
+QString ChatHistory::peerDir(const QString &peerId) const {
+    if (scope_.isEmpty() || !isPeer(peerId)) return {};
+    return QDir(scope_).filePath(peerId);
+}
+
+QMap<QString, QString> ChatHistory::savedPeers(qsizetype limit) const {
+    QMap<QString, QString> result;
+    if (scope_.isEmpty() || limit <= 0) return result;
+    const auto files = QDir(scope_).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks, QDir::Time);
+    for (const auto &info : files) {
+        const auto id = info.fileName();
+        if (!isUuid(id)) continue;
+        const auto object = readObject(QDir(info.absoluteFilePath()).filePath(QStringLiteral("chat.json")));
+        const auto name = object.value("name").toString().left(80);
+        if (!name.isEmpty() && !object.value("rows").toList().isEmpty()) result.insert(id, name);
+        if (result.size() >= limit) break;
+    }
+    return result;
+}
+
+QString ChatHistory::archiveFile(const QString &directory, const QVariantMap &row) const {
+    const auto id = row.value("messageId").toString();
+    if (directory.isEmpty() || !isUuid(id)) return {};
+    return QDir(directory).filePath((row.value("outgoing").toBool() ? QStringLiteral("out-")
+                                                                   : QStringLiteral("in-"))
+                                    + id + QStringLiteral(".bin"));
+}
+
+QVariantList ChatHistory::load(const QString &peerId) const {
+    const auto directory = peerDir(peerId);
+    if (directory.isEmpty()) return {};
+    const auto rows = readObject(QDir(directory).filePath(QStringLiteral("chat.json"))).value("rows").toList();
+    QVariantList result;
+    for (const auto &entry : rows.mid(qMax(qsizetype(0), rows.size() - maxRows))) {
+        auto row = entry.toMap();
+        const auto id = row.value("messageId").toString();
+        if (!isUuid(id)) continue;
+        row["peerId"] = peerId;
+        if (row.value("delivery") == QStringLiteral("sending") || row.value("delivery") == QStringLiteral("queued"))
+            row["delivery"] = QStringLiteral("failed");
+        if (row.value("archived").toBool()) {
+            const auto path = archiveFile(directory, row);
+            if (QFileInfo(path).isFile()) row["archivePath"] = path;
+        }
+        const auto external = row.value(QStringLiteral("localCopy")).toString();
+        if (!external.isEmpty()) {
+            const QFileInfo file(external);
+            if (!file.isAbsolute() || !file.isFile()
+                || (row.contains(QStringLiteral("localSourceModified"))
+                    && (file.size() != row.value(QStringLiteral("localSourceLength")).toLongLong()
+                        || file.lastModified().toMSecsSinceEpoch() != row.value(QStringLiteral("localSourceModified")).toLongLong())))
+                row.remove(QStringLiteral("localCopy"));
+        }
+        row.remove("archived");
+        row.remove("canCancel");
+        result.push_back(row);
+    }
+    return result;
+}
+
+bool ChatHistory::save(const QString &peerId, const QString &name, const QVariantList &rows) const {
+    const auto directory = peerDir(peerId);
+    if (directory.isEmpty()) return false;
+    if (rows.isEmpty()) return clear(peerId);
+    QVariantList records;
+    QSet<QString> referenced;
+    for (const auto &entry : rows.mid(qMax(qsizetype(0), rows.size() - maxRows))) {
+        auto row = entry.toMap();
+        if (!isUuid(row.value("messageId").toString())) continue;
+        const auto path = archiveFile(directory, row);
+        if (!path.isEmpty() && QFileInfo(path).isFile()) {
+            row["archived"] = true;
+            referenced.insert(QFileInfo(path).fileName());
+        }
+        row.remove("data");
+        row.remove("archivePath");
+        row.remove("canCancel");
+        records.push_back(row);
+    }
+    if (!writeObject(QDir(directory).filePath(QStringLiteral("chat.json")), {{"name", name.left(80)}, {"rows", records}}))
+        return false;
+    for (const auto &file : QDir(directory).entryList({"*.bin"}, QDir::Files | QDir::NoSymLinks)) {
+        if (!referenced.contains(file)) QFile::remove(QDir(directory).filePath(file));
+    }
+    return true;
+}
+
+bool ChatHistory::clear(const QString &peerId) const {
+    const auto directory = peerDir(peerId);
+    if (directory.isEmpty()) return false;
+    QDir dir(directory);
+    if (!dir.exists()) return true;
+    const auto index = dir.filePath(QStringLiteral("chat.json"));
+    if (QFileInfo::exists(index) && !QFile::remove(index)) return false;
+    bool ok = true;
+    for (const auto &entry : dir.entryList({"*.bin"}, QDir::Files | QDir::NoSymLinks))
+        if (!QFile::remove(dir.filePath(entry))) ok = false;
+    if (ok) QDir().rmdir(directory);
+    return ok;
+}
+
+void ChatHistory::archive(const QString &peerId, QVariantMap &row) const {
+    const auto kind = row.value("kind").toString();
+    if (kind != QStringLiteral("file") && kind != QStringLiteral("voice")) return;
+    const auto path = archiveFile(peerDir(peerId), row);
+    if (path.isEmpty()) return;
+    if (!QFileInfo::exists(path)) {
+        const auto data = NearlineAttachment::decode(row.value("data").toString(),
+            kind == QStringLiteral("voice") ? NearlineAttachment::maxVoiceBytes : NearlineAttachment::maxBytes);
+        if (data.isEmpty() || !writeBytes(path, data)) return;
+        pruneAttachments();
+    }
+    if (QFileInfo::exists(path)) row["archivePath"] = path;
+}
+
+void ChatHistory::pruneAttachments() const {
+    constexpr auto maxScan = 20000;
+    QList<QFileInfo> files;
+    qint64 bytes = 0;
+    QDirIterator iter(root_, {"*.bin"}, QDir::Files | QDir::NoSymLinks, QDirIterator::Subdirectories);
+    while (iter.hasNext() && files.size() < maxScan) {
+        iter.next();
+        auto info = iter.fileInfo();
+        bytes += info.size();
+        files.push_back(std::move(info));
+    }
+    if (bytes <= maxArchive) return;
+    std::sort(files.begin(), files.end(), [](const auto &a, const auto &b) { return a.lastModified() < b.lastModified(); });
+    for (const auto &file : files) {
+        if (bytes <= maxArchive) break;
+        if (QFile::remove(file.absoluteFilePath())) bytes -= file.size();
+    }
+}

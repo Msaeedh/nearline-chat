@@ -1,5 +1,6 @@
 #include "attachmentpayload.h"
 #include "peerhub.h"
+#include "sharedavatar.h"
 
 #include <QCoreApplication>
 #include <QEventLoop>
@@ -60,6 +61,7 @@ int main(int argc, char **argv) {
     aSettings.heartbeatMs = bSettings.heartbeatMs = 90;
     aSettings.expiryMs = bSettings.expiryMs = 480;
     aSettings.savePreferences = true;
+    aSettings.saveHistory = false;
     bSettings.savePreferences = false;
     PeerHub a(aSettings);
     auto b = std::make_unique<PeerHub>(bSettings);
@@ -72,6 +74,27 @@ int main(int argc, char **argv) {
 
     const QString aId = peerId(*b, "Alice");
     const QString bId = peerId(a, "بهرام");
+    QImage testPortrait(180, 180, QImage::Format_RGB32);
+    testPortrait.fill(QColor("#116688"));
+    const auto jpeg = SharedAvatar::encode(testPortrait);
+    CHECK(!jpeg.isEmpty());
+    CHECK(!a.peers().first().toMap().value("hasPhoto").toBool());
+    QUrl photo;
+    int photoReplies = 0;
+    QObject::connect(&a, &PeerHub::profilePhotoReady, &app, [&](const QString &id, const QUrl &value) {
+        if (id == bId) { photo = value; ++photoReplies; }
+    });
+    a.requestProfilePhoto(bId);
+    CHECK(photoReplies == 1 && photo.isEmpty());
+    b->setSharedProfilePhoto(jpeg);
+    CHECK(until([&] { return a.peers().first().toMap().value("hasPhoto").toBool(); }));
+    a.requestProfilePhoto(bId);
+    CHECK(until([&] { return photoReplies == 2; }));
+    CHECK(photo == SharedAvatar::url(jpeg));
+    b->setSharedProfilePhoto({});
+    CHECK(until([&] { return !a.peers().first().toMap().value("hasPhoto").toBool(); }));
+    a.requestProfilePhoto(bId);
+    CHECK(photoReplies == 3 && photo.isEmpty());
     CHECK(!a.send("no peer selected"));
     a.selectPeer(bId);
     b->selectPeer(aId);

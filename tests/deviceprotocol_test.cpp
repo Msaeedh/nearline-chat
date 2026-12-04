@@ -160,5 +160,33 @@ int main(int argc, char **argv) {
     CHECK(h.sync(alice, 0, {text(bob, 1)}).first == 200);
     auto clean = h.sync(bob, cursor);
     CHECK(clean.first == 200 && clean.second["messages"].toArray().size() == 1);
+    // Room broadcast is separate from direct traffic, and an invite alone
+    // must not grant creator rights.
+    const auto owner = QString(48, 'o');
+    qint64 roomTime = 1200;
+    DeviceProtocol shared{room, token, [&] { return roomTime; }, owner};
+    const auto syncRoom = [&](const QString &id, bool supported, const QString &proof = {},
+                              QJsonObject options = {}, QJsonArray rows = {}) {
+        auto body = credentials(id);
+        body.insert("name", id == alice ? "Alice" : "Bob");
+        body.insert("cursor", 0);
+        body.insert("outbox", rows);
+        body.insert("roomChat", supported);
+        if (!proof.isEmpty()) body.insert("roomOwner", proof);
+        if (!options.isEmpty()) body.insert("roomOptions", options);
+        roomTime += 700;
+        return shared.handle("/v1/sync", body);
+    };
+    const QJsonObject options{{"title", "Weekend"}, {"description", "A planning room"}};
+    CHECK(syncRoom(bob, true, token, options).first == 403);
+    const auto manage = syncRoom(alice, true, owner, options);
+    CHECK(manage.first == 200 && manage.second["roomOwner"].toBool());
+    CHECK(syncRoom(bob, true).second["roomDescription"] == "A planning room");
+    const QJsonObject message{{"id", idFor(927)}, {"kind", "room-text"}, {"to", "@room"}, {"text", "Hello room"}};
+    CHECK(syncRoom(alice, true, {}, {}, {message}).second["accepted"].toArray().size() == 1);
+    CHECK(syncRoom(bob, false).second["messages"].toArray().isEmpty());
+    const auto received = syncRoom(bob, true).second["messages"].toArray();
+    CHECK(received.size() == 1 && received.first().toObject()["kind"] == "room-text");
+    CHECK(syncRoom(alice, true).second["messages"].toArray().isEmpty());
     return 0;
 }

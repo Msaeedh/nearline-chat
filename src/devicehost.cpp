@@ -112,7 +112,9 @@ bool DeviceHost::start(const QString &room, const QString &network) {
     }
     room_ = room;
     address_ = QStringLiteral("http://%1:%2").arg(bind_.toString()).arg(PrivateHost::port);
-    protocol_ = std::make_unique<DeviceProtocol>(room_, key_);
+    ownerKey_ = QUuid::createUuid().toString(QUuid::WithoutBraces)
+        + QUuid::createUuid().toString(QUuid::WithoutBraces);
+    protocol_ = std::make_unique<DeviceProtocol>(room_, key_, DeviceProtocol::Clock{}, ownerKey_);
     error_.clear();
     monitor_.start();
     emit changed();
@@ -157,6 +159,7 @@ void DeviceHost::stop() {
     address_.clear();
     room_.clear();
     key_.clear();
+    ownerKey_.clear();
     error_.clear();
     stopPlatformHost();
     emit changed();

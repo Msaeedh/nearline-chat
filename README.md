@@ -28,6 +28,11 @@ On the same Wi-Fi, Nearline finds other people automatically. Nobody has to host
 
 ## See it in action
 
+| Room workspace | Light settings |
+| --- | --- |
+| <img src="docs/nearline-v060-room-chat.png" alt="Nearline room workspace with group chat, people and voice actions" width="275"> | <img src="docs/nearline-v060-settings-light.png" alt="Nearline settings matching the Light theme" width="275"> |
+
+
 | Nearby radar | Categorized settings |
 | --- | --- |
 | <img src="docs/nearline-v050-radar.png" alt="Nearby radar sweep and one discovered device" width="275"> | <img src="docs/nearline-v050-settings.png" alt="Nearline settings: Appearance, Connection, Chat, Alerts and Profile" width="275"> |
@@ -45,8 +50,8 @@ Captured from the running app at phone width with demo rooms, alerts, and a real
 ## Get started
 
 1. Download the build for your device from [Downloads and release history](#downloads-and-release-history).
-2. Open Nearline on two devices connected to the same Wi-Fi or LAN. Each person chooses a display name on first launch. A profile photo is optional and is stored only on that device.
-3. Choose a person and send a text, attach a file, or record a voice note. Voice notes are drafts until you send them. Open **Settings** to customize appearance, motion, and the keyboard.
+2. Open Nearline on two devices connected to the same Wi-Fi or LAN. Each person chooses a display name on first launch. A profile photo is optional. It stays on that device unless you turn on profile photo sharing.
+3. Choose a person and send a text, attach a file, or record a voice note. Voice notes are drafts until you send them. Open **Settings** to customize appearance, chat font size, and the keyboard.
 
 On Windows, extract the **x64 ZIP** before opening the executable. On Android, install the **arm64 APK** on a device you control; Android may ask you to allow installation from the app that opened the file. GitHub APKs are sideloaded, not distributed through Google Play. If Android refuses to update a previously installed debug preview, uninstall the old preview and then install the new one. Uninstalling clears Nearline’s local settings.
 
@@ -75,11 +80,24 @@ Room creation and calls require the relay to be [updated and configured](docs/re
 ## What’s in this version
 
 - Automatic discovery with an animated Nearby radar; device-hosted rooms on trusted Wi-Fi or a private VPN, and HTTPS relay rooms for the Internet.
-- Text, selected files and voice notes in either mode. Files can be up to **50 MB**; voice notes can be up to **5 MiB**. Incoming files aren’t opened or written to a chosen folder automatically.
+- Text, selected files and voice notes in either mode. Relay file transfers are limited to **50 MB**; Nearby clients running v0.6 stream larger files with explicit approval above **100 MB**. Voice notes stay at **5 MiB**. Incoming files are never opened automatically.
 - Desktop split view and phone layout with one pane at a time. The composer takes the on-screen keyboard into account.
-- Light/dark chat themes, three palettes, a darker categorized settings panel, a real radar motion toggle, and a configurable Enter-to-send preference. Chat history is held in memory for the session.
+- Light/dark chat themes, three palettes, a darker categorized settings panel, a real radar motion toggle, and a configurable Enter-to-send preference. Chat history is stored locally; users can delete it from the conversation.
 
 See the [feature brainstorm and scope decisions](docs/feature-notes.md).
+
+## v0.6 preview: what changed
+
+- **Internet rooms:** open Internet to see joined rooms, their connection status and unread counts. Enter a room for group chat, calls, and its member list. Choose a person for a direct conversation.
+- **Invites:** scan or import a room QR code, paste an invite, or enter its details manually. Review the server and room before joining. Keep QR codes and links private: they contain the room key.
+- **Nearby files:** choose individual files in your profile's Shared Files area to list their originals on trusted Wi-Fi. Other Nearby users can browse the list and download directly from your device while you are online. Files sent directly over the local network above 100 MB wait for an explicit approval, then start automatically. Decline or cancel to stop a pending transfer. Relay attachment limits are unchanged.
+- **Downloads and chat history:** received Nearby files can be managed inside the app. Removing a history entry is distinct from deleting a downloaded copy. Your device retains conversations and attachments locally, and lets you delete local chat history.
+- **Appearance:** choose Light, Dark or Hacker, keep the color palette of your choice, and adjust chat text size independently. Profile photo sharing is off until you enable it. Tap a peer's avatar to open their profile.
+- **Help:** tap the Nearline launcher logo for setup, joining, room creation, troubleshooting, and contact information.
+
+Use the v0.6 relay for room-wide chat and owner controls. Older relays remain usable for the direct conversations they already supported. See [relay options](docs/relay-options.md) before choosing an Internet relay. No public Nearline relay is included.
+
+For the iPhone Simulator build and real-device signing requirements, see [Nearline for iOS](ios/README.md).
 
 ## Build from source
 
@@ -91,7 +109,7 @@ cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-If CMake can’t locate Qt, set `CMAKE_PREFIX_PATH` to the Qt installation for your compiler. Tests cover LAN messages, delivery acknowledgments, relay reconnect, simultaneous rooms, voice call state, QR encoding, and an offscreen Qt Quick window. Android preview CI additionally installs and opens the exact ARM64 APK on an Android 15 emulator.
+If CMake can’t locate Qt, set `CMAKE_PREFIX_PATH` to the Qt installation for your compiler. Tests cover LAN messages, delivery acknowledgments, relay reconnect, simultaneous rooms, voice call state, QR encoding/decoding, streamed LAN transfers, history recovery, and an offscreen Qt Quick window. Android preview CI additionally installs and opens the exact ARM64 APK on an Android 15 emulator.
 
 | Path | Responsibility |
 | --- | --- |
@@ -110,4 +128,4 @@ If CMake can’t locate Qt, set `CMAKE_PREFIX_PATH` to the Qt installation for y
 
 **Device hosting:** only trusted private IPv4 networks are accepted, and the room key is sent to the host without app-level encryption. Use a private encrypted VPN or a trusted Wi-Fi network. Never port-forward it.
 
-**Internet:** TLS protects traffic between your device and the relay, but this is **not end-to-end encryption**: the relay operator can read messages and attachments. A room key limits access to the room, not what the operator can see. Choose a trusted operator, keep the room key private, and share it separately from public instructions. Neither mode provides permanent history, verified identities, read receipts, or background push notifications.
+**Internet:** TLS protects traffic between your device and the relay, but this is **not end-to-end encryption**: the relay operator can read messages and attachments. A room key limits access to the room, not what the operator can see. Choose a trusted operator, keep the room key private, and share it separately from public instructions. Conversation history is retained on your own device, not as a permanent server mailbox. The app does not provide verified identities, read receipts, or background push notifications.

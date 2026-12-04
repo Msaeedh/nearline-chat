@@ -82,10 +82,12 @@ def parse_item(obj, sender):
         raise RequestError(400, "Invalid message")
     mid, to, kind = (obj.get(k) for k in ("id", "to", "kind"))
     msg, label, data = (obj.get(k, "") for k in ("text", "name", "data"))
-    if not checked(mid, ID_RE) or not checked(to, ID_RE) or to == sender:
+    if (not checked(mid, ID_RE) or to == sender
+            or (to != "@room" if kind == "room-text" else not checked(to, ID_RE))):
         raise RequestError(400, "Invalid message or recipient")
-    if kind == "text":
-        if not clean(msg, 2000, multiline=True) or not msg.strip() or label != "" or data != "":
+    if kind in ("text", "room-text"):
+        if (not clean(msg, 2000, multiline=True) or len(msg.encode("utf-8")) > 3072
+                or not msg.strip() or label != "" or data != ""):
             raise RequestError(400, "Invalid text message")
     elif kind in ("file", "voice", "file-part"):
         if (msg != "" or not clean(label, 160) or not label.strip() or label in (".", "..")
@@ -125,6 +127,7 @@ class Member:
     name: str
     seen: float
     file_chunks: bool = False
+    photo: str = ""
 
 
 @dataclass
@@ -202,6 +205,9 @@ class Room:
     calls: list = field(default_factory=list)
     last_voice_request: dict = field(default_factory=dict)
     last_dial: dict = field(default_factory=dict)
+    owner_hash: bytes = b""
+    title: str = ""
+    description: str = ""
 
     def trim(self, now, member=None, cursor=0):
         self.members = {k: v for k, v in self.members.items() if now - v.seen < MEMBER_TTL}
@@ -287,10 +293,11 @@ class Relay:
             while room in self.rooms:
                 room = "room-" + secrets.token_urlsafe(12)
             token = secrets.token_urlsafe(32)
+            owner = secrets.token_urlsafe(32)
             start = time.time_ns() // 1_000_000 * 1024
-            self.rooms[room] = Room(digest(token), start, created=now, touched=now)
+            self.rooms[room] = Room(digest(token), start, created=now, touched=now, owner_hash=digest(owner))
             self.creations.append((now, source))
-            return {"room": room, "token": token}
+            return {"room": room, "token": token, "owner": owner}
 
     def voice(self, body):
         if not isinstance(body, dict):
@@ -395,6 +402,25 @@ class Relay:
         chunks = body.get("fileChunks", False)
         if not isinstance(chunks, bool):
             raise RequestError(400, "Invalid client capability")
+        photo = body.get("photo", "")
+        if not isinstance(photo, str) or len(photo) > 16 * 1024:
+            raise RequestError(400, "Invalid profile photo")
+        if photo:
+            try:
+                raw_photo = base64.b64decode(photo, validate=True)
+            except (ValueError, binascii.Error):
+                raise RequestError(400, "Invalid profile photo") from None
+            if (not raw_photo.startswith(b"\xff\xd8\xff") or not raw_photo.endswith(b"\xff\xd9")
+                    or base64.b64encode(raw_photo).decode("ascii") != photo):
+                raise RequestError(400, "Invalid profile photo")
+        room_chat = body.get("roomChat", False)
+        owner = body.get("roomOwner", "")
+        options = body.get("roomOptions")
+        if (not isinstance(room_chat, bool)
+                or (owner != "" and not checked(owner, TOKEN_RE))
+                or (options is not None and (not isinstance(options, dict)
+                    or not clean(options.get("title"), 64) or not clean(options.get("description"), 250)))):
+            raise RequestError(400, "Invalid room options")
         # Reject unauthenticated participants before decoding large attachments.
         # Do not keep the lock during this potentially expensive validation.
         with self.lock:
@@ -420,8 +446,14 @@ class Relay:
                     raise RequestError(429, "Sync too frequent")
             elif len(r.members) == MAX_PEERS:
                 raise RequestError(503, "This room has reached its device limit")
+            owns_room = bool(owner and r.owner_hash and hmac.compare_digest(digest(owner), r.owner_hash))
+            if options is not None:
+                if not owns_room:
+                    raise RequestError(403, "Room owner authorization required")
+                r.title = options["title"].strip()
+                r.description = options["description"].strip()
             r.trim(now, identity, cursor)
-            r.members[identity] = Member(key_hash, name.strip(), now, chunks)
+            r.members[identity] = Member(key_hash, name.strip(), now, chunks, photo)
             if r.created is not None:
                 r.touched = now
             accepted, rejected = [], []
@@ -436,9 +468,13 @@ class Relay:
                         rejected.append(item["id"])
                     continue
                 size = len(item["data"]) + 8192
-                if rid not in r.members:
+                if rid not in r.members and (rid != "@room" or not room_chat):
                     rejected.append(item["id"])
                     continue
+                if rid == "@room":
+                    group_indices = [i for i, draft in enumerate(r.queue) if draft.value["to"] == "@room"]
+                    if len(group_indices) >= MAX_RECIPIENT_QUEUE:
+                        r.queue_size -= r.queue.pop(group_indices[0]).size
                 if (len(r.queue) >= MAX_ROOM_QUEUE
                         or len(r.recent) >= MAX_DEDUP or r.queue_size + size > ROOM_QUEUE_BYTES
                         or sum(m.value["to"] == rid for m in r.queue) >= MAX_RECIPIENT_QUEUE):
@@ -469,14 +505,17 @@ class Relay:
             size = 0
             through = r.seq
             for m in r.queue:
-                if m.value["to"] == identity and m.value["seq"] > cursor:
-                    if size + m.size > MAX_BODY - 65536 or len(pending) >= 24:
+                receiver = m.value["to"]
+                if ((receiver == identity or (receiver == "@room" and room_chat and m.value["from"] != identity))
+                        and m.value["seq"] > cursor):
+                    if size + m.size > MAX_BODY - 384 * 1024 or len(pending) >= 24:
                         through = pending[-1]["seq"]
                         break
                     size += m.size
                     pending.append({k: v for k, v in m.value.items() if k != "to"})
             peers = [({"id": peerid, "name": peer.name, "online": now - peer.seen < PRESENCE_TTL}
-                      | ({"fileChunks": True} if peer.file_chunks else {}))
+                      | ({"fileChunks": True} if peer.file_chunks else {})
+                      | ({"photo": peer.photo} if peer.photo else {}))
                      for peerid, peer in r.members.items() if peerid != identity]
             call = r.find_call(identity)
             inbound = call and call.mode == "direct" and not call.active and call.caller != identity
@@ -484,7 +523,8 @@ class Relay:
                      "peerName": r.members[call.caller].name if inbound else "",
                      "groupActive": r.group_call() is not None}
             return {"peers": peers, "messages": pending, "cursor": through, "cursorReset": reset,
-                    "accepted": accepted, "rejected": rejected, "voice": voice}
+                    "accepted": accepted, "rejected": rejected, "voice": voice,
+                    "roomChat": True, "roomOwner": owns_room, "roomTitle": r.title, "roomDescription": r.description}
 
 
 class Handler(BaseHTTPRequestHandler):

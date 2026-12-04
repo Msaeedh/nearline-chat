@@ -1,6 +1,9 @@
 package com.saeed.nearlinechat;
 
+import android.Manifest;
 import android.content.Context;
+import android.content.pm.PackageManager;
+import android.provider.Settings;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -10,6 +13,11 @@ import org.qtproject.qt.android.bindings.QtActivity;
 public final class NearlineActivity extends QtActivity {
     private static final AtomicReference<String> pendingInvite = new AtomicReference<>();
     private static volatile Context application;
+    private static final int MICROPHONE_REQUEST_CODE = 0x4E73;
+    private static final String MICROPHONE_PREFS = "nearline-permissions";
+    private static final String MICROPHONE_ASKED = "microphone-asked";
+    private long microphoneRequest;
+    private static native void microphonePermissionResult(long request, int result);
     private static final AtomicReference<NearlineActivity> resumed = new AtomicReference<>();
 
     // The exported Activity receives untrusted links. Only stage them for the
@@ -52,6 +60,11 @@ public final class NearlineActivity extends QtActivity {
     @Override
     public void onDestroy() {
         resumed.compareAndSet(this, null);
+        if (microphoneRequest != 0) {
+            final long request = microphoneRequest;
+            microphoneRequest = 0;
+            microphonePermissionResult(request, 3);
+        }
         if (isFinishing()) NearlineHostService.stop(application);
         super.onDestroy();
     }
@@ -76,6 +89,72 @@ public final class NearlineActivity extends QtActivity {
 
     public static void stopHostingForeground() {
         NearlineHostService.stop(application);
+    }
+
+    public static boolean requestNearlineMicrophone(long request) {
+        NearlineActivity activity = resumed.get();
+        if (activity == null || activity.isFinishing()) return false;
+        activity.runOnUiThread(() -> activity.requestMicrophoneOnUi(request));
+        return true;
+    }
+
+    private void requestMicrophoneOnUi(long request) {
+        if (isFinishing() || isDestroyed() || microphoneRequest != 0) {
+            microphonePermissionResult(request, 3); // unavailable
+            return;
+        }
+        final String permission = Manifest.permission.RECORD_AUDIO;
+        if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {
+            microphonePermissionResult(request, 0);
+            return;
+        }
+        final boolean asked = getSharedPreferences(MICROPHONE_PREFS, MODE_PRIVATE)
+            .getBoolean(MICROPHONE_ASKED, false);
+        if (asked && !shouldShowRequestPermissionRationale(permission)) {
+            microphonePermissionResult(request, 2); // system settings required
+            return;
+        }
+        microphoneRequest = request;
+        try {
+            requestPermissions(new String[]{permission}, MICROPHONE_REQUEST_CODE);
+        } catch (RuntimeException exception) {
+            microphoneRequest = 0;
+            microphonePermissionResult(request, 3);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] permissions, int[] grants) {
+        if (code != MICROPHONE_REQUEST_CODE) {
+            super.onRequestPermissionsResult(code, permissions, grants);
+            return;
+        }
+        final long request = microphoneRequest;
+        microphoneRequest = 0;
+        if (request == 0) return;
+        if (grants.length == 0) {
+            microphonePermissionResult(request, 3);
+            return;
+        }
+        getSharedPreferences(MICROPHONE_PREFS, MODE_PRIVATE).edit().putBoolean(MICROPHONE_ASKED, true).apply();
+        final boolean granted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+        final boolean canAskAgain = shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO);
+        microphonePermissionResult(request, granted ? 0 : canAskAgain ? 1 : 2);
+    }
+
+    public static boolean openNearlinePermissionSettings() {
+        NearlineActivity activity = resumed.get();
+        if (activity == null || activity.isFinishing()) return false;
+        activity.runOnUiThread(() -> {
+            try {
+                Intent settings = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", activity.getPackageName(), null));
+                activity.startActivity(settings);
+            } catch (RuntimeException exception) {
+                // Screen still explains how to open settings manually.
+            }
+        });
+        return true;
     }
 
     public static boolean takeHostStopRequest() {

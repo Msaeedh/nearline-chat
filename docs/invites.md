@@ -1,10 +1,17 @@
-# Share an Internet room
+# Invite someone to a Nearline room
 
-Only give your room invite to people you want in that private room. Internet relay operators can see call and message content; invites do not add end-to-end encryption.
+A private invite is a key to the room. Send its link or QR image privately, not in a public post.
 
-1. In Nearline, go to **Settings → Connection**, select a room, and choose **Show invite**.
-2. Let someone scan the QR with their phone's camera, or copy and send the invite text privately.
-3. On Android, a scanner that supports custom app links can offer to open the invite with Nearline. Otherwise use the scanner's **Copy** option and paste the full text into Nearline's **Paste invite** field. This also works for computers using the invite text.
-4. Review the server and room in Nearline and press **Join room** yourself. Opening a link never joins automatically.
+## Share a room
 
-The QR and copied invitation contain the relay address, room ID, and secret invite key. Do not post screenshots or invites publicly. Nearline generates each QR locally without sending it to a QR service. The Android app requires an HTTPS relay address.
+1. Open a room under **Internet** and choose **Invite**.
+2. Choose **Copy invite link** to send the link as text, or **Share QR code** to send the actual PNG with your phone's share menu. Desktop builds can save the PNG to share in another app.
+3. Only invite people you trust. Someone with the link or QR can forward it to others.
+
+## Join a room
+
+1. Open the **Internet** screen or go to **Settings → Connection → Connect to a server**.
+2. Choose **Scan QR code** and start the camera, or choose a saved PNG/JPEG image of the QR. For a link, copy it first and tap **Paste invite from clipboard**. A complete invite link or the three individual fields can also be entered manually.
+3. Review the server and room, then tap **Join room**. Opening, scanning, or pasting an invite never joins automatically.
+
+QR generation and scanning happen on the device. The QR image and invite link both contain the host address, room ID, and secret invite key. Device-hosted invites require the same trusted Wi-Fi or private VPN. For Internet relay rooms, a trusted, compatible HTTPS relay is required. HTTPS is not end-to-end encryption: the relay operator can see call and message content.

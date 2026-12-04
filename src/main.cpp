@@ -1,5 +1,7 @@
 #include "attachments.h"
+#include "localtransfers.h"
 #include "devicehost.h"
+#include "sharedavatar.h"
 #include "invites.h"
 #include "notices.h"
 #include "peerhub.h"
@@ -13,6 +15,7 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
+#include <QQuickItem>
 #include <QQuickWindow>
 #include <QTimer>
 #include <QSet>
@@ -52,9 +55,11 @@ int main(int argc, char **argv) {
     const bool capture = captureArg >= 0;
     const bool smoke = args.contains(QStringLiteral("--smoke"));
     const bool profilePreview = capture && args.contains(QStringLiteral("--profile-preview"));
+    const bool roomPreview = (capture || smoke) && args.contains(QStringLiteral("--room-preview"));
     QCoreApplication::setOrganizationName(QStringLiteral("SaeedSamples"));
     QCoreApplication::setApplicationName(capture || smoke
         ? QStringLiteral("NearlineChatPreview") : QStringLiteral("NearlineChat"));
+    QCoreApplication::setApplicationVersion(QStringLiteral(NEARLINE_APP_VERSION));
     QQuickStyle::setStyle(QStringLiteral("Basic"));
 
     PeerHub::DiscoveryOptions options;
@@ -71,17 +76,28 @@ int main(int argc, char **argv) {
         options.savePreferences = companionOptions.savePreferences = false;
     }
     PeerHub mesh(options);
+    LocalTransfers localTransfers(&mesh, {}, !(capture || smoke));
     std::unique_ptr<PeerHub> previewPeer;
     if (capture || smoke) {
-        if (capture && !profilePreview) mesh.setDisplayName(QStringLiteral("Saeed"));
+        if ((capture && !profilePreview) || roomPreview) mesh.setDisplayName(QStringLiteral("Saeed"));
         previewPeer = std::make_unique<PeerHub>(companionOptions);
         previewPeer->setDisplayName(QStringLiteral("Mina"));
     }
     Preferences preferences;
-    RoomHub rooms;
-    DeviceHost deviceHost;
+    RoomHub rooms(roomPreview);
+    const auto updateAvatar = [&] {
+        const auto jpeg = preferences.profilePhotoShared()
+            ? SharedAvatar::fromLocalPng(preferences.profilePhoto()) : QByteArray();
+        mesh.setSharedProfilePhoto(jpeg);
+        rooms.setSharedProfilePhoto(jpeg);
+    };
+    QObject::connect(&preferences, &Preferences::profilePhotoChanged, &mesh, updateAvatar);
+    QObject::connect(&preferences, &Preferences::profilePhotoSharedChanged, &mesh, updateAvatar);
+    if (!(capture || smoke)) updateAvatar();
+    DeviceHost deviceHost(roomPreview);
     QObject::connect(&deviceHost, &DeviceHost::started, &rooms, [&] {
-        rooms.join(QUrl(deviceHost.address()), deviceHost.room(), deviceHost.key(), mesh.displayName());
+        if (rooms.join(QUrl(deviceHost.address()), deviceHost.room(), deviceHost.key(), mesh.displayName()))
+            rooms.active()->setRoomOwnerKey(deviceHost.ownerKey());
     });
     VoiceClient voice;
     Invites invites;
@@ -152,6 +168,7 @@ int main(int argc, char **argv) {
     });
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty(QStringLiteral("lanMesh"), &mesh);
+    engine.rootContext()->setContextProperty(QStringLiteral("localTransfers"), &localTransfers);
     engine.rootContext()->setContextProperty(QStringLiteral("rooms"), &rooms);
     engine.rootContext()->setContextProperty(QStringLiteral("voice"), &voice);
     engine.rootContext()->setContextProperty(QStringLiteral("invites"), &invites);
@@ -217,6 +234,69 @@ int main(int argc, char **argv) {
         ? QStringLiteral("light") : QStringLiteral("dark"));
     preferences.setPaletteName(args.contains(QStringLiteral("--ember-preview")) ? QStringLiteral("ember")
         : (args.contains(QStringLiteral("--iris-preview")) || smoke ? QStringLiteral("iris") : QStringLiteral("aurora")));
+    if (roomPreview) {
+        window->resize(420, 820);
+        RelayClient guest(true);
+        QTimer scenario;
+        scenario.setInterval(60);
+        int step = 0;
+        QString id;
+        const QString guestText = QStringLiteral("Meet at the trailhead at nine?");
+        const QString answer = QStringLiteral("Nine works. I’ll bring an extra map.");
+        const auto findVisual = [&](auto &&self, QQuickItem *parent, const QString &name) -> QQuickItem * {
+            if (parent->objectName() == name) return parent;
+            for (auto *child : parent->childItems()) if (auto *item = self(self, child, name)) return item;
+            return nullptr;
+        };
+        const auto control = [&](const QString &name) { return findVisual(findVisual, window->contentItem(), name); };
+        const auto click = [&](const QString &name) {
+            const auto *item = control(name);
+            return item && item->isVisible() && QMetaObject::invokeMethod(const_cast<QQuickItem *>(item), "clicked");
+        };
+        QObject::connect(&scenario, &QTimer::timeout, &app, [&] {
+            auto *client = rooms.active();
+            if (step == 0) {
+                if (!deviceHost.start(QStringLiteral("weekend-plan"))
+                    || !guest.connectToRelay(QUrl(deviceHost.address()), deviceHost.room(), deviceHost.key(),
+                                             QStringLiteral("Mina"))
+                    || !click(QStringLiteral("chooseInternetNetwork"))) {
+                    qCritical("Could not start the room workspace fixture");
+                    app.exit(7); return;
+                }
+                id = rooms.roomList().value(0).toMap().value("id").toString();
+                ++step;
+            } else if (step == 1 && client->roomOwner() && guest.roomChatSupported()) {
+                auto *card = control(QStringLiteral("internetRoomCard_") + id);
+                if (!card || !card->isVisible()) return;
+                if (!click(QStringLiteral("internetRoomCard_") + id)
+                    || !client->updateRoomOptions(QStringLiteral("Weekend crew"), QStringLiteral("Plan Saturday’s hike together."))
+                    || !guest.sendRoomText(guestText)) { app.exit(8); return; }
+                ++step;
+            } else if (step == 2 && client->roomMessages().size() == 1) {
+                auto *roomInput = control(QStringLiteral("roomMessageInput"));
+                if (!roomInput || !roomInput->setProperty("text", answer)
+                    || !click(QStringLiteral("sendRoomTextButton"))) { app.exit(9); return; }
+                ++step;
+            } else if (step == 3 && guest.roomMessages().size() == 2 && client->roomTitle() == "Weekend crew") {
+                if (guest.roomMessages().last().toMap().value("text") != answer
+                    || !control(QStringLiteral("joinRoomVoiceButton"))
+                    || !control(QStringLiteral("joinRoomVoiceButton"))->isVisible()) { app.exit(10); return; }
+                if (args.contains(QStringLiteral("--room-list-preview"))) {
+                    if (!click(QStringLiteral("roomDirectoryBack"))) { app.exit(11); return; }
+                }
+                ++step;
+            } else if (step == 4) {
+                const auto shot = window->grabWindow();
+                app.exit(!shot.isNull() && (!capture || shot.save(path)) ? 0 : 12);
+            }
+        });
+        scenario.start();
+        QTimer::singleShot(15000, &app, [&] {
+            qCritical("Room workspace smoke timed out at step %d", step);
+            app.exit(13);
+        });
+        return app.exec();
+    }
     if (profilePreview) {
         QTimer::singleShot(250, &app, [&, path] {
             auto *sheet = window->findChild<QObject *>(QStringLiteral("nameSheet"));

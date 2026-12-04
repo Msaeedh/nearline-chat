@@ -1,0 +1,94 @@
+name: Nearline iOS Simulator Preview
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master, 'ios-preview/**']
+    paths:
+      - '.github/workflows/ios-preview.yml'
+      - 'CMakeLists.txt'
+      - 'ios/**'
+      - 'qml/**'
+      - 'src/**'
+  pull_request:
+    paths:
+      - '.github/workflows/ios-preview.yml'
+      - 'CMakeLists.txt'
+      - 'ios/**'
+      - 'qml/**'
+      - 'src/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nearline-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios-simulator:
+    # Qt 6.8 iOS SDK ships x86_64 simulator Qt libraries. Use Intel Xcode
+    # rather than making an unsigned ARM/device artifact look installable.
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install Qt for iOS
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06
+        with:
+          version: '6.8.3'
+          host: mac
+          target: ios
+          arch: ios
+          modules: qtmultimedia
+          aqtversion: '==3.3.*'
+          cache: true
+      - name: Build unsigned iOS Simulator app
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          xcodebuild -version
+          test -x "$QT_ROOT_DIR/bin/qt-cmake"
+          "$QT_ROOT_DIR/bin/qt-cmake" -S . -B build-ios -G Xcode \
+            -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator \
+            -DCMAKE_OSX_ARCHITECTURES=x86_64 -DBUILD_TESTING=OFF \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO
+          cmake --build build-ios --config Release --target NearlineChat --parallel 3 \
+            -- -sdk iphonesimulator CODE_SIGNING_ALLOWED=NO
+          app="$(find build-ios -type d -path '*/Release-iphonesimulator/NearlineChat.app' -print -quit)"
+          test -n "$app"
+          test -f "$app/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist" | grep -Fx com.saeed.nearlinechat
+          /usr/libexec/PlistBuddy -c 'Print NSMicrophoneUsageDescription' "$app/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print NSLocalNetworkUsageDescription' "$app/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print NSCameraUsageDescription' "$app/Info.plist"
+          echo "NEARLINE_SIM_APP=$app" >> "$GITHUB_ENV"
+      - name: Install and verify app stays running on iPhone Simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ios-preview
+          device_id="$(xcrun simctl list -j devices available | jq -r '[.devices[][] | select(.isAvailable and (.name | startswith("iPhone"))) | .udid] | first // empty')"
+          test -n "$device_id"
+          trap 'xcrun simctl shutdown "$device_id" || true' EXIT
+          xcrun simctl boot "$device_id"
+          xcrun simctl bootstatus "$device_id" -b
+          xcrun simctl status_bar "$device_id" override --time '9:41' --dataNetwork wifi --wifiMode active --batteryState unplugged --batteryLevel 100
+          xcrun simctl install "$device_id" "$NEARLINE_SIM_APP"
+          launch="$(xcrun simctl launch "$device_id" com.saeed.nearlinechat)"
+          echo "$launch"
+          pid="${launch##*: }"
+          [[ "$pid" =~ ^[0-9]+$ ]]
+          sleep 6
+          kill -0 "$pid"
+          xcrun simctl io "$device_id" screenshot ios-preview/iPhone-startup.png
+          ditto -c -k --sequesterRsrc --keepParent "$NEARLINE_SIM_APP" ios-preview/NearlineChat-iOS-Simulator-x86_64.zip
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nearline-ios-simulator
+          path: ios-preview/*
+          if-no-files-found: error
+          retention-days: 10

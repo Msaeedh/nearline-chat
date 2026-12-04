@@ -37,6 +37,8 @@ QVariantList RoomHub::roomList() const {
             {QStringLiteral("address"), room.base.toString(QUrl::FullyEncoded)},
             {QStringLiteral("state"), room.client->state()},
             {QStringLiteral("deviceHosted"), room.client->deviceHosted()},
+            {QStringLiteral("title"), room.client->roomTitle()},
+            {QStringLiteral("description"), room.client->roomDescription()},
             {QStringLiteral("active"), room.client == selected_},
             {QStringLiteral("unread"), room.unread},
         });
@@ -101,6 +103,7 @@ bool RoomHub::join(const QUrl &url, const QString &room, const QString &token,
         return false;
     }
     auto *client = new RelayClient(allowLoopbackHttp_, this);
+    client->setSharedProfilePhoto(sharedAvatar_);
     if (!client->connectToRelay(base, room, token, name)) {
         setStatus(client->statusText());
         client->deleteLater();
@@ -108,13 +111,14 @@ bool RoomHub::join(const QUrl &url, const QString &room, const QString &token,
     }
     const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     rooms_.append(Room{id, base, room, token, client});
+    connect(client, &RelayClient::roomInfoChanged, this, &RoomHub::roomListChanged);
     connect(client, &RelayClient::stateChanged, this, [this, client, id, room] {
         emit roomListChanged();
         emit connectionChanged(id, room, client->state());
     });
     connect(client, &RelayClient::incomingMessage, this, [this, client, id, room](
                 const QString &senderName, const QString &kind) {
-        if (selected_ != client) {
+        if (viewedRoom_ != id) {
             auto entry = std::find_if(rooms_.begin(), rooms_.end(),
                                       [client](const Room &r) { return r.client == client; });
             if (entry != rooms_.end() && entry->unread < 999) {
@@ -136,6 +140,20 @@ bool RoomHub::join(const QUrl &url, const QString &room, const QString &token,
     });
     activate(id);
     return true;
+}
+
+void RoomHub::refreshRooms() {
+    for (const auto &room : std::as_const(rooms_)) room.client->refresh();
+}
+
+void RoomHub::setViewedRoom(const QString &roomId) {
+    if (viewedRoom_ == roomId) return;
+    viewedRoom_ = roomId;
+    for (auto &room : rooms_) if (room.id == roomId && room.unread > 0) {
+        room.unread = 0;
+        emit roomListChanged();
+        break;
+    }
 }
 
 bool RoomHub::activate(const QString &roomId) {
@@ -197,6 +215,11 @@ void RoomHub::leaveAll() {
     setStatus({});
     if (wasJoined) emit activeChanged();
     if (!previous.isEmpty()) emit roomListChanged();
+}
+
+void RoomHub::setSharedProfilePhoto(const QByteArray &jpeg) {
+    sharedAvatar_ = jpeg;
+    for (const auto &room : std::as_const(rooms_)) room.client->setSharedProfilePhoto(jpeg);
 }
 
 void RoomHub::setDisplayName(const QString &name) {
@@ -343,6 +366,7 @@ void RoomHub::finishCreate(QNetworkReply *reply) {
         setStatus(tr("Room created. Leave one of your other rooms, then join with this invite."));
         return;
     }
+    active()->setRoomOwnerKey(json.value(QStringLiteral("owner")).toString());
     showInvite();
     setStatus(tr("Room created. Share the invite privately."));
 }

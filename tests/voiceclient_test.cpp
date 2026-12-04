@@ -1,3 +1,5 @@
+#include "attachments.h"
+#include "microphoneaccess.h"
 #include "relayclient.h"
 #include "voiceclient.h"
 
@@ -11,6 +13,26 @@
 #include <QThread>
 
 #include <functional>
+
+namespace {
+using MicrophoneAccess::Result;
+Result nextPermissionResult = Result::RetryableDenial;
+int permissionRequests = 0, settingsOpened = 0;
+}
+
+// Keep the real Qt voice clients and the real HTTP relay in this test, but
+// emulate native permission callbacks so every authorization branch can run
+// on CI without a microphone or OS dialog.
+void MicrophoneAccess::request(QObject *context, Callback callback) {
+    ++permissionRequests;
+    const auto result = nextPermissionResult;
+    QTimer::singleShot(0, context, [callback = std::move(callback), result] { callback(result); });
+}
+
+bool MicrophoneAccess::openSettings() {
+    ++settingsOpened;
+    return true;
+}
 
 namespace {
 bool await(const std::function<bool()> &condition, int timeout = 10000) {
@@ -36,6 +58,23 @@ int main(int argc, char **argv) {
     QGuiApplication app(argc, argv);
     const auto args = app.arguments();
     if (args.size() != 3) return 2;
+    Attachments notes;
+    notes.startRecording();
+    if (!await([&] { return notes.statusText().contains("denied"); }) || notes.microphoneNeedsSettings()
+        || notes.recording()) return 20;
+    nextPermissionResult = Result::SettingsRequired;
+    notes.startRecording();
+    if (!await([&] { return notes.microphoneNeedsSettings(); }) || notes.recording()) return 21;
+    notes.openMicrophoneSettings();
+    if (settingsOpened != 1) return 22;
+    nextPermissionResult = Result::RetryableDenial;
+    notes.startRecording();
+    if (!await([&] { return !notes.microphoneNeedsSettings() && notes.statusText().contains("denied"); })) return 23;
+    notes.startRecording();
+    notes.cancelRecording();
+    const auto previousNote = notes.statusText();
+    QCoreApplication::processEvents();
+    if (notes.statusText() != previousNote || notes.recording()) return 24;
     QTemporaryDir tmp;
     QFile config(tmp.filePath(QStringLiteral("rooms.json")));
     if (!tmp.isValid() || !config.open(QIODevice::WriteOnly)) return 3;
@@ -72,6 +111,16 @@ int main(int argc, char **argv) {
         if (!await([&] { return av.state() == QStringLiteral("active")
                                 && bv.state() == QStringLiteral("active"); })) return 9;
         if (av.mode() != QStringLiteral("direct") || av.participants().size() != 1) return 10;
+        nextPermissionResult = Result::RetryableDenial;
+        bv.setMuted(false);
+        if (!await([&] { return bv.canRetryMicrophone(); }) || bv.state() != QStringLiteral("active")
+            || bv.microphoneNeedsSettings()) return 25;
+        nextPermissionResult = Result::SettingsRequired;
+        bv.retryMicrophone();
+        if (!await([&] { return bv.microphoneNeedsSettings(); }) || bv.canRetryMicrophone()) return 26;
+        bv.openMicrophoneSettings();
+        if (settingsOpened != 2) return 27;
+        bv.setMuted(true);
         av.leave();
         if (!await([&] { return av.state() == QStringLiteral("idle")
                                 && bv.state() == QStringLiteral("idle"); })) return 11;
@@ -82,6 +131,16 @@ int main(int argc, char **argv) {
         if (!await([&] { return av.participants().size() == 2 && bv.participants().size() == 2
                                 && cv.participants().size() == 2; })) return 13;
         if (av.mode() != QStringLiteral("group") || !av.muted()) return 14;
+        nextPermissionResult = Result::SettingsRequired;
+        av.setMuted(false);
+        if (!await([&] { return av.microphoneNeedsSettings(); }) || av.state() != QStringLiteral("active")) return 28;
+        av.setMuted(true);
+        nextPermissionResult = Result::Granted;
+        const int beforeRecovery = permissionRequests;
+        av.setMuted(false);
+        if (!await([&] { return !av.microphoneNeedsSettings() && permissionRequests > beforeRecovery; })
+            || av.state() != QStringLiteral("active")) return 29;
+        av.setMuted(true);
         bv.suspend();
         if (!await([&] { return av.participants().size() == 1 && bv.state() == QStringLiteral("idle"); })) return 15;
         bv.resume();
