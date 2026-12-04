@@ -160,6 +160,12 @@ jobs:
           QT_ANDROID_ROOT: ${{ steps.qt.outputs.qt-root-dir }}
           QT_HOST_PATH: ${{ steps.qt.outputs.qt-host-path }}
         run: bash packaging/AndroidPreview.sh "$PACKAGE_VERSION"
+      - name: Install and launch the exact Android ARM64 preview
+        if: needs.version.outputs.release_kind != 'signed'
+        shell: bash
+        env:
+          PACKAGE_VERSION: ${{ needs.version.outputs.label }}
+        run: bash tests/android_launch_smoke.sh "out/release/NearlineChat-$PACKAGE_VERSION-android-arm64-preview.apk"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: nearline-android-candidate

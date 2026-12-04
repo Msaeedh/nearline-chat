@@ -51,6 +51,18 @@ if (( ${#apks[@]} != 1 )); then
 fi
 
 apk="${apks[0]}"
+# Keep repaired Android shared-library mappings intact in the shipped bytes.
+python3 "$root/packaging/android_elf_alignment.py" "$apk" --normalize "$build/nearline-unaligned.apk"
+"$build_tools/zipalign" -f -P 16 4 "$build/nearline-unaligned.apk" "$build/nearline-aligned.apk"
+apk="$build/nearline-aligned.apk"
+if [[ "$kind" == preview ]]; then
+    debug_key="$HOME/.android/debug.keystore"
+    test -f "$debug_key"
+    "$build_tools/apksigner" sign --ks "$debug_key" --ks-key-alias androiddebugkey \
+        --ks-pass pass:android --key-pass pass:android --out "$build/nearline-debug.apk" "$apk"
+    apk="$build/nearline-debug.apk"
+fi
+python3 "$root/packaging/android_elf_alignment.py" "$apk"
 if [[ "$kind" == preview ]]; then
     "$build_tools/apksigner" verify --verbose --print-certs "$apk"
 elif "$build_tools/apksigner" verify "$apk" >/dev/null 2>&1; then

@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Install and launch the exact ARM64 APK on a Google APIs API 35 emulator.
+set -euo pipefail
+apk="${1:?Usage: android_launch_smoke.sh APK}"
+: "${ANDROID_HOME:?Set ANDROID_HOME}"
+sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+if [[ ! -x "$sdkmanager" ]]; then
+    sdkmanager="$(find -L "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print | sort -Vr | sed -n '1p')"
+fi
+avdmanager="$(dirname "$sdkmanager")/avdmanager"
+adb="$ANDROID_HOME/platform-tools/adb"
+emulator="$ANDROID_HOME/emulator/emulator"
+image='system-images;android-35;google_apis;x86_64'
+test -c /dev/kvm
+sudo chmod a+rw /dev/kvm
+"$sdkmanager" --sdk_root="$ANDROID_HOME" --install emulator "$image"
+printf 'no\n' | "$avdmanager" create avd --force --name nearline_api35 --package "$image"
+log="$(mktemp)"
+device=emulator-5554
+"$adb" start-server
+"$emulator" -avd nearline_api35 -port 5554 -accel on -gpu swiftshader_indirect \
+    -no-window -no-snapshot -no-boot-anim -no-audio -wipe-data > "$log" 2>&1 &
+emu=$!
+cleanup() {
+    local rc=$?
+    if (( rc != 0 )); then
+        tail -n 100 "$log" >&2
+        timeout 10 "$adb" -s "$device" logcat -d -b crash || true
+        timeout 10 "$adb" -s "$device" logcat -d -t 350 |
+          grep -Ei 'nearline|linker|FATAL EXCEPTION|qt.*qml' | tail -70 || true
+    fi
+    kill "$emu" 2>/dev/null || true
+    rm -f -- "$log"
+}
+trap cleanup EXIT
+timeout 240 "$adb" -s "$device" wait-for-device
+for attempt in $(seq 1 72); do
+    if [[ "$("$adb" -s "$device" shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then
+        break
+    fi
+    kill -0 "$emu"
+    sleep 5
+done
+[[ "$("$adb" -s "$device" shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]
+"$adb" -s "$device" shell getprop ro.product.cpu.abilist | grep -qw arm64-v8a
+"$adb" -s "$device" shell input keyevent 82
+"$adb" -s "$device" install "$apk"
+"$adb" -s "$device" logcat -c
+package=com.saeed.nearlinechat
+"$adb" -s "$device" shell am start -W -n "$package/org.qtproject.qt.android.bindings.QtActivity"
+sleep 8
+"$adb" -s "$device" shell pidof "$package" | grep -Eq '[0-9]+'
+activities="$("$adb" -s "$device" shell dumpsys activity activities)"
+grep -Ei '(topResumedActivity|mResumedActivity).*com\.saeed\.nearlinechat' <<< "$activities"
+crashes="$("$adb" -s "$device" logcat -d -b crash)"
+if grep -Fq "$package" <<< "$crashes"; then
+    printf '%s\n' "$crashes" >&2
+    exit 1
+fi
+echo 'The installed ARM64 APK stayed open on Android API 35.'
