@@ -395,6 +395,7 @@ void PeerHub::receiveDiscovery() {
     int handled = 0;
     bool changed = false;
     bool selectionChanged = false;
+    bool retryQueued = false;
     while (discovery_.hasPendingDatagrams() && handled++ < 64) {
         if (discovery_.pendingDatagramSize() > kMaxDiscovery) {
             discovery_.receiveDatagram(1);
@@ -431,6 +432,17 @@ void PeerHub::receiveDiscovery() {
         const bool becameOnline = !found->online;
         const auto sender = packet.senderAddress();
         if (found->sources.contains(sender) || found->sources.size() < 8) {
+            // A restarted peer can keep its identity and IP but get a new TCP
+            // port. Requeue a stale attempt immediately instead of waiting for
+            // the old endpoint's connect timeout.
+            const auto flight = textFlights_.value(candidate);
+            if (flight && flight->property("nearlineTargetIp").toUInt() == sender.toIPv4Address()
+                && flight->property("nearlineTargetPort").toUInt() != quint16(port)) {
+                textFlights_.remove(candidate);
+                flight->abort();
+                flight->deleteLater();
+                retryQueued = true;
+            }
             found->sources.insert(sender);
             found->routes.insert(sender, quint16(port));
             if (packet.senderPort() > 0) found->discoveryRoutes.insert(sender, quint16(packet.senderPort()));
@@ -472,7 +484,7 @@ void PeerHub::receiveDiscovery() {
         emit statusTextChanged();
     }
     if (selectionChanged) emit selectedPeerChanged();
-    if (changed) QTimer::singleShot(0, this, &PeerHub::flushQueuedText);
+    if (changed || retryQueued) QTimer::singleShot(0, this, &PeerHub::flushQueuedText);
     if (discovery_.hasPendingDatagrams()) QTimer::singleShot(0, this, &PeerHub::receiveDiscovery);
 }
 
@@ -553,8 +565,10 @@ bool PeerHub::recordMessage(const QString &peerId, const QString &messageId, con
     history_.archive(peerId, row);
     next.push_back(row);
     const bool saved = history_.save(peerId, it->name, next);
-    if (options_.savePreferences && options_.saveHistory && row.value("kind") == QStringLiteral("text") && !saved)
+    if (options_.savePreferences && options_.saveHistory && row.value("kind") == QStringLiteral("text") && !saved) {
+        qCWarning(nearbyDelivery) << "Could not persist a Nearby text in local history.";
         return false;
+    }
     if (displaced.isValid()) removeAttachmentBytes(displaced);
     attachmentHistoryBytes_ += row.value("data").toString().size();
     it->messages = std::move(next);
@@ -837,7 +851,11 @@ bool PeerHub::transmit(const QString &peerId, const QString &messageId, const QV
     if (!localAddress(address) || !port) return false;
 
     auto *socket = new QTcpSocket(this);
-    if (!attachment) textFlights_.insert(peerId, socket);
+    if (!attachment) {
+        socket->setProperty("nearlineTargetIp", address.toIPv4Address());
+        socket->setProperty("nearlineTargetPort", port);
+        textFlights_.insert(peerId, socket);
+    }
     socket->setReadBufferSize(kMaxTextFrame + 2);
     ++activeOutbound_;
     if (attachment) ++activeAttachments_;

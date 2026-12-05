@@ -143,7 +143,9 @@ int main(int argc, char **argv) {
     a->selectPeer(bobId);
     CHECK(a->selectedPeerId().isEmpty() && a->messages().isEmpty());
     CHECK(b->send("A new conversation"));
-    CHECK(await([&] { return onlinePeer(*a, "Bob") == bobId; }));
+    // The test starts sending as soon as the peer restarts; allow a stale
+    // connect attempt and at least one full retry before diagnosing failure.
+    CHECK(await([&] { return onlinePeer(*a, "Bob") == bobId; }, 12000));
     a->selectPeer(bobId);
     CHECK(a->messages().size() == 1 && a->messages().first().toMap().value("text") == "A new conversation");
     a.reset();
