@@ -18,12 +18,15 @@ if ($LASTEXITCODE) { throw 'Configure failed' }
 & cmake --build $build --config Release --target NearlineChat NearlinePeerTest NearlineChatHistoryTest --parallel
 if ($LASTEXITCODE) { throw 'Build failed' }
 $testPath = $env:PATH
+$testStderr = $env:QT_FORCE_STDERR_LOGGING
 try {
     $env:PATH = "$(Join-Path $qt 'bin');$testPath"
+    $env:QT_FORCE_STDERR_LOGGING = '1'
     & ctest --test-dir $build -C Release --output-on-failure -R '^nearline-(peer-exchange|peer-one-way-discovery|chat-history)$'
     if ($LASTEXITCODE) { throw 'Nearby messaging and history regression check failed' }
 } finally {
     $env:PATH = $testPath
+    $env:QT_FORCE_STDERR_LOGGING = $testStderr
 }
 $binaries = @(Get-ChildItem -Path $build -Filter NearlineChat.exe -File -Recurse)
 if ($binaries.Count -ne 1) { throw "Expected one NearlineChat.exe, found $($binaries.Count)" }

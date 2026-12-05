@@ -13,6 +13,7 @@
 #include <QUuid>
 
 #include <functional>
+#include <iostream>
 #include <memory>
 
 namespace {
@@ -37,7 +38,9 @@ QString onlinePeer(PeerHub &hub, const QString &name) {
     }
     return {};
 }
-#define CHECK(predicate) do { if (!(predicate)) { qCritical("Chat history failed at line %d: %s", __LINE__, #predicate); return 1; } } while (false)
+#define CHECK(predicate) do { if (!(predicate)) { \
+    std::cerr << "Chat history failed at line " << __LINE__ << ": " #predicate << '\n'; \
+    return 1; } } while (false)
 }
 
 int main(int argc, char **argv) {
@@ -50,9 +53,10 @@ int main(int argc, char **argv) {
     QStandardPaths::setTestModeEnabled(true);
 #endif
     app.setOrganizationName(QStringLiteral("NearlineTests"));
-    const auto run = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    const auto appA = QStringLiteral("HistoryAlice-") + run;
-    const auto appB = QStringLiteral("HistoryBob-") + run;
+    // Keep Windows temporary paths short while isolating each run and peer.
+    const auto run = QUuid::createUuid().toString(QUuid::Id128).left(12);
+    const auto appA = QStringLiteral("A-") + run;
+    const auto appB = QStringLiteral("B-") + run;
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, preferences.path());
     PeerHub::DiscoveryOptions aOpts, bOpts;

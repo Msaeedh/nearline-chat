@@ -96,7 +96,10 @@ QJsonObject decode(const QByteArray &bytes, qsizetype maximum = kMaxTextFrame) {
 enum class FrameStatus { Pending, Ready, Invalid };
 FrameStatus readFrame(QTcpSocket *socket, QByteArray &pending, qsizetype maximum) {
     const auto offset = pending.size();
-    pending.append(socket->read(maximum + 2 - offset));
+    // Only read bytes Qt has actually buffered. In particular don't request
+    // a fresh max-frame-sized allocation for every partial TCP notification.
+    const auto available = qMin(socket->bytesAvailable(), maximum + 2 - offset);
+    if (available > 0) pending.append(socket->read(available));
     const auto newline = pending.indexOf('\n', offset);
     if (newline >= 0)
         return newline > maximum || newline + 1 != pending.size() ? FrameStatus::Invalid : FrameStatus::Ready;
@@ -649,7 +652,11 @@ void PeerHub::receiveConnections() {
         }
         ++activeInbound_;
         socket->setParent(this);
-        socket->setReadBufferSize(64 * 1024);
+        // The socket cap must admit every supported legacy inline frame.
+        // On Winsock a filled tiny Qt read buffer can suspend socket read
+        // notifications before the rest of the same frame has been drained.
+        // Keep both the Qt socket and parser bounded by the protocol limit.
+        socket->setReadBufferSize(kMaxFrame + 2);
         connect(socket, &QObject::destroyed, this, [this] { --activeInbound_; });
         connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
         QTimer::singleShot(kAttachmentTimeoutMs, socket, [socket] {

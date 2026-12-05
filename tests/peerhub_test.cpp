@@ -9,19 +9,21 @@
 #include <QNetworkDatagram>
 #include <QSettings>
 #include <QTemporaryDir>
-#include <QThread>
+#include <QTimer>
 #include <QUdpSocket>
 #include <iostream>
 #include <memory>
 
 namespace {
 template <typename Predicate> bool until(Predicate predicate, int timeoutMs = 2200) {
-    QElapsedTimer timer;
-    timer.start();
-    while (!predicate() && timer.elapsed() < timeoutMs) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-        QThread::msleep(2);
-    }
+    if (predicate()) return true;
+    QEventLoop loop;
+    QTimer poll;
+    const auto check = [&] { if (predicate()) loop.quit(); };
+    QObject::connect(&poll, &QTimer::timeout, &loop, check);
+    poll.start(10);
+    QTimer::singleShot(timeoutMs, &loop, &QEventLoop::quit);
+    loop.exec();
     return predicate();
 }
 QString peerId(PeerHub &hub, const QString &name) {
@@ -159,8 +161,14 @@ int main(int argc, char **argv) {
     }
     const auto sample = QString::fromLatin1(QByteArray(NearlineAttachment::maxBytes, 'x').toBase64());
     CHECK(a.sendPayload({{"kind","file"},{"name","sample.zip"},{"data",sample}}));
-    CHECK(until([&] { return message(a,2).value("delivery").toString() == "sent"
-        && message(*b,2).value("kind").toString() == "file"; }, 8000));
+    const bool attachmentDelivered = until([&] {
+        return message(a, 2).value("delivery").toString() == "sent"
+            && message(*b, 2).value("kind").toString() == "file";
+    }, 8000);
+    if (!attachmentDelivered)
+        std::cerr << "Inline file delivery state: " << message(a, 2).value("delivery").toString().toStdString()
+                  << "; received kind: " << message(*b, 2).value("kind").toString().toStdString() << '\n';
+    CHECK(attachmentDelivered);
     CHECK(message(*b,2).value("name").toString() == "sample.zip");
     CHECK(message(*b,2).value("data").toString() == sample);
     const QString voice = QString::fromLatin1(QByteArray::fromHex(
