@@ -20,16 +20,17 @@ The 1.0 release candidate adds a room Invite layout that keeps the complete QR c
 
 ## Downloads and release history
 
-**Recommended: v0.6.5 preview.** Update both devices. This release adds the message menu, smoother chat scrolling, multiple local rooms, and Settings → Quit.
+**Latest stable release: v1.0.0.** The Windows ZIP is portable. The Android APK uses debug signing, so a differently signed version may need to be uninstalled before upgrading.
 
-- [Download Android ARM64 APK](https://github.com/Msaeedh/nearline-chat/releases/download/v0.6.5/NearlineChat-v0.6.5-android-arm64-preview.apk)
-- [Download Windows x64 portable ZIP](https://github.com/Msaeedh/nearline-chat/releases/download/v0.6.5/NearlineChat-v0.6.5-windows-x64.zip)
-- [Release notes and checksums](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.6.5) · [Passing Windows and Android pipeline](https://github.com/Msaeedh/nearline-chat/actions/runs/47516115580)
+- [Download Windows x64 ZIP](https://github.com/Msaeedh/nearline-chat/releases/download/v1.0.0/NearlineChat-v1.0.0-windows-x64.zip)
+- [Download Android ARM64 APK](https://github.com/Msaeedh/nearline-chat/releases/download/v1.0.0/NearlineChat-v1.0.0-android-arm64-preview.apk)
+- [Release notes and checksums](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.0.0) · [Passing Windows and Android build](https://github.com/Msaeedh/nearline-chat/actions/runs/47518161001)
 
-[Browse older releases](https://github.com/Msaeedh/nearline-chat/releases). GitHub’s “Latest” label excludes previews, so use the links above for the newest build.
+[Browse older releases](https://github.com/Msaeedh/nearline-chat/releases). Each release page contains version-specific notes and its download checksums.
 
 | Version | Changes |
 | --- | --- |
+| [**v1.0.0**](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.0.0) | First official 1.0 release; complete QR and sharing controls in the Invite dialog. Android still uses debug signing. |
 | [**v0.6.5 preview**](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.6.5) | Message and voice controls, scroll restoration, Clear chat, multiple local rooms, verified local joins, Windows relaunch, and Settings → Quit. |
 | [**v0.6.4 preview**](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.6.4) | Fallback ports for local hosting, a stable reaction picker, and safer Nearby delivery acknowledgements. |
 | [**v0.6.3 preview**](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.6.3) | Nearby discovery recovery on asymmetric LANs; Android keyboard Send fix for direct and room chats; new Shared Files icon. |
