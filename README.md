@@ -8,16 +8,17 @@ On the same Wi-Fi, Nearline finds other people automatically. Nobody has to host
 
 ## Downloads and release history
 
-**Recommended: v0.6.2 preview.** Nearby and Rooms stay visible together. Deleting a chat no longer hides a nearby device, and a stale room roster does not block text replies to existing room members. The update adds text reactions and named read receipts, remembered rooms, room voice settings, and opt-in Android background delivery.
+**Recommended: v0.6.3 preview.** Update both devices for the Nearby discovery recovery. Send now waits for keyboard composition in direct and room chats, and Shared Files has a new theme-aware icon.
 
-- [Download Android ARM64 APK](https://github.com/Msaeedh/nearline-chat/releases/download/v0.6.2/NearlineChat-v0.6.2-android-arm64-preview.apk)
-- [Download Windows x64 portable ZIP](https://github.com/Msaeedh/nearline-chat/releases/download/v0.6.2/NearlineChat-v0.6.2-windows-x64.zip)
-- [Release notes and checksums](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.6.2) · [Passing Windows and Android pipeline](https://github.com/Msaeedh/nearline-chat/actions/runs/47498170975)
+- [Download Android ARM64 APK](https://github.com/Msaeedh/nearline-chat/releases/download/v0.6.3/NearlineChat-v0.6.3-android-arm64-preview.apk)
+- [Download Windows x64 portable ZIP](https://github.com/Msaeedh/nearline-chat/releases/download/v0.6.3/NearlineChat-v0.6.3-windows-x64.zip)
+- [Release notes and checksums](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.6.3) · [Passing Windows and Android pipeline](https://github.com/Msaeedh/nearline-chat/actions/runs/47505758869)
 
 [Browse older releases](https://github.com/Msaeedh/nearline-chat/releases). GitHub’s “Latest” label excludes previews, so use the links above for the newest build.
 
 | Version | Changes |
 | --- | --- |
+| [**v0.6.3 preview**](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.6.3) | Nearby discovery recovery on asymmetric LANs; Android keyboard Send fix for direct and room chats; new Shared Files icon. |
 | [**v0.6.2 preview**](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.6.2) | Separate Nearby and Rooms areas; guest-to-host private replies; remembered rooms, stable invite IDs and updated titles; text reactions and receipts; Android opt-in background delivery. |
 | [**v0.6.1 preview**](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.6.1) | Improved Nearby reachability, offline text queue, chat deletion, middle-click scrolling, voice seek controls, matching Shared Files and Hacker Dark. |
 | [**v0.6.0 preview**](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.6.0) | Room-first chat, themes and profile settings, QR and clipboard invites, chat history, Shared Files and Downloads, and recipient approval for Nearby transfers over 100 MB. |
