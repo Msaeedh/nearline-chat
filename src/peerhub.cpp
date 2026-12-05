@@ -31,8 +31,9 @@ constexpr int kMaxTextBytes = 3072;
 constexpr int kMaxName = 40;
 constexpr int kMaxPeers = 48;
 constexpr int kMaxHistory = 120;
+constexpr int kInteractionProtocolVersion = 1;
+constexpr int kMaxReactionRevision = 1'000'000;
 constexpr int kMaxQueuedPerChat = 48;
-constexpr int kMaxHiddenChats = 256;
 Q_LOGGING_CATEGORY(nearbyDelivery, "nearline.nearby.delivery")
 constexpr int kMaxSocketsPerDirection = 16;
 constexpr int kSocketTimeoutMs = 5000;
@@ -60,6 +61,17 @@ QString cleanName(const QString &text, bool allowFallback = true) {
             || category == QChar::Other_PrivateUse;
     });
     return visible ? name : allowFallback ? QStringLiteral("Nearby user") : QString();
+}
+bool validReaction(const QString &emoji) {
+    // One fixed emoji per participant per text. Empty explicitly removes it.
+    static const QStringList choices{
+        QStringLiteral("👍"), QStringLiteral("❤️"), QStringLiteral("😂"),
+        QStringLiteral("😮"), QStringLiteral("😢"), QStringLiteral("🙏"),
+        QStringLiteral("🔥"), QStringLiteral("🎉"), QStringLiteral("👎"),
+        QStringLiteral("💯"), QStringLiteral("👏"), QStringLiteral("🤔"),
+        QStringLiteral("😍"), QStringLiteral("😡"), QStringLiteral("✅")
+    };
+    return emoji.isEmpty() || choices.contains(emoji);
 }
 bool validText(const QString &text) {
     if (text.trimmed().isEmpty() || text.toUtf8().size() > kMaxTextBytes)
@@ -130,16 +142,9 @@ PeerHub::PeerHub(DiscoveryOptions options, QObject *parent)
     displayName_ = options_.savePreferences
         ? normalizedDisplayName(QSettings().value("discovery/displayName").toString())
         : QString();
-    if (options_.savePreferences && options_.saveHistory) {
-        const auto hidden = QSettings().value("discovery/deletedChats").toStringList().mid(0, kMaxHiddenChats);
-        for (const auto &id : hidden) {
-            if (isId(id)) hiddenChats_.insert(id);
-        }
-    }
     const auto savedPeers = history_.savedPeers(kMaxPeers);
     for (auto it = savedPeers.cbegin(); it != savedPeers.cend(); ++it) {
         auto &peer = peers_[it.key()];
-        hiddenChats_.remove(it.key());
         peer.name = cleanName(it.value());
         peer.messages = history_.load(it.key());
     }
@@ -264,7 +269,7 @@ void PeerHub::recordStreamedFile(const QString &peerId, const QString &transferI
 QVariantList PeerHub::peers() const {
     QStringList ids;
     for (auto it = peers_.cbegin(); it != peers_.cend(); ++it) {
-        if (!hiddenChats_.contains(it.key())) ids.push_back(it.key());
+        if (it->listed()) ids.push_back(it.key());
     }
     std::sort(ids.begin(), ids.end(), [&](const QString &a, const QString &b) {
         const auto &left = peers_[a], &right = peers_[b];
@@ -292,9 +297,6 @@ bool PeerHub::deleteSelectedChat() {
     if (it == peers_.end() || (options_.savePreferences && options_.saveHistory && !history_.clear(peerId))) return false;
     for (const auto &row : std::as_const(it->messages)) removeAttachmentBytes(row);
     it->messages.clear();
-    if (hiddenChats_.size() >= kMaxHiddenChats) hiddenChats_.erase(hiddenChats_.begin());
-    hiddenChats_.insert(peerId);
-    saveDeletedChats();
     if (auto socket = textFlights_.take(peerId)) {
         socket->abort();
         socket->deleteLater();
@@ -304,14 +306,14 @@ bool PeerHub::deleteSelectedChat() {
     return true;
 }
 
-void PeerHub::saveDeletedChats() const {
-    if (options_.savePreferences && options_.saveHistory)
-        QSettings().setValue("discovery/deletedChats", QStringList(hiddenChats_.begin(), hiddenChats_.end()));
-}
-
 QString PeerHub::selectedPeerName() const {
     const auto it = peers_.constFind(selected_);
     return it == peers_.cend() ? QString{} : it->name;
+}
+
+bool PeerHub::selectedPeerSupportsInteractions() const {
+    const auto peer = peers_.constFind(selected_);
+    return peer != peers_.cend() && peer->interactions;
 }
 
 QString PeerHub::statusText() const {
@@ -325,7 +327,7 @@ QString PeerHub::statusText() const {
     int online = 0;
     for (const auto &peer : peers_) if (peer.online) ++online;
     return online == 0 ? tr("Looking for people on this network…")
-                       : tr("%n nearby peer(s) online", nullptr, online);
+                       : online == 1 ? tr("1 nearby device online") : tr("%1 nearby devices online").arg(online);
 }
 
 void PeerHub::setNotice(const QString &notice) {
@@ -335,7 +337,8 @@ void PeerHub::setNotice(const QString &notice) {
 }
 
 void PeerHub::selectPeer(const QString &id) {
-    if ((!id.isEmpty() && (!peers_.contains(id) || hiddenChats_.contains(id))) || id == selected_) return;
+    const auto peer = peers_.constFind(id);
+    if ((!id.isEmpty() && (peer == peers_.cend() || !peer->listed())) || id == selected_) return;
     selected_ = id;
     notice_.clear();
     emit selectedPeerChanged();
@@ -347,6 +350,7 @@ QByteArray PeerHub::discoveryStamp() const {
     return QJsonDocument(QJsonObject{{"protocol", kProtocol}, {"id", id_},
         {"name", displayName_}, {"port", server_.serverPort()}, {"attachments", true},
         {"largeFiles", true}, {"fileStreamPort", localTransferPort_},
+        {"interactions", kInteractionProtocolVersion},
         {"avatarVersion", QString::fromLatin1(sharedAvatarHash_)}}).toJson(QJsonDocument::Compact);
 }
 
@@ -461,7 +465,9 @@ void PeerHub::receiveDiscovery() {
         const auto avatarVersion = json.value("avatarVersion").toString().toLatin1();
         const auto announcedPhoto = avatarVersion.size() == 32
             && QByteArray::fromHex(avatarVersion).size() == 16 ? avatarVersion : QByteArray();
-        const bool changedPeer = found->avatarHash != announcedPhoto || becameOnline || found->name != name || found->transferPort != transferPort;
+        const bool interactions = json.value("interactions").toInt() == kInteractionProtocolVersion;
+        const bool changedPeer = found->avatarHash != announcedPhoto || becameOnline || found->name != name
+            || found->transferPort != transferPort || found->interactions != interactions;
         if (changedPeer) {
             changed = true;
             if (candidate == selected_) selectionChanged = true;
@@ -474,6 +480,7 @@ void PeerHub::receiveDiscovery() {
         found->online = true;
         found->canAttach = json.value("attachments").toBool();
         found->largeFiles = json.value("largeFiles").toBool();
+        found->interactions = interactions;
         found->transferPort = transferPort;
         found->avatarHash = announcedPhoto;
         found->seen = clock_.elapsed();
@@ -571,14 +578,11 @@ bool PeerHub::recordMessage(const QString &peerId, const QString &messageId, con
     }
     if (displaced.isValid()) removeAttachmentBytes(displaced);
     attachmentHistoryBytes_ += row.value("data").toString().size();
+    const bool wasListed = it->listed();
+    const auto name = it->name;
     it->messages = std::move(next);
-    if (!outgoing) {
-        if (hiddenChats_.remove(peerId)) {
-            saveDeletedChats();
-            emit peersChanged();
-        }
-        emit incomingMessage(it->name, payload.value("kind").toString());
-    }
+    if (!wasListed && it->listed()) emit peersChanged();
+    if (!outgoing) emit incomingMessage(name, payload.value("kind").toString());
     pruneAttachments();
     if (selected_ == peerId) emit messagesChanged();
     return true;
@@ -590,6 +594,7 @@ void PeerHub::updateDelivery(const QString &peerId, const QString &messageId, co
     for (auto &entry : it->messages) {
         auto row = entry.toMap();
         if (row.value("outgoing").toBool() && row.value("messageId").toString() == messageId) {
+            if (row.value("delivery") == QStringLiteral("read") && delivery == QStringLiteral("sent")) return;
             row["delivery"] = delivery;
             if (delivery == QStringLiteral("sent")) row.remove("_nearbyQueued");
             entry = row;
@@ -598,6 +603,105 @@ void PeerHub::updateDelivery(const QString &peerId, const QString &messageId, co
             if (selected_ == peerId) emit messagesChanged();
             break;
         }
+    }
+}
+
+bool PeerHub::setInteractionRow(const QString &peerId, qsizetype position, const QVariantMap &row, bool notify) {
+    auto peer = peers_.find(peerId);
+    if (peer == peers_.end() || position < 0 || position >= peer->messages.size()) return false;
+    auto next = peer->messages;
+    next[position] = row;
+    if (options_.savePreferences && options_.saveHistory && !history_.save(peerId, peer->name, next)) return false;
+    peer->messages = std::move(next);
+    if (notify && selected_ == peerId) emit messagesChanged();
+    return true;
+}
+
+void PeerHub::notifyRead(const QString &messageId) {
+    const auto peerId = selected_;
+    const auto peer = peers_.constFind(peerId);
+    if (!active_ || peer == peers_.cend() || !peer->interactions || !isId(messageId)) return;
+    for (qsizetype i = 0; i < peer->messages.size(); ++i) {
+        auto row = peer->messages.at(i).toMap();
+        if (row.value("messageId") != messageId || row.value("outgoing").toBool()
+            || row.value("kind") != QStringLiteral("text")) continue;
+        if (row.value("_nearbyReadConfirmed").toBool() || row.contains("_nearbyReadOp")) return;
+        row["_nearbyReadOp"] = newId();
+        if (setInteractionRow(peerId, i, row, false)) flushQueuedText();
+        return;
+    }
+}
+
+bool PeerHub::react(const QString &messageId, const QString &emoji) {
+    const auto peerId = selected_;
+    const auto peer = peers_.constFind(peerId);
+    if (!active_ || peer == peers_.cend() || !peer->interactions || !isId(messageId) || !validReaction(emoji))
+        return false;
+    for (qsizetype i = 0; i < peer->messages.size(); ++i) {
+        auto row = peer->messages.at(i).toMap();
+        if (row.value("messageId") != messageId || row.value("kind") != QStringLiteral("text")) continue;
+        if (row.value("myReaction").toString() == emoji) return true;
+        const int revision = row.value("_myReactionRevision").toInt() + 1;
+        if (revision < 1 || revision > kMaxReactionRevision) return false;
+        if (emoji.isEmpty()) row.remove("myReaction");
+        else row["myReaction"] = emoji;
+        row["_myReactionRevision"] = revision;
+        row["_nearbyReactionOp"] = newId();
+        if (!setInteractionRow(peerId, i, row, true)) return false;
+        flushQueuedText();
+        return true;
+    }
+    return false;
+}
+
+bool PeerHub::applyInteraction(const QString &peerId, const QString &targetId, const QString &targetOwner,
+                               const QString &event, const QString &emoji, int revision) {
+    const bool targetOutgoing = targetOwner == id_;
+    const bool read = event == QStringLiteral("read");
+    if (!isId(targetId) || (!targetOutgoing && targetOwner != peerId)
+        || (read && !targetOutgoing)
+        || (!read && (event != QStringLiteral("reaction") || revision < 1
+                      || revision > kMaxReactionRevision || !validReaction(emoji)))) return false;
+    const auto peer = peers_.constFind(peerId);
+    if (peer == peers_.cend()) return false;
+    for (qsizetype i = 0; i < peer->messages.size(); ++i) {
+        auto row = peer->messages.at(i).toMap();
+        if (row.value("messageId") != targetId || row.value("outgoing").toBool() != targetOutgoing
+            || row.value("kind") != QStringLiteral("text")) continue;
+        if (read) {
+            if (row.value("delivery") == QStringLiteral("read")) return true;
+            // A valid receipt may arrive before the transport ACK; it is
+            // affirmative delivery and should never be reverted to Sent.
+            row["delivery"] = QStringLiteral("read");
+            row["seenBy"] = QStringList{peer->name};
+            row.remove("_nearbyQueued");
+        } else {
+            if (row.value("_peerReactionRevision").toInt() >= revision) return true;
+            row["_peerReactionRevision"] = revision;
+            if (emoji.isEmpty()) row.remove("peerReaction");
+            else row["peerReaction"] = emoji;
+        }
+        return setInteractionRow(peerId, i, row, true);
+    }
+    // A deleted/trimmed message must never be recreated by its metadata.
+    return true;
+}
+
+void PeerHub::acknowledgeInteraction(const QString &peerId, const QString &operationId) {
+    const auto peer = peers_.constFind(peerId);
+    if (peer == peers_.cend()) return;
+    for (qsizetype i = 0; i < peer->messages.size(); ++i) {
+        auto row = peer->messages.at(i).toMap();
+        if (row.value("_nearbyReadOp") == operationId) {
+            row.remove("_nearbyReadOp");
+            row["_nearbyReadConfirmed"] = true;
+        } else if (row.value("_nearbyReactionOp") == operationId) {
+            row.remove("_nearbyReactionOp");
+        } else {
+            continue;
+        }
+        setInteractionRow(peerId, i, row, false);
+        return;
     }
 }
 
@@ -700,6 +804,19 @@ void PeerHub::receiveConnections() {
                 socket->disconnectFromHost();
                 return;
             }
+            if (envelopeValid && type == "interaction") {
+                if (peer->interactions && applyInteraction(peerId, json.value("targetId").toString(),
+                        json.value("targetOwner").toString(), json.value("event").toString(),
+                        json.value("emoji").toString(), json.value("revision").toInt())) {
+                    socket->write(frame(QJsonObject{{"protocol", kProtocol}, {"type", "ack"},
+                        {"from", id_}, {"to", peerId}, {"messageId", messageId}}));
+                    socket->disconnectFromHost();
+                } else {
+                    socket->abort();
+                    socket->deleteLater();
+                }
+                return;
+            }
             QVariantMap payload;
             if (envelopeValid && type == "message" && validText(json.value("text").toString()))
                 payload = {{"kind", "text"}, {"text", json.value("text").toString()}};
@@ -740,7 +857,7 @@ bool PeerHub::send(const QString &message) {
         setNotice(tr("Enter a non-empty plain-text message under 3 KB."));
         return false;
     }
-    if (!active_ || selected_.isEmpty() || !peers_.contains(selected_) || hiddenChats_.contains(selected_)) {
+    if (!active_ || selected_.isEmpty() || !peers_.contains(selected_)) {
         setNotice(tr("Select a Nearby chat to send a message."));
         return false;
     }
@@ -809,14 +926,31 @@ void PeerHub::flushQueuedText() {
     for (const auto &peerId : ids) {
         if (activeOutbound_ >= kMaxSocketsPerDirection) return;
         const auto peer = peers_.constFind(peerId);
-        if (peer == peers_.cend() || !peer->online || textFlights_.value(peerId)
-            || hiddenChats_.contains(peerId)) continue;
+        if (peer == peers_.cend() || !peer->online || textFlights_.value(peerId)) continue;
+        bool queuedText = false;
         for (const auto &entry : peer->messages) {
             const auto row = entry.toMap();
             if (!row.value("_nearbyQueued").toBool() || row.value("delivery") != QStringLiteral("queued")) continue;
             const auto text = row.value("text").toString();
             const auto id = row.value("messageId").toString();
-            if (validText(text) && isId(id)) transmit(peerId, id, {{"kind", "text"}, {"text", text}}, false);
+            if (validText(text) && isId(id))
+                queuedText = transmit(peerId, id, {{"kind", "text"}, {"text", text}}, false);
+            break;
+        }
+        if (queuedText || !peer->interactions) continue;
+        for (const auto &entry : peer->messages) {
+            const auto row = entry.toMap();
+            if (row.value("kind") != QStringLiteral("text")) continue;
+            const auto id = row.value("messageId").toString();
+            const auto readOp = row.value("_nearbyReadOp").toString();
+            const auto reactionOp = row.value("_nearbyReactionOp").toString();
+            const bool read = !row.value("outgoing").toBool() && isId(readOp);
+            if (!isId(id) || (!read && !isId(reactionOp))) continue;
+            const auto owner = row.value("outgoing").toBool() ? id_ : peerId;
+            const QVariantMap interaction{{"kind", "interaction"}, {"targetId", id}, {"targetOwner", owner},
+                {"event", read ? "read" : "reaction"}, {"emoji", row.value("myReaction").toString()},
+                {"revision", row.value("_myReactionRevision").toInt()}};
+            transmit(peerId, read ? readOp : reactionOp, interaction, false);
             break;
         }
     }
@@ -825,9 +959,10 @@ void PeerHub::flushQueuedText() {
 bool PeerHub::transmit(const QString &peerId, const QString &messageId, const QVariantMap &payload, bool attachment) {
     auto peer = peers_.find(peerId);
     if (!active_ || peer == peers_.end() || !peer->online || !peer->port) return false;
+    const bool interaction = payload.value("kind") == QStringLiteral("interaction");
     auto envelope = QJsonObject::fromVariantMap(payload);
     envelope["protocol"] = kProtocol;
-    envelope["type"] = attachment ? "attachment" : "message";
+    envelope["type"] = attachment ? "attachment" : interaction ? "interaction" : "message";
     envelope["from"] = id_;
     envelope["to"] = peerId;
     envelope["messageId"] = messageId;
@@ -864,7 +999,8 @@ bool PeerHub::transmit(const QString &peerId, const QString &messageId, const QV
         if (attachment) --activeAttachments_;
     });
     const auto completed = std::make_shared<bool>(false);
-    const auto finish = [this, socket, completed, peerId, messageId, attachment, address, port](bool accepted) {
+    const auto finish = [this, socket, completed, peerId, messageId, attachment,
+                         interaction, address, port](bool accepted) {
         if (*completed) return;
         *completed = true;
         if (attachment) {
@@ -883,10 +1019,11 @@ bool PeerHub::transmit(const QString &peerId, const QString &messageId, const QV
                     peer->routeOffset = 0;
                     peer->seen = clock_.elapsed();
                 }
-                updateDelivery(peerId, messageId, "sent");
+                if (interaction) acknowledgeInteraction(peerId, messageId);
+                else updateDelivery(peerId, messageId, "sent");
                 QTimer::singleShot(0, this, &PeerHub::flushQueuedText);
             } else if (active_) {
-                qCDebug(nearbyDelivery) << "Nearby text remains queued; connection closed or timed out before acknowledgement."
+                qCDebug(nearbyDelivery) << "Nearby outbound operation remains queued; close before acknowledgement."
                                        << socket->error();
             }
         }

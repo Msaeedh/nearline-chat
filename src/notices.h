@@ -3,6 +3,7 @@
 #include <QObject>
 #include <QSettings>
 #include <QString>
+#include <QTimer>
 #include <QVariantList>
 
 class Notices final : public QObject {
@@ -11,14 +12,23 @@ class Notices final : public QObject {
     Q_PROPERTY(int unreadCount READ unreadCount NOTIFY changed)
     Q_PROPERTY(bool enabled READ enabled WRITE setEnabled NOTIFY enabledChanged)
     Q_PROPERTY(bool systemAlerts READ systemAlerts WRITE setSystemAlerts NOTIFY systemAlertsChanged)
+    Q_PROPERTY(bool backgroundDelivery READ backgroundDelivery WRITE setBackgroundDelivery NOTIFY androidDeliveryChanged)
+    Q_PROPERTY(QString androidDeliveryStatus READ androidDeliveryStatus NOTIFY androidDeliveryChanged)
+    Q_PROPERTY(bool fullScreenCallsAllowed READ fullScreenCallsAllowed NOTIFY androidDeliveryChanged)
 public:
     explicit Notices(QObject *parent = nullptr);
     QVariantList entries() const { return entries_; }
     int unreadCount() const;
     bool enabled() const { return enabled_; }
     bool systemAlerts() const { return systemAlerts_; }
+    bool backgroundDelivery() const { return deliveryState_ != 0; }
+    QString androidDeliveryStatus() const { return deliveryStatus_; }
+    bool fullScreenCallsAllowed() const { return fullScreenCalls_; }
     Q_INVOKABLE void setEnabled(bool value);
     Q_INVOKABLE void setSystemAlerts(bool value);
+    Q_INVOKABLE void setBackgroundDelivery(bool value);
+    Q_INVOKABLE void openFullScreenCallSettings();
+    Q_INVOKABLE QString takeOpenedCallRoom();
     Q_INVOKABLE void markRead(const QString &id);
     Q_INVOKABLE void markAllRead();
     Q_INVOKABLE void clear();
@@ -31,9 +41,15 @@ signals:
     void changed();
     void enabledChanged();
     void systemAlertsChanged();
+    void androidDeliveryChanged();
 private:
+    void updateAndroidDelivery();
     QSettings settings_;
+    QTimer deliveryTimer_;
     QVariantList entries_;
+    QString deliveryStatus_;
+    int deliveryState_ = 0;
+    bool fullScreenCalls_ = false;
     bool enabled_ = true;
     bool systemAlerts_ = false;
 };

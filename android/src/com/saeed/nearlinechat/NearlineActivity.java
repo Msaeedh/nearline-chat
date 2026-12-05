@@ -6,6 +6,7 @@ import android.content.pm.PackageManager;
 import android.provider.Settings;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import java.util.concurrent.atomic.AtomicReference;
 import org.qtproject.qt.android.bindings.QtActivity;
@@ -42,6 +43,7 @@ public final class NearlineActivity extends QtActivity {
     public void onCreate(Bundle state) {
         application = getApplicationContext();
         stageInvite(getIntent());
+        NearlineNotifications.acceptCallLaunch(getIntent());
         super.onCreate(state);
     }
 
@@ -65,14 +67,23 @@ public final class NearlineActivity extends QtActivity {
             microphoneRequest = 0;
             microphonePermissionResult(request, 3);
         }
-        if (isFinishing()) NearlineHostService.stop(application);
+        if (isFinishing()) {
+            NearlineHostService.stop(application);
+            NearlineDeliveryService.stop(application);
+            NearlineNotifications.clearCalls(application);
+        }
         super.onDestroy();
     }
 
     @Override
     public void onNewIntent(Intent intent) {
         stageInvite(intent);
+        NearlineNotifications.acceptCallLaunch(intent);
         super.onNewIntent(intent);
+    }
+
+    public static String takeOpenedCallRoom() {
+        return NearlineNotifications.takeOpenedCallRoom();
     }
 
     public static String takePendingInvite() {
@@ -89,6 +100,40 @@ public final class NearlineActivity extends QtActivity {
 
     public static void stopHostingForeground() {
         NearlineHostService.stop(application);
+    }
+
+    // Never start from a receiver, an alert action, or a suspended Qt activity.
+    public static boolean startDeliveryForeground() {
+        NearlineActivity activity = resumed.get();
+        return activity != null && !activity.isFinishing()
+            && NearlineNotifications.canNotify(activity) && NearlineDeliveryService.start(activity);
+    }
+
+    public static void stopDeliveryForeground() {
+        NearlineDeliveryService.stop(application);
+    }
+
+    public static int deliveryState() {
+        return NearlineDeliveryService.state();
+    }
+
+    public static boolean fullScreenCallPermission() {
+        return application != null && NearlineNotifications.canUseFullScreen(application);
+    }
+
+    public static boolean openFullScreenCallSettings() {
+        NearlineActivity activity = resumed.get();
+        if (Build.VERSION.SDK_INT < 34 || activity == null || activity.isFinishing()) return false;
+        activity.runOnUiThread(() -> {
+            try {
+                Intent settings = new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                    Uri.fromParts("package", activity.getPackageName(), null));
+                activity.startActivity(settings);
+            } catch (RuntimeException ignored) {
+                // Notification fallback works without special access.
+            }
+        });
+        return true;
     }
 
     public static boolean requestNearlineMicrophone(long request) {

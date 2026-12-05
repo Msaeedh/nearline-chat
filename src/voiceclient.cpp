@@ -106,8 +106,15 @@ void VoiceClient::setRelay(RelayClient *relay) {
 
 void VoiceClient::suspend() {
     if (suspended_) return;
-    bestEffortLeave();
     suspended_ = true;
+    if (state_ == incoming && !intended_ && !inFlightAction_) {
+        // Locking the phone isn't a decline. Relay presence can advertise the
+        // incoming ring in the background without any microphone capture.
+        clearRequest();
+        stopMedia();
+        return;
+    }
+    bestEffortLeave();
     reset();
 }
 void VoiceClient::resume() {

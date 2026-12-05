@@ -88,18 +88,22 @@ QJsonObject checkedMessage(const QJsonObject &raw, const QString &sender) {
     const auto id = raw.value("id").toString();
     const auto recipient = raw.value("to").toString();
     const auto kind = raw.value("kind").toString();
+    const bool roomMessage = kind == QLatin1String("room-text") || kind == QLatin1String("room-voice");
     if (!validId(id) || recipient == sender
-        || (kind == QLatin1String("room-text") ? recipient != QLatin1String("@room") : !validId(recipient))) return {};
+        || (roomMessage ? recipient != QLatin1String("@room") : !validId(recipient))) return {};
     QJsonObject message{{"id", id}, {"to", recipient}, {"from", sender}, {"kind", kind}};
     if (kind == QLatin1String("text") || kind == QLatin1String("room-text")) {
         const auto value = raw.value("text").toString();
         if (!validText(value, 2000, true) || value.toUtf8().size() > 3072) return {};
         message.insert("text", value);
-    } else if (kind == QLatin1String("file") || kind == QLatin1String("voice") || kind == QLatin1String("file-part")) {
+    } else if (kind == QLatin1String("file") || kind == QLatin1String("voice")
+               || kind == QLatin1String("room-voice") || kind == QLatin1String("file-part")) {
         const auto name = raw.value("name").toString();
         const auto data = raw.value("data").toString();
         if (!validText(name, 160) || name.contains('/') || name.contains('\\')
             || name == QLatin1String(".") || name == QLatin1String("..")) return {};
+        if (kind == QLatin1String("room-voice") && !name.endsWith(QStringLiteral(".wav"), Qt::CaseInsensitive)
+            && !name.endsWith(QStringLiteral(".m4a"), Qt::CaseInsensitive)) return {};
         message.insert("name", name);
         if (kind == QLatin1String("file-part")) {
             const auto transfer = raw.value("transfer").toString();
@@ -129,6 +133,18 @@ DeviceProtocol::DeviceProtocol(QString room, QString token, Clock clock, QString
       clock_(std::move(clock)),
       seq_(QDateTime::currentMSecsSinceEpoch() * 1024) {
     elapsed_.start();
+}
+
+QJsonObject DeviceProtocol::roomOptions() const {
+    return {{"title", title_}, {"description", description_},
+            {"voiceNotes", voiceNotes_}, {"groupCalls", groupCalls_}};
+}
+
+void DeviceProtocol::setInitialRoomOptions(const QJsonObject &options) {
+    title_ = options.value("title").toString().left(64);
+    description_ = options.value("description").toString().left(250);
+    voiceNotes_ = options.value("voiceNotes").toBool();
+    groupCalls_ = options.value("groupCalls").toBool(true);
 }
 
 DeviceProtocol::Response DeviceProtocol::handle(const QByteArray &path, const QJsonObject &body) {
@@ -175,11 +191,17 @@ DeviceProtocol::Response DeviceProtocol::sync(const QJsonObject &body, const QSt
         || (!options.isUndefined() && !options.isObject())) return fail(400, "Invalid room options");
     const bool ownsRoom = !owner.isEmpty() && !ownerHash_.isEmpty() && equalHash(digest(owner), ownerHash_);
     QString newTitle, newDescription;
+    bool newVoiceNotes = voiceNotes_, newGroupCalls = groupCalls_;
     if (options.isObject()) {
         if (!ownsRoom) return fail(403, "Room owner authorization required");
         const auto fields = options.toObject();
         const auto title = fields.value("title"), description = fields.value("description");
-        if (!title.isString() || !description.isString()) return fail(400, "Invalid room options");
+        const auto voiceNotes = fields.value("voiceNotes"), groupCalls = fields.value("groupCalls");
+        if (!title.isString() || !description.isString()
+            || (!voiceNotes.isUndefined() && !voiceNotes.isBool())
+            || (!groupCalls.isUndefined() && !groupCalls.isBool())) return fail(400, "Invalid room options");
+        newVoiceNotes = voiceNotes.toBool(voiceNotes_);
+        newGroupCalls = groupCalls.toBool(groupCalls_);
         newTitle = title.toString();
         newDescription = description.toString();
         if ((!newTitle.isEmpty() && !validText(newTitle, 64))
@@ -198,8 +220,14 @@ DeviceProtocol::Response DeviceProtocol::sync(const QJsonObject &body, const QSt
     }
 
     if (options.isObject()) {
-        title_ = newTitle;
-        description_ = newDescription;
+        title_ = newTitle.trimmed();
+        description_ = newDescription.trimmed();
+        voiceNotes_ = newVoiceNotes;
+        groupCalls_ = newGroupCalls;
+        if (!groupCalls_) {
+            const int activeGroup = groupCall();
+            if (activeGroup >= 0) calls_.removeAt(activeGroup);
+        }
     }
 
     // Only the authenticated recipient can acknowledge their own previously
@@ -232,8 +260,9 @@ DeviceProtocol::Response DeviceProtocol::sync(const QJsonObject &body, const QSt
         }
         const auto to = members_.constFind(recipient);
         const bool part = item.value("kind").toString() == QLatin1String("file-part");
+        const bool voiceRoom = item.value("kind").toString() == QLatin1String("room-voice");
         if ((to == members_.cend() && (recipient != QLatin1String("@room") || !chat.toBool()))
-            || (part && !to->fileChunks)) {
+            || (part && !to->fileChunks) || (voiceRoom && !voiceNotes_)) {
             rejected.append(id);
             continue;
         }
@@ -273,6 +302,7 @@ DeviceProtocol::Response DeviceProtocol::sync(const QJsonObject &body, const QSt
             else files_.insert(recipient, next);
         }
         item.insert("seq", ++seq_);
+        messageActivity_.remember(item, recipient, now);
         queue_.append({std::move(item), now, seq_, size, recipient});
         queueSize_ += size;
         recent_.insert(dedup, {now, recipient});
@@ -292,6 +322,7 @@ DeviceProtocol::Response DeviceProtocol::sync(const QJsonObject &body, const QSt
         size += message.size;
         last = message.seq;
         pending.append(message.value);
+        messageActivity_.offered(message.value, identity);
     }
     member->deliveredThrough = std::max(member->deliveredThrough, through);
     for (auto it = members_.cbegin(); it != members_.cend(); ++it) {
@@ -304,9 +335,13 @@ DeviceProtocol::Response DeviceProtocol::sync(const QJsonObject &body, const QSt
     const QJsonObject voiceInfo{{"incoming", inbound ? calls_.at(ci).offerId : QString{}},
         {"peerName", inbound ? members_.value(calls_.at(ci).caller).name : QString{}},
         {"groupActive", groupCall() >= 0}};
-    return {200, {{"peers", peers}, {"messages", pending}, {"cursor", through},
+    QJsonObject result{{"peers", peers}, {"messages", pending}, {"cursor", through},
         {"cursorReset", reset}, {"accepted", accepted}, {"rejected", rejected}, {"voice", voiceInfo},
-        {"roomChat", true}, {"roomOwner", ownsRoom}, {"roomTitle", title_}, {"roomDescription", description_}}};
+        {"roomChat", true}, {"roomOwner", ownsRoom}, {"roomTitle", title_}, {"roomDescription", description_},
+        {"roomVoiceNotes", voiceNotes_}, {"roomGroupCalls", groupCalls_}};
+    const auto activity = messageActivity_.sync(body, identity, member->name, chat.toBool());
+    for (auto it = activity.constBegin(); it != activity.constEnd(); ++it) result.insert(it.key(), it.value());
+    return {200, result};
 }
 
 bool DeviceProtocol::online(const QString &identity, qint64 now) const {
@@ -326,6 +361,7 @@ void DeviceProtocol::clearParticipant(Call &call, const QString &identity) {
 }
 
 void DeviceProtocol::trim(qint64 now) {
+    messageActivity_.trim(now, messageTtl);
     for (auto it = members_.begin(); it != members_.end();)
         it = now - it->seen >= memberTtl ? members_.erase(it) : std::next(it);
     for (auto it = recent_.begin(); it != recent_.end();)
@@ -446,6 +482,7 @@ DeviceProtocol::Response DeviceProtocol::voice(const QJsonObject &body, const QS
             index = -1;
         }
     } else if (action == QLatin1String("join-group")) {
+        if (!groupCalls_) return fail(403, "The room creator disabled group calls");
         if (index >= 0 && calls_[index].mode != QLatin1String("group"))
             return fail(409, "Leave the direct call before joining group voice");
         if (index < 0) {

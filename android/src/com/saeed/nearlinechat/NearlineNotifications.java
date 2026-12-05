@@ -9,9 +9,13 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.media.AudioAttributes;
+import android.media.RingtoneManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** Android alerts from an already running Nearline session. Not a push service. */
 public final class NearlineNotifications {
@@ -21,6 +25,12 @@ public final class NearlineNotifications {
     private static final int NOTICE_ID_BASE = 7300;
     private static final int NOTICE_SLOTS = 8;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    static final String OPEN_CALL = "com.saeed.nearlinechat.OPEN_CALL";
+    static final String CALL_TOKEN = "nearlineCallToken";
+    static final int CALL_TIMEOUT = 28000;
+    private static volatile String currentToken;
+    private static volatile String currentRoom;
+    private static final AtomicReference<String> openedRoom = new AtomicReference<>();
     private static int nextNotice = 0;
 
     private NearlineNotifications() {}
@@ -34,28 +44,57 @@ public final class NearlineNotifications {
         }
     }
 
-    public static void post(Context context, String kind) {
-        Context app = context.getApplicationContext();
-        MAIN.post(() -> postOnMain(app, kind));
+    public static boolean canNotify(Context context) {
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        return manager != null && manager.areNotificationsEnabled()
+            && (Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                == PackageManager.PERMISSION_GRANTED);
     }
 
-    private static void postOnMain(Context context, String kind) {
+    public static boolean canUseFullScreen(Context context) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
-        if (manager == null || !manager.areNotificationsEnabled()) return;
-        if (Build.VERSION.SDK_INT >= 33
-            && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED) return;
+        return manager != null && (Build.VERSION.SDK_INT >= 34 ? manager.canUseFullScreenIntent()
+            : Build.VERSION.SDK_INT < 29 || context.checkSelfPermission(Manifest.permission.USE_FULL_SCREEN_INTENT)
+                == PackageManager.PERMISSION_GRANTED);
+    }
+
+    public static void post(Context context, String kind, String room) {
+        Context app = context.getApplicationContext();
+        MAIN.post(() -> postOnMain(app, kind, room));
+    }
+
+    private static void postOnMain(Context context, String kind, String room) {
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager == null || !canNotify(context)) return;
 
         boolean call = "call".equals(kind);
         String channelId = call ? CALL_CHANNEL : ACTIVITY_CHANNEL;
         NotificationChannel channel = new NotificationChannel(
             channelId, call ? "Incoming calls" : "Chat and room activity",
             call ? NotificationManager.IMPORTANCE_HIGH : NotificationManager.IMPORTANCE_DEFAULT);
+        if (call) {
+            channel.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
+                new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build());
+            channel.enableVibration(true);
+            channel.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
+        }
         manager.createNotificationChannel(channel);
 
         Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
         if (launch == null) return;
-        PendingIntent open = PendingIntent.getActivity(context, 0, launch,
+        String callToken = null;
+        if (call && room != null && !room.isEmpty() && room.length() <= 200) {
+            callToken = UUID.randomUUID().toString();
+            currentRoom = room;
+            currentToken = callToken;
+            launch.setAction(OPEN_CALL).putExtra(CALL_TOKEN, callToken)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            final String scheduledToken = callToken;
+            MAIN.postDelayed(() -> {
+                if (scheduledToken.equals(currentToken)) clearCallOnMain(context);
+            }, CALL_TIMEOUT);
+        }
+        PendingIntent open = PendingIntent.getActivity(context, call ? 7309 : 0, launch,
             PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         int icon = context.getResources().getIdentifier("nearline_launcher_monochrome",
             "drawable", context.getPackageName());
@@ -69,29 +108,64 @@ public final class NearlineNotifications {
         else if ("host-online".equals(kind)) body = "A room host is back online";
         else if ("connection".equals(kind)) body = "Connection update";
 
-        Notification notification = new Notification.Builder(context, channelId)
+        Notification.Builder builder = new Notification.Builder(context, channelId)
             .setSmallIcon(icon)
             .setContentTitle("Nearline Chat")
             .setContentText(body)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentIntent(open)
             .setAutoCancel(true)
-            .setTimeoutAfter(call ? 28000 : 7200000)
-            .setCategory(call ? Notification.CATEGORY_CALL : Notification.CATEGORY_MESSAGE)
-            .build();
+            .setTimeoutAfter(call ? CALL_TIMEOUT : 7200000)
+            .setCategory(call ? Notification.CATEGORY_CALL : Notification.CATEGORY_MESSAGE);
+        if (callToken != null && canUseFullScreen(context)) {
+            Intent overlay = new Intent(context, NearlineCallActivity.class)
+                .putExtra(CALL_TOKEN, callToken)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            PendingIntent fullscreen = PendingIntent.getActivity(context, 7310, overlay,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            builder.setFullScreenIntent(fullscreen, true);
+        }
         try {
             manager.notify(NOTICE_ID_BASE + (call ? NOTICE_SLOTS : nextNotice++ % NOTICE_SLOTS),
-                notification);
+                builder.build());
         } catch (SecurityException ignored) {
-            // The user can revoke this system permission at any time.
+            if (call) {
+                // Special access or notification permission can change mid-post.
+                builder.setFullScreenIntent(null, false);
+                try { manager.notify(NOTICE_ID_BASE + NOTICE_SLOTS, builder.build()); }
+                catch (SecurityException revoked) { clearCallOnMain(context); }
+            }
         }
     }
 
+    static boolean validCall(String token) {
+        return token != null && token.equals(currentToken);
+    }
+
+    static void acceptCallLaunch(Intent intent) {
+        if (intent == null || !OPEN_CALL.equals(intent.getAction())) return;
+        try {
+            final String token = intent.getStringExtra(CALL_TOKEN);
+            intent.removeExtra(CALL_TOKEN);
+            if (validCall(token) && currentRoom != null) openedRoom.set(currentRoom);
+        } catch (RuntimeException ignored) {
+            // The chat Activity is exported for launcher/invite handling.
+        }
+    }
+
+    static String takeOpenedCallRoom() { return openedRoom.getAndSet(null); }
+
+    private static void clearCallOnMain(Context app) {
+        currentToken = null;
+        currentRoom = null;
+        openedRoom.set(null);
+        NotificationManager manager = app.getSystemService(NotificationManager.class);
+        if (manager != null) manager.cancel(NOTICE_ID_BASE + NOTICE_SLOTS);
+    }
+
     public static void clearCalls(Context context) {
+        if (context == null) return;
         Context app = context.getApplicationContext();
-        MAIN.post(() -> {
-            NotificationManager manager = app.getSystemService(NotificationManager.class);
-            if (manager != null) manager.cancel(NOTICE_ID_BASE + NOTICE_SLOTS);
-        });
+        MAIN.post(() -> clearCallOnMain(app));
     }
 }

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "messageactivity.h"
+
 #include <QElapsedTimer>
 #include <QHash>
 #include <QJsonObject>
@@ -17,6 +19,8 @@ public:
     using Clock = std::function<qint64()>;
 
     DeviceProtocol(QString room, QString token, Clock clock = {}, QString owner = {});
+    void setInitialRoomOptions(const QJsonObject &options);
+    QJsonObject roomOptions() const;
     Response handle(const QByteArray &path, const QJsonObject &body);
     static constexpr bool voiceSupported() { return true; }
 
@@ -73,6 +77,7 @@ private:
     const QByteArray secretHash_;
     const QByteArray ownerHash_;
     QString title_, description_;
+    bool voiceNotes_ = false, groupCalls_ = true;
     Clock clock_;
     QElapsedTimer elapsed_;
     qint64 seq_ = 0;
@@ -80,6 +85,7 @@ private:
     QHash<QString, Member> members_;
     QList<Message> queue_;
     QHash<QString, Recent> recent_;
+    MessageActivity messageActivity_;
     QHash<QString, FileTransfer> files_;
     QList<Call> calls_;
 };

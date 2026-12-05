@@ -55,6 +55,22 @@ bool checkedRoom(const QString &value) {
     return allowed.match(value).hasMatch();
 }
 
+bool checkedTitle(const QString &value) {
+    if (value.size() > 64 || value != value.trimmed()) return false;
+    for (qsizetype i = 0; i < value.size(); ++i) {
+        const auto ch = value.at(i);
+        if (ch.isHighSurrogate()) {
+            if (++i >= value.size() || !value.at(i).isLowSurrogate()) return false;
+            continue;
+        }
+        const auto category = ch.category();
+        if (ch.isLowSurrogate() || category == QChar::Other_Control || category == QChar::Separator_Line
+            || category == QChar::Separator_Paragraph
+            || (category == QChar::Other_Format && ch.unicode() != 0x200c && ch.unicode() != 0x200d)) return false;
+    }
+    return true;
+}
+
 bool checkedKey(const QString &value) {
     static const QRegularExpression allowed(QStringLiteral(R"(\A[A-Za-z0-9_-]{32,128}\z)"));
     return allowed.match(value).hasMatch();
@@ -100,6 +116,11 @@ void Invites::stageIosInvite(const QUrl &url) {
 #endif
 
 QString Invites::makeInvite(const QUrl &address, const QString &room, const QString &key) const {
+    return makeInvite(address, room, key, {});
+}
+
+QString Invites::makeInvite(const QUrl &address, const QString &room, const QString &key,
+                             const QString &title) const {
     const QUrl server = checkedAddress(address);
     if (server.isEmpty() || !checkedRoom(room) || !checkedKey(key)) {
         return {};
@@ -109,6 +130,14 @@ QString Invites::makeInvite(const QUrl &address, const QString &room, const QStr
     query.addQueryItem(QStringLiteral("server"), server.toString(QUrl::FullyEncoded));
     query.addQueryItem(QStringLiteral("room"), room);
     query.addQueryItem(QStringLiteral("key"), key);
+    if (!title.isEmpty() && title != room && checkedTitle(title)) {
+        auto titled = query;
+        titled.addQueryItem(QStringLiteral("title"), QString::fromLatin1(QUrl::toPercentEncoding(title)));
+        url.setQuery(titled);
+        const auto result = url.toString(QUrl::FullyEncoded);
+        if (result.size() <= kInviteLimit) return result;
+    }
+    // A very long encoding must not make the underlying invitation unusable.
     url.setQuery(query);
     const QString result = url.toString(QUrl::FullyEncoded);
     if (result.size() > kInviteLimit) {
@@ -128,7 +157,7 @@ QVariantMap Invites::parseInvite(const QString &invite) const {
         return {};
     }
 
-    QString server, key, room;
+    QString server, key, room, title;
     int seen = 0;
     for (const auto &entry : QUrlQuery(url).queryItems(QUrl::FullyDecoded)) {
         if (entry.first == QStringLiteral("server") && !(seen & 1)) {
@@ -140,19 +169,22 @@ QVariantMap Invites::parseInvite(const QString &invite) const {
         } else if (entry.first == QStringLiteral("key") && !(seen & 4)) {
             seen |= 4;
             key = entry.second;
+        } else if (entry.first == QStringLiteral("title") && !(seen & 8)) {
+            seen |= 8;
+            title = entry.second;
         } else {
             return {};
         }
     }
     const QUrl address = checkedAddress(QUrl(server, QUrl::StrictMode));
-    if (seen != 7 || address.isEmpty() || !checkedKey(key) || !checkedRoom(room)) {
+    if ((seen & 7) != 7 || address.isEmpty() || !checkedKey(key) || !checkedRoom(room)
+        || ((seen & 8) && (title.isEmpty() || !checkedTitle(title)))) {
         return {};
     }
-    return {
-        {QStringLiteral("address"), address.toString(QUrl::FullyEncoded)},
-        {QStringLiteral("room"), room},
-        {QStringLiteral("key"), key}
-    };
+    QVariantMap fields{{QStringLiteral("address"), address.toString(QUrl::FullyEncoded)},
+                       {QStringLiteral("room"), room}, {QStringLiteral("key"), key}};
+    if (!title.isEmpty()) fields.insert(QStringLiteral("title"), title);
+    return fields;
 }
 
 QUrl Invites::qrImage(const QString &invite) const {

@@ -149,6 +149,26 @@ int main(int argc, char **argv) {
     CHECK(until([&] { return message(*b, 1).value("delivery").toString() == "sent"
         && message(a, 1).value("text").toString() == "سلام، دریافت شد.\nخط دوم"; }));
     CHECK(a.messages().size() == 2 && b->messages().size() == 2);
+    CHECK(a.selectedPeerSupportsInteractions() && b->selectedPeerSupportsInteractions());
+    const auto firstId = message(a, 0).value("messageId").toString();
+    const auto secondId = message(a, 1).value("messageId").toString();
+    CHECK(message(a, 0).value("delivery") == "sent" && !message(a, 0).contains("seenBy"));
+    b->notifyRead(secondId); // A receipt can acknowledge incoming messages only.
+    CHECK(message(*b, 1).value("delivery") == "sent" && !message(*b, 1).contains("seenBy"));
+    b->notifyRead(firstId);
+    b->notifyRead(firstId);
+    CHECK(until([&] { return message(a, 0).value("delivery") == "read"; }));
+    CHECK(message(a, 0).value("seenBy").toStringList() == QStringList{"بهرام"});
+    CHECK(message(*b, 1).value("delivery") == "sent" && !message(*b, 1).contains("seenBy"));
+    CHECK(!a.react(firstId, "not an allowed emoji"));
+    CHECK(a.react(firstId, "👍"));
+    CHECK(until([&] { return message(*b, 0).value("peerReaction") == "👍"; }));
+    CHECK(message(a, 0).value("myReaction") == "👍");
+    CHECK(b->react(firstId, "❤️")); // Recipient can react to the same message.
+    CHECK(until([&] { return message(a, 0).value("peerReaction") == "❤️"; }));
+    CHECK(a.react(firstId, "😮") && a.react(firstId, {}));
+    CHECK(until([&] { return !message(*b, 0).contains("peerReaction"); }));
+    CHECK(!message(a, 0).contains("myReaction") && message(a, 0).value("peerReaction") == "❤️");
     CHECK(!a.send(QString(3073, 'x')) && !a.send("   "));
     CHECK(!a.send(QString("hidden") + QChar(0x001b)));
 

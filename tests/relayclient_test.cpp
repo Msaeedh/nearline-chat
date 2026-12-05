@@ -121,6 +121,39 @@ int main(int argc, char **argv) {
         })) return 11;
         if (left.messages().size() != 4 || right.messages().size() != 3
             || contains(right, QStringLiteral("file"), canceled, false, fileData)) return 12;
+        const auto findMessage = [](const QVariantList &rows, const QString &text) {
+            for (const auto &entry : rows) {
+                const auto row = entry.toMap();
+                if (row.value("text").toString() == text) return row;
+            }
+            return QVariantMap{};
+        };
+        if (!left.messageActivitySupported() || !right.messageActivitySupported()) return 40;
+        const auto directId = findMessage(right.messages(), greeting).value("messageId").toString();
+        if (directId.isEmpty() || findMessage(left.messages(), greeting).value("seenCount").toInt() != 0
+            || left.markMessageSeen(directId, false) || !right.markMessageSeen(directId, false)
+            || !right.setMessageReaction(directId, QStringLiteral("👍"), false)) return 41;
+        if (!await([&] {
+            const auto sent = findMessage(left.messages(), greeting);
+            const auto seen = sent.value("seenBy").toList();
+            const auto reactions = sent.value("reactions").toList();
+            return seen.size() == 1 && seen.first().toMap().value("name").toString() == "Saeed"
+                && reactions.size() == 1 && reactions.first().toMap().value("count").toInt() == 1
+                && reactions.first().toMap().value("emoji").toString() == QStringLiteral("👍");
+        })) return 42;
+        const auto roomText = QStringLiteral("Room activity test");
+        if (!left.sendRoomText(roomText) || !await([&] { return !findMessage(right.roomMessages(), roomText).isEmpty(); }))
+            return 43;
+        const auto groupId = findMessage(right.roomMessages(), roomText).value("messageId").toString();
+        if (!right.markMessageSeen(groupId, true) || !right.setMessageReaction(groupId, QStringLiteral("🎉"), true))
+            return 44;
+        if (!await([&] {
+            const auto row = findMessage(left.roomMessages(), roomText);
+            return row.value("seenCount").toInt() == 1 && row.value("reactions").toList().size() == 1;
+        })) return 45;
+        if (!right.setMessageReaction(groupId, {}, true) || !await([&] {
+            return findMessage(left.roomMessages(), roomText).value("reactions").toList().isEmpty();
+        })) return 46;
         stop();
         if (!await([&] { return left.state() == QStringLiteral("retrying")
                                && right.state() == QStringLiteral("retrying"); })) return 13;

@@ -10,7 +10,7 @@ A private invite is a key to the room. Send its link or QR image privately, not 
 
 ## Join a room
 
-1. Open the **Internet** screen or go to **Settings → Connection → Connect to a server**.
+1. Open **Rooms → Join / new**, then select **Join local room** or **Join Internet room** based on how it was hosted.
 2. Choose **Scan QR code** and start the camera, or choose a saved PNG/JPEG image of the QR. For a link, copy it first and tap **Paste invite from clipboard**. A complete invite link or the three individual fields can also be entered manually.
 3. Review the server and room, then tap **Join room**. Opening, scanning, or pasting an invite never joins automatically.
 

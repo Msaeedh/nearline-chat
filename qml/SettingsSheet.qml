@@ -16,10 +16,12 @@ Popup {
 
     property int category: -1
     property string connectionPage: "main"
+    property string joinNetwork: ""
+    property bool roomEntry: false
     property bool attempted: false
     property string feedback: ""
     property bool feedbackIsError: false
-    readonly property bool wide: width >= 610
+    readonly property bool wide: width >= 610 && !roomEntry
     readonly property bool phone: Qt.platform.os === "android" || Qt.platform.os === "ios"
     readonly property bool light: prefs.themeMode === "light"
     readonly property bool hacker: prefs.themeMode === "hacker"
@@ -51,7 +53,7 @@ Popup {
     ]
 
     objectName: "settingsSheet"
-    width: Math.min(780, appWindow.width - 22)
+    width: Math.min(roomEntry ? 540 : 780, appWindow.width - 22)
     height: Math.max(168, Math.min(category === 1 ? 655 : category === 4 ? 630 : 510,
                                    appWindow.height - appWindow.keyboardLift - 24))
     padding: wide ? 20 : 13
@@ -66,6 +68,8 @@ Popup {
         relayKey.clear()
         pastedInvite.clear()
         if (category === 4) prefs.beginProfileEdit()
+        joinNetwork = ""
+        roomEntry = false
         Qt.inputMethod.hide()
     }
     onOpened: resetScroll()
@@ -129,9 +133,18 @@ Popup {
         feedbackIsError = false
     }
     function openCategory(index) {
+        roomEntry = false
+        joinNetwork = ""
         category = index < 0 && wide ? 0 : index
         if (category === 4) beginProfile()
         openConnectionPage("main")
+        open()
+    }
+    function openRoomConnection(page) {
+        roomEntry = true
+        joinNetwork = page === "joinLocal" ? "local" : page === "joinInternet" ? "internet" : ""
+        category = 1
+        openConnectionPage(joinNetwork.length ? "join" : page)
         open()
     }
     function openConnectionPage(page) {
@@ -171,6 +184,10 @@ Popup {
     }
     function fillInvite(value) {
         const fields = inviteTools.parseInvite(value)
+        if (!opened) {
+            roomEntry = true
+            joinNetwork = fields && fields.address ? (validRelayUrl(String(fields.address)) ? "internet" : "local") : ""
+        }
         category = 1
         openConnectionPage("join")
         open()
@@ -183,13 +200,20 @@ Popup {
         relayRoom.text = String(fields.room)
         relayKey.text = String(fields.key)
         pastedInvite.clear()
-        feedback = "Invite loaded. Review the server address, then choose Join room."
+        feedback = fields.title ? "Invite for " + fields.title + ". Review the server address, then choose Join room."
+                                : "Invite loaded. Review the server address, then choose Join room."
+        return true
+    }
+    function validAddressForJoin(value) {
+        if (!validJoinAddress(value)) return false
+        if (joinNetwork === "internet") return validRelayUrl(value)
+        if (joinNetwork === "local") return !validRelayUrl(value)
         return true
     }
     function joinRoom() {
         attempted = true
         feedback = ""
-        if (!validJoinAddress(relayUrl.text.trim())) { relayUrl.forceActiveFocus(); return }
+        if (!validAddressForJoin(relayUrl.text.trim())) { relayUrl.forceActiveFocus(); return }
         if (!/^[A-Za-z0-9_-]{1,64}$/.test(relayRoom.text.trim())) { relayRoom.forceActiveFocus(); return }
         if (!/^[A-Za-z0-9_-]{32,128}$/.test(relayKey.text.trim())) { relayKey.forceActiveFocus(); return }
         if (appWindow.joinSettingsRoom(relayUrl.text.trim(), relayRoom.text.trim(), relayKey.text.trim())) close()
@@ -233,7 +257,8 @@ Popup {
         }
     }
     function navigateBack() {
-        if (category === 1 && connectionPage !== "main") openConnectionPage("main")
+        if (roomEntry) close()
+        else if (category === 1 && connectionPage !== "main") openConnectionPage("main")
         else { category = -1; clearValidation(); resetScroll() }
     }
 
@@ -438,8 +463,8 @@ Popup {
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 2
-                Eyebrow { text: "MAKE NEARLINE YOURS" }
-                Title { text: !sheet.wide && sheet.category >= 0 ? sheet.categories[sheet.category].title : "Settings" }
+                Eyebrow { text: sheet.roomEntry ? "NEARLINE ROOMS" : "MAKE NEARLINE YOURS" }
+                Title { text: sheet.roomEntry ? "Room setup" : !sheet.wide && sheet.category >= 0 ? sheet.categories[sheet.category].title : "Settings" }
             }
             Action { text: "Done"; objectName: "closeSettings"; onClicked: sheet.close() }
         }
@@ -503,24 +528,12 @@ Popup {
                         visible: sheet.category === 1 && sheet.connectionPage === "main"
                         spacing: 10
                         Eyebrow { text: "CONNECTION" }
-                        Helper { text: "Join someone else’s room, host from your own device, or create a room on an existing relay." }
+                        Helper { text: "Use Rooms to join, create or manage local and Internet rooms." }
                         Destination {
-                            objectName: "connectToServerPage"
-                            text: "Connect to a server"
-                            detail: "Use a private link or enter an address and invite key."
-                            onClicked: sheet.openConnectionPage("join")
-                        }
-                        Destination {
-                            objectName: "createServerPage"
-                            text: "Create a server"
-                            detail: (sheet.host && sheet.host.active) ? "Your device is hosting. View or stop the server." : "Host a private room on this phone or computer."
-                            onClicked: sheet.openConnectionPage("host")
-                        }
-                        Destination {
-                            objectName: "createRelayRoomPage"
-                            text: "Create room on an existing server"
-                            detail: "For an HTTPS relay that allows room creation."
-                            onClicked: sheet.openConnectionPage("relay")
+                            objectName: "openRoomsFromSettings"
+                            text: "Open Rooms"
+                            detail: "Open the room list, enter an invite, or create a room."
+                            onClicked: if (sheet.appWindow.openRooms()) sheet.close()
                         }
                         Rule { visible: sheet.roomHub.roomList.length > 0 }
                         Eyebrow { text: "JOINED ROOMS"; visible: sheet.roomHub.roomList.length > 0 }
@@ -585,8 +598,12 @@ Popup {
                         visible: sheet.category === 1 && sheet.connectionPage === "join"
                         spacing: 8
                         Eyebrow { text: "JOIN AN EXISTING ROOM" }
-                        Title { text: "Connect to a server" }
-                        Helper { text: "Paste a private invite link or ask the host for the server address, room ID and key. For device-hosted rooms, connect to the host’s trusted private network first." }
+                        Title { text: sheet.joinNetwork === "local" ? "Join local room" : sheet.joinNetwork === "internet" ? "Join Internet room" : "Join room" }
+                        Helper {
+                            text: sheet.joinNetwork === "local" ? "Connect to the host’s trusted Wi-Fi first, then open their private invite."
+                                  : sheet.joinNetwork === "internet" ? "Use a private invite for a compatible HTTPS relay."
+                                  : "Use a private invite or enter the server address, room ID and key."
+                        }
                         RowLayout {
                             Layout.fillWidth: true
                             Input {
@@ -606,7 +623,7 @@ Popup {
                             }
                         }
                         Action {
-                            text: "Paste invite from clipboard"
+                            text: "Paste invite"
                             objectName: "pasteClipboardInviteButton"
                             Layout.fillWidth: true
                             onClicked: {
@@ -619,7 +636,7 @@ Popup {
                             }
                         }
                         Action {
-                            text: "Scan QR code"
+                            text: "Scan QR"
                             objectName: "scanRoomInviteButton"
                             Layout.fillWidth: true
                             onClicked: sheet.appWindow.openInviteScanner()
@@ -632,9 +649,13 @@ Popup {
                             placeholderText: "https://chat.example.com"
                             inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoPredictiveText
                             maximumLength: 255
-                            invalid: sheet.connectionPage === "join" && sheet.attempted && !sheet.validJoinAddress(text.trim())
+                            invalid: sheet.connectionPage === "join" && sheet.attempted && !sheet.validAddressForJoin(text.trim())
                         }
-                        ErrorLine { text: relayUrl.invalid ? "Enter the server address from your invite." : "" }
+                        ErrorLine {
+                            text: !relayUrl.invalid ? "" : sheet.joinNetwork === "local" ? "Enter the private local address from this room’s invite."
+                                  : sheet.joinNetwork === "internet" ? "Enter the HTTPS relay address from this room’s invite."
+                                  : "Enter the server address from your invite."
+                        }
                         CopyText { text: "Room ID" }
                         Input {
                             id: relayRoom
@@ -677,7 +698,7 @@ Popup {
                         visible: sheet.category === 1 && sheet.connectionPage === "host"
                         spacing: 8
                         Eyebrow { text: "HOST A PRIVATE ROOM" }
-                        Title { text: "Create a server" }
+                        Title { text: "Host local room" }
                         Helper { text: "Host on this device for people on the same trusted Wi‑Fi or private network. The room goes offline when the host device is unreachable." }
                         ColumnLayout {
                             visible: !sheet.host || !sheet.host.active
@@ -794,7 +815,7 @@ Popup {
                         visible: sheet.category === 1 && sheet.connectionPage === "relay"
                         spacing: 8
                         Eyebrow { text: "HOSTED HTTPS RELAY" }
-                        Title { text: "Create room on a relay" }
+                        Title { text: "Create Internet room" }
                         Helper { text: "Enter the address of a compatible HTTPS relay that allows room creation. Nearline does not include a public relay." }
                         CopyText { text: "Server HTTPS address" }
                         Input {
@@ -891,6 +912,29 @@ Popup {
                             text: "Android system alerts"
                             checked: sheet.alertCenter.systemAlerts
                             onToggled: value => sheet.alertCenter.systemAlerts = value
+                        }
+                        ToggleRow {
+                            visible: Qt.platform.os === "android"
+                            text: "Keep receiving in the background"
+                            testName: "androidBackgroundDelivery"
+                            checked: sheet.alertCenter.backgroundDelivery
+                            onToggled: value => sheet.alertCenter.backgroundDelivery = value
+                        }
+                        Helper {
+                            visible: Qt.platform.os === "android"
+                            text: sheet.alertCenter.androidDeliveryStatus.length > 0
+                                ? sheet.alertCenter.androidDeliveryStatus
+                                : "Keeps this session running with a persistent notification. Stop it there or here. It does not work after force-stop, a reboot, or when Android blocks background networking."
+                        }
+                        Action {
+                            visible: Qt.platform.os === "android" && sheet.alertCenter.systemAlerts
+                                && !sheet.alertCenter.fullScreenCallsAllowed
+                            text: "Manage full-screen call alerts"
+                            onClicked: sheet.alertCenter.openFullScreenCallSettings()
+                        }
+                        Helper {
+                            visible: Qt.platform.os === "android" && sheet.alertCenter.systemAlerts
+                            text: "Incoming room calls can ring through Android. If Android does not allow full-screen alerts, use the normal notification."
                         }
                         Rule {}
                         ToggleRow {

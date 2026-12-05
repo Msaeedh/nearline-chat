@@ -251,6 +251,72 @@ class RelayHttpTests(unittest.TestCase):
                          "Invalid message or recipient")
         self.assertEqual(self.sync(self.b, room="other", token=TOKEN[::-1], roomChat=True)["messages"], [])
 
+    def test_creator_controls_and_stale_direct_recipient(self):
+        self.relay.allow_room_create = True
+        status, invite = self.request("POST", "/v1/rooms", {})
+        self.assertEqual(status, 200)
+        room = {"room": invite["room"], "token": invite["token"]}
+        owner = invite["owner"]
+        self.sync(self.a, **room, roomChat=True)
+        self.sync(self.b, **room, roomChat=True)
+        room_note = self.msg("@room", kind="room-voice", text="", name="sample.wav", data="YQ==")
+        self.assertEqual(self.sync(self.b, **room, roomChat=True, items=[room_note])["rejected"], [room_note["id"]])
+        self.assertEqual(self.voice(self.b, "join-group", **room)["mode"], "group")
+        options = {"title": "Project meeting", "description": "Notes only", "voiceNotes": True, "groupCalls": False}
+        self.sync(self.b, **room, roomOwner=invite["token"], roomOptions=options, status=403)
+        ack = self.sync(self.a, **room, roomChat=True, roomOwner=owner, roomOptions=options)
+        self.assertTrue(ack["roomVoiceNotes"])
+        self.assertFalse(ack["roomGroupCalls"])
+        self.assertEqual(self.voice(self.b, "poll", **room)["state"], "idle")
+        self.voice(self.b, "join-group", **room, status=403)
+        self.assertEqual(self.sync(self.b, **room, roomChat=True, items=[room_note])["accepted"], [room_note["id"]])
+        group = self.sync(self.a, **room, roomChat=True)
+        self.assertEqual(group["messages"][0]["kind"], "room-voice")
+        self.now += 11
+        direct = self.msg(self.a)
+        sent = self.sync(self.b, **room, roomChat=True, items=[direct])
+        self.assertEqual(sent["accepted"], [direct["id"]])
+        self.assertFalse(sent["peers"][0]["online"])
+        received = self.sync(self.a, group["cursor"], **room, roomChat=True)
+        self.assertEqual([x["id"] for x in received["messages"]], [direct["id"]])
+
+    def test_message_activity_explicit_and_scoped(self):
+        c = str(uuid4())
+        feature = {"messageActivitySupported": True, "roomChat": True}
+        for device in (self.a, self.b, c):
+            self.sync(device, **feature)
+        dm = self.msg(self.b)
+        group = self.msg("@room", kind="room-text")
+        self.sync(self.a, items=[dm, group], **feature)
+        offered = self.sync(self.b, **feature)
+        self.assertEqual(len(offered["messages"]), 2)
+        watch_dm = {"author": self.a, "id": dm["id"], "room": False}
+        watch_room = {"author": self.a, "id": group["id"], "room": True}
+        self.assertEqual(self.sync(self.a, activityWatch=[watch_dm, watch_room], **feature)["messageActivity"], [])
+        self.sync(c, activityOps=[watch_dm | {"seen": True, "emoji": "🔥"}], **feature)
+        self.assertEqual(self.sync(c, activityWatch=[watch_dm], **feature)["messageActivity"], [])
+        self.sync(self.a, activityOps=[watch_dm | {"seen": True}], **feature)
+        actions = [watch_dm | {"seen": True, "emoji": "👍", "name": "Forged"},
+                   watch_room | {"seen": True, "emoji": "❤️"}]
+        accepted = self.sync(self.b, offered["cursor"], activityOps=actions, activityWatch=[watch_dm], **feature)
+        self.assertEqual(accepted["messageActivity"][0]["reactions"],
+                         [{"id": self.b, "name": "مینا", "emoji": "👍"}])
+        self.sync(c, activityOps=[watch_room | {"seen": True, "emoji": "🎉"}], **feature)
+        updates = self.sync(self.a, activityWatch=[watch_dm, watch_room], **feature)["messageActivity"]
+        self.assertEqual(updates[0]["peer"], self.b)
+        self.assertEqual(updates[0]["seenBy"], [{"id": self.b, "name": "مینا"}])
+        self.assertEqual({row["id"] for row in updates[1]["seenBy"]}, {self.b, c})
+        self.assertEqual(len(updates[1]["reactions"]), 2)
+        unchanged = self.sync(self.a, activityWatch=[watch_dm | {"revision": updates[0]["revision"]}], **feature)
+        self.assertEqual(unchanged["messageActivity"], [])
+        self.sync(self.b, activityOps=[watch_dm | {"emoji": ""}], **feature)
+        cleared = self.sync(self.a, activityWatch=[watch_dm], **feature)["messageActivity"]
+        self.assertEqual(cleared[0]["reactions"], [])
+        self.assertEqual(len(cleared[0]["seenBy"]), 1)
+        self.assertNotIn("messageActivitySupported", self.sync(self.b))
+        self.now += 601
+        self.assertEqual(self.sync(self.a, activityWatch=[watch_dm, watch_room], **feature)["messageActivity"], [])
+
     def test_direct_voice_consent_auth_and_disconnect(self):
         self.voice(self.a, status=403)
         self.sync(self.a)

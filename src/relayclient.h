@@ -10,6 +10,7 @@
 #include <QNetworkReply>
 #include <QObject>
 #include <QTimer>
+#include <QSet>
 #include <QUrl>
 #include <QVariantList>
 
@@ -26,7 +27,10 @@ class RelayClient final : public QObject {
     Q_PROPERTY(bool roomOwner READ roomOwner NOTIFY roomInfoChanged)
     Q_PROPERTY(QString roomTitle READ roomTitle NOTIFY roomInfoChanged)
     Q_PROPERTY(QString roomDescription READ roomDescription NOTIFY roomInfoChanged)
+    Q_PROPERTY(bool roomVoiceNotes READ roomVoiceNotes NOTIFY roomInfoChanged)
+    Q_PROPERTY(bool roomGroupCalls READ roomGroupCalls NOTIFY roomInfoChanged)
     Q_PROPERTY(QVariantList roomMessages READ roomMessages NOTIFY roomMessagesChanged)
+    Q_PROPERTY(bool messageActivitySupported READ messageActivitySupported NOTIFY messageActivitySupportedChanged)
 
 public:
     explicit RelayClient(QObject *parent = nullptr);
@@ -46,10 +50,16 @@ public:
     bool roomOwner() const { return roomOwner_; }
     QString roomTitle() const { return roomTitle_; }
     QString roomDescription() const { return roomDescription_; }
+    bool roomVoiceNotes() const { return roomVoiceNotes_; }
+    bool roomGroupCalls() const { return roomGroupCalls_; }
+    void setInteractive(bool interactive);
+    Q_INVOKABLE bool sendRoomPayload(const QVariantMap &payload);
     QVariantList roomMessages() const { return roomMessages_; }
     void setRoomOwnerKey(const QString &key);
     Q_INVOKABLE bool sendRoomText(const QString &message);
     Q_INVOKABLE bool updateRoomOptions(const QString &title, const QString &description);
+    Q_INVOKABLE bool updateRoomOptions(const QString &title, const QString &description,
+                                       bool voiceNotes, bool groupCalls);
     // Native voice transport uses the same validated relay and member proof.
     // These are intentionally not Qt properties, slots, or QML invokables.
     QUrl voiceEndpoint() const;
@@ -66,11 +76,15 @@ public:
     Q_INVOKABLE bool deleteSelectedChat();
     Q_INVOKABLE bool deleteRoomChat();
     Q_INVOKABLE bool cancelQueuedAttachment(const QString &messageId);
+    bool messageActivitySupported() const { return messageActivitySupported_; }
+    Q_INVOKABLE bool markMessageSeen(const QString &messageId, bool roomWide);
+    Q_INVOKABLE bool setMessageReaction(const QString &messageId, const QString &emoji, bool roomWide);
 
 signals:
     void displayNameChanged();
     void peersChanged();
     void messagesChanged();
+    void messageActivitySupportedChanged();
     void selectedPeerChanged();
     void statusTextChanged();
     void stateChanged();
@@ -85,6 +99,7 @@ private:
     struct Peer {
         QString name;
         bool online = false;
+        bool roomMember = false;
         bool fileChunks = false;
         QString avatarEncoded;
         QUrl avatar;
@@ -108,6 +123,8 @@ private:
     void clearPresence();
     void clearRequest();
     void startSync();
+    void expediteSync();
+    int regularPollMs() const;
     void finishSync(QNetworkReply *reply);
     bool applyResponse(const QJsonObject &response, const QString &sentId);
     void retry(const QString &notice);
@@ -120,6 +137,8 @@ private:
     QNetworkAccessManager network_;
     QNetworkReply *reply_ = nullptr;
     QTimer poll_;
+    QElapsedTimer syncStarted_;
+    bool interactive_ = true;
     QTimer deadline_;
     QUrl endpoint_;
     QString room_;
@@ -135,6 +154,7 @@ private:
     QList<QJsonObject> outbox_;
     QString droppedOutboxId_;
     bool roomChatSupported_ = false, roomOwner_ = false;
+    bool roomVoiceNotes_ = false, roomGroupCalls_ = true;
     QString roomOwnerKey_, roomTitle_, roomDescription_;
     QVariantList roomMessages_;
     qint64 roomDiscardBefore_ = 0;
@@ -152,4 +172,13 @@ private:
     QString incomingCallId_;
     bool groupPresent_ = false;
     bool hasVoiceRoster_ = false;
+
+    QJsonObject activityTarget(const QString &messageId, bool roomWide) const;
+    void attachMessageActivity(QJsonObject &content);
+    void applyMessageActivity(const QJsonObject &response);
+    QList<QJsonObject> activityPending_;
+    QSet<QString> activitySeen_;
+    int activityInFlight_ = 0;
+    qsizetype activityRound_ = 0;
+    bool messageActivitySupported_ = false;
 };

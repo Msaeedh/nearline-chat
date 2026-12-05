@@ -91,6 +91,14 @@ int main(int argc, char **argv) {
     CHECK(await([&] { return a->messages().size() == 2; }));
     const auto archived = a->messages().last().toMap().value("archivePath").toString();
     CHECK(QFile::exists(archived));
+    const auto persistentId = a->messages().first().toMap().value("messageId").toString();
+    a->notifyRead(persistentId);
+    CHECK(a->react(persistentId, "❤️"));
+    CHECK(await([&] {
+        const auto row = b->messages().first().toMap();
+        return row.value("delivery") == "read" && row.value("peerReaction") == "❤️";
+    }));
+    CHECK(b->messages().first().toMap().value("seenBy").toStringList() == QStringList{"Alice"});
 
     // Simulate process restart: recreate the hub and load its out-of-process
     // storage while the other peer retains a live identity and discovery route.
@@ -101,6 +109,7 @@ int main(int argc, char **argv) {
     CHECK(a->displayName() == "Alice");
     CHECK(a->messages().size() == 2);
     CHECK(a->messages().first().toMap().value("text") == "Hello with persistent history");
+    CHECK(a->messages().first().toMap().value("myReaction") == "❤️");
     const auto loaded = a->messages().last().toMap();
     CHECK(loaded.value("data").toString().isEmpty() && loaded.value("archivePath").toString() == archived);
     QFile file(archived);
@@ -133,21 +142,47 @@ int main(int argc, char **argv) {
     CHECK(b->messages().at(3).toMap().value("text") == "Queued second");
     const auto separateCopy = QDir(preferences.path()).filePath("download.txt");
     CHECK(QFile::copy(archived, separateCopy));
+    // Clearing the chat must not hide a device that Nearby still sees.
     CHECK(a->deleteSelectedChat());
-    CHECK(a->selectedPeerId().isEmpty() && a->messages().isEmpty() && a->peers().isEmpty()
-        && !QFile::exists(archived) && QFile::exists(separateCopy));
+    CHECK(a->selectedPeerId().isEmpty() && a->messages().isEmpty());
+    CHECK(a->peers().size() == 1 && onlinePeer(*a, "Bob") == bobId);
+    CHECK(a->statusText().startsWith("1 "));
+    CHECK(!QFile::exists(archived) && QFile::exists(separateCopy));
+    a->selectPeer(bobId);
+    CHECK(a->selectedPeerId() == bobId && a->messages().isEmpty());
+    CHECK(a->send("Fresh chat with an online device"));
+    CHECK(await([&] {
+        return b->messages().size() == 5 && a->messages().size() == 1
+            && a->messages().first().toMap().value("delivery") == "sent";
+    }));
+
+    // Clearing a genuinely offline chat removes it and cancels its outbox.
+    b->setActive(false);
+    CHECK(await([&] { return onlinePeer(*a, "Bob").isEmpty(); }));
+    CHECK(a->peers().size() == 1 && a->send("Never deliver this deleted draft"));
+    CHECK(a->messages().last().toMap().value("delivery") == "queued");
+    CHECK(a->deleteSelectedChat());
+    CHECK(a->selectedPeerId().isEmpty() && a->messages().isEmpty() && a->peers().isEmpty());
+    a->selectPeer(bobId);
+    CHECK(a->selectedPeerId().isEmpty());
+
+    // Upgrading from a build that persisted hidden IDs must not preserve that
+    // filter. Re-discovery restores the device without restoring old history.
+    QSettings().setValue("discovery/deletedChats", QStringList{bobId});
     a.reset();
     a = std::make_unique<PeerHub>(aOpts);
-    CHECK(await([&] { return onlinePeer(*b, "Alice") == aliceId; }));
     CHECK(a->peers().isEmpty());
+    b->setActive(true);
+    CHECK(await([&] { return onlinePeer(*a, "Bob") == bobId && onlinePeer(*b, "Alice") == aliceId; }, 12000));
+    CHECK(a->peers().size() == 1 && a->statusText().startsWith("1 "));
     a->selectPeer(bobId);
-    CHECK(a->selectedPeerId().isEmpty() && a->messages().isEmpty());
+    CHECK(a->selectedPeerId() == bobId && a->messages().isEmpty());
     CHECK(b->send("A new conversation"));
-    // The test starts sending as soon as the peer restarts; allow a stale
-    // connect attempt and at least one full retry before diagnosing failure.
-    CHECK(await([&] { return onlinePeer(*a, "Bob") == bobId; }, 12000));
-    a->selectPeer(bobId);
-    CHECK(a->messages().size() == 1 && a->messages().first().toMap().value("text") == "A new conversation");
+    CHECK(await([&] {
+        return a->messages().size() == 1 && b->messages().last().toMap().value("delivery") == "sent";
+    }, 12000));
+    CHECK(a->messages().first().toMap().value("text") == "A new conversation");
+    CHECK(b->messages().size() == 6);
     a.reset();
     const auto aStore = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     b.reset();

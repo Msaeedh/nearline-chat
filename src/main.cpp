@@ -88,6 +88,8 @@ int main(int argc, char **argv) {
     }
     Preferences preferences;
     RoomHub rooms(roomPreview);
+    if (!(capture || smoke) && !mesh.displayName().isEmpty())
+        rooms.restoreRooms(mesh.displayName());
     const auto updateAvatar = [&] {
         const auto jpeg = preferences.profilePhotoShared()
             ? SharedAvatar::fromLocalPng(preferences.profilePhoto()) : QByteArray();
@@ -189,6 +191,23 @@ int main(int argc, char **argv) {
     if (engine.rootObjects().isEmpty()) return 1;
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
     if (!window) return 1;
+#ifdef Q_OS_ANDROID
+    // The Activity can keep the Qt session alive after its native surface goes
+    // away. Do not retain graphics tied to the old surface; request fresh frames
+    // on resume and after Android has had a chance to reattach the SurfaceView.
+    window->setPersistentGraphics(false);
+    window->setPersistentSceneGraph(false);
+    QObject::connect(&app, &QGuiApplication::applicationStateChanged, window,
+        [window](Qt::ApplicationState state) {
+            if (state == Qt::ApplicationActive) {
+                window->requestUpdate();
+                for (int delay : {50, 250}) QTimer::singleShot(delay, window, [window] {
+                    if (QGuiApplication::applicationState() == Qt::ApplicationActive)
+                        window->requestUpdate();
+                });
+            }
+        });
+#endif
 #ifdef Q_OS_WIN
     QSystemTrayIcon tray;
     QMenu trayMenu;
@@ -234,6 +253,12 @@ int main(int argc, char **argv) {
     const bool settingsPreview = args.contains(QStringLiteral("--settings-preview"));
     const bool sharedFilesPreview = args.contains(QStringLiteral("--shared-files-preview"));
     const bool hackerPreview = args.contains(QStringLiteral("--hacker-preview"));
+    // Test/capture fixtures can emulate a phone without changing the shipped
+    // desktop window's enforced minimum.
+    if (narrow || roomPreview) {
+        window->setMinimumWidth(320);
+        window->setMinimumHeight(480);
+    }
     window->resize(narrow ? 420 : 1160, narrow ? 820 : 760);
     preferences.setThemeMode(hackerPreview ? QStringLiteral("hacker")
         : (args.contains(QStringLiteral("--light-preview")) || smoke
@@ -331,12 +356,11 @@ int main(int argc, char **argv) {
                 return;
             }
             auto *internet = window->findChild<QObject *>(QStringLiteral("chooseInternetNetwork"));
-            auto *local = window->findChild<QObject *>(QStringLiteral("chooseLocalNetwork"));
-            if (!internet || !local || !QMetaObject::invokeMethod(internet, "clicked")
+            if (!internet || !QMetaObject::invokeMethod(internet, "clicked")
                 || !window->property("internetMode").toBool() || !mesh.active()
                 || !window->setProperty("lanPaused", true) || mesh.active()
                 || !window->setProperty("lanPaused", false) || !mesh.active()
-                || !QMetaObject::invokeMethod(local, "clicked") || window->property("internetMode").toBool()
+                || !QMetaObject::invokeMethod(window, "goBack") || window->property("internetMode").toBool()
                 || !mesh.active())
                 app.exit(18);
         });

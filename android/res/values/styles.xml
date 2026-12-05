@@ -2,6 +2,7 @@
 <resources>
     <style name="NearlineBaseTheme" parent="@android:style/Theme.Material.NoActionBar">
         <item name="android:windowFullscreen">false</item>
+        <item name="android:windowBackground">#111916</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
         <item name="android:statusBarColor">#111916</item>

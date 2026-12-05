@@ -11,16 +11,18 @@
 #include <QJniObject>
 
 namespace {
-void platformAlert(const QByteArray &method, const QString &kind = {}) {
-    const auto invoke = [method, kind]() -> QVariant {
+constexpr auto kActivity = "com/saeed/nearlinechat/NearlineActivity";
+void platformAlert(const QByteArray &method, const QString &kind = {}, const QString &roomId = {}) {
+    const auto invoke = [method, kind, roomId]() -> QVariant {
         const QJniObject context = QNativeInterface::QAndroidApplication::context();
         if (!context.isValid()) return {};
         const auto cls = "com/saeed/nearlinechat/NearlineNotifications";
         if (method == "post") {
             const auto payload = QJniObject::fromString(kind);
+            const auto room = QJniObject::fromString(roomId);
             QJniObject::callStaticMethod<void>(cls, "post",
-                "(Landroid/content/Context;Ljava/lang/String;)V",
-                context.object<jobject>(), payload.object<jstring>());
+                "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)V",
+                context.object<jobject>(), payload.object<jstring>(), room.object<jstring>());
         } else {
             QJniObject::callStaticMethod<void>(cls, method.constData(),
                 "(Landroid/content/Context;)V", context.object<jobject>());
@@ -42,6 +44,12 @@ Notices::Notices(QObject *parent) : QObject(parent) {
     enabled_ = settings_.value(QStringLiteral("notices/enabled"), true).toBool();
 #ifdef Q_OS_ANDROID
     systemAlerts_ = settings_.value(QStringLiteral("notices/androidSystem"), false).toBool();
+    deliveryTimer_.setInterval(1100);
+    connect(&deliveryTimer_, &QTimer::timeout, this, &Notices::updateAndroidDelivery);
+    if (qGuiApp) connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState s) {
+        if (s == Qt::ApplicationActive) updateAndroidDelivery();
+    });
+    updateAndroidDelivery();
 #endif
 }
 
@@ -55,7 +63,10 @@ void Notices::setEnabled(bool value) {
     if (enabled_ == value) return;
     enabled_ = value;
     settings_.setValue(QStringLiteral("notices/enabled"), value);
-    if (!value) clearIncomingCallAlert();
+    if (!value) {
+        clearIncomingCallAlert();
+        setBackgroundDelivery(false);
+    }
     emit enabledChanged();
 }
 
@@ -65,10 +76,73 @@ void Notices::setSystemAlerts(bool value) {
     if (systemAlerts_ == value) return;
     systemAlerts_ = value;
     settings_.setValue(QStringLiteral("notices/androidSystem"), value);
-    if (!value) clearIncomingCallAlert();
+    if (!value) {
+        clearIncomingCallAlert();
+        setBackgroundDelivery(false);
+    }
     emit systemAlertsChanged();
 #else
     Q_UNUSED(value);
+#endif
+}
+
+void Notices::setBackgroundDelivery(bool value) {
+#ifdef Q_OS_ANDROID
+    if (value) {
+        if (!enabled_ || !systemAlerts_) {
+            deliveryStatus_ = tr("Turn on in-app alerts and Android system alerts first.");
+            emit androidDeliveryChanged();
+            return;
+        }
+        if (!QJniObject::callStaticMethod<jboolean>(kActivity, "startDeliveryForeground", "()Z")) {
+            deliveryStatus_ = tr("Allow Nearline notifications in Android settings, then try again here.");
+            emit androidDeliveryChanged();
+            return;
+        }
+        deliveryTimer_.start();
+    } else {
+        QJniObject::callStaticMethod<void>(kActivity, "stopDeliveryForeground", "()V");
+        const bool removeStatus = !deliveryStatus_.isEmpty();
+        deliveryStatus_.clear();
+        if (removeStatus && deliveryState_ == 0) emit androidDeliveryChanged();
+    }
+    updateAndroidDelivery();
+#else
+    Q_UNUSED(value);
+#endif
+}
+
+void Notices::updateAndroidDelivery() {
+#ifdef Q_OS_ANDROID
+    const int next = QJniObject::callStaticMethod<jint>(kActivity, "deliveryState", "()I");
+    const bool full = QJniObject::callStaticMethod<jboolean>(kActivity, "fullScreenCallPermission", "()Z");
+    const bool serviceChanged = next != deliveryState_;
+    const bool changed = serviceChanged || full != fullScreenCalls_;
+    const bool failedStart = next == 0 && deliveryState_ == 1;
+    deliveryState_ = next;
+    fullScreenCalls_ = full;
+    if (next == 2) deliveryStatus_ = tr("Background delivery is on for this session.");
+    else if (next == 1) deliveryStatus_ = tr("Starting background delivery…");
+    else if (serviceChanged) {
+        deliveryStatus_ = failedStart ? tr("Android could not start background delivery.") : QString();
+    }
+    if (next == 0) deliveryTimer_.stop();
+    if (changed) emit androidDeliveryChanged();
+#endif
+}
+
+void Notices::openFullScreenCallSettings() {
+#ifdef Q_OS_ANDROID
+    QJniObject::callStaticMethod<jboolean>(kActivity, "openFullScreenCallSettings", "()Z");
+#endif
+}
+
+QString Notices::takeOpenedCallRoom() {
+#ifdef Q_OS_ANDROID
+    return QJniObject::callStaticObjectMethod(kActivity, "takeOpenedCallRoom",
+        "()Ljava/lang/String;").toString();
+#else
+    return {};
 #endif
 }
 
@@ -91,7 +165,7 @@ void Notices::post(const QString &kind, const QString &title, const QString &bod
     while (entries_.size() > 80) entries_.removeLast();
     emit changed();
 #ifdef Q_OS_ANDROID
-    if (system && systemAlerts_) platformAlert("post", kind);
+    if (system && systemAlerts_) platformAlert("post", kind, roomId);
 #else
     Q_UNUSED(system);
 #endif

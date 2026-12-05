@@ -4,6 +4,7 @@
 #include <QHostAddress>
 #include <QJsonDocument>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QUuid>
 
 #include <algorithm>
@@ -23,7 +24,9 @@ bool validInvite(const QString &room, const QString &key) {
 
 RoomHub::RoomHub(QObject *parent) : RoomHub(false, parent) {}
 RoomHub::RoomHub(bool allowLoopbackHttp, QObject *parent)
-    : QObject(parent), allowLoopbackHttp_(allowLoopbackHttp),
+    : RoomHub(allowLoopbackHttp, !allowLoopbackHttp, parent) {}
+RoomHub::RoomHub(bool allowLoopbackHttp, bool rememberRooms, QObject *parent)
+    : QObject(parent), allowLoopbackHttp_(allowLoopbackHttp), rememberRooms_(rememberRooms),
       idle_(new RelayClient(allowLoopbackHttp, this)) {}
 
 RelayClient *RoomHub::active() const { return selected_ ? selected_ : idle_; }
@@ -37,7 +40,7 @@ QVariantList RoomHub::roomList() const {
             {QStringLiteral("address"), room.base.toString(QUrl::FullyEncoded)},
             {QStringLiteral("state"), room.client->state()},
             {QStringLiteral("deviceHosted"), room.client->deviceHosted()},
-            {QStringLiteral("title"), room.client->roomTitle()},
+            {QStringLiteral("title"), room.lastTitle},
             {QStringLiteral("description"), room.client->roomDescription()},
             {QStringLiteral("active"), room.client == selected_},
             {QStringLiteral("unread"), room.unread},
@@ -73,6 +76,11 @@ QString RoomHub::roomFor(const RelayClient *client) const {
 
 bool RoomHub::join(const QUrl &url, const QString &room, const QString &token,
                    const QString &name) {
+    return joinRemembering(url, room, token, name, {}, {});
+}
+
+bool RoomHub::joinRemembering(const QUrl &url, const QString &room, const QString &token,
+                              const QString &name, const QString &storedId, const QString &title) {
     const auto base = normalizedBase(url);
     if (base.isEmpty() || !validInvite(room, token)) {
         setStatus(tr("Enter a valid server address, room ID, and invite key."));
@@ -96,6 +104,7 @@ bool RoomHub::join(const QUrl &url, const QString &room, const QString &token,
             return false;
         }
         activate(id);
+        saveRooms();
         return true;
     }
     if (rooms_.size() >= maxRooms) {
@@ -109,9 +118,17 @@ bool RoomHub::join(const QUrl &url, const QString &room, const QString &token,
         client->deleteLater();
         return false;
     }
-    const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    rooms_.append(Room{id, base, room, token, client});
-    connect(client, &RelayClient::roomInfoChanged, this, &RoomHub::roomListChanged);
+    const auto id = storedId.isEmpty() ? QUuid::createUuid().toString(QUuid::WithoutBraces) : storedId;
+    rooms_.append(Room{id, base, room, token, client, 0, title.left(64)});
+    connect(client, &RelayClient::roomInfoChanged, this, [this, id, client] {
+        auto item = std::find_if(rooms_.begin(), rooms_.end(), [client](const Room &r) { return r.client == client; });
+        if (item != rooms_.end() && client->roomChatSupported() && item->lastTitle != client->roomTitle()) {
+            item->lastTitle = client->roomTitle();
+            if (revealedId_ == id) { inviteTitle_ = item->lastTitle; emit inviteChanged(); }
+            saveRooms();
+        }
+        emit roomListChanged();
+    });
     connect(client, &RelayClient::stateChanged, this, [this, client, id, room] {
         emit roomListChanged();
         emit connectionChanged(id, room, client->state());
@@ -138,8 +155,49 @@ bool RoomHub::join(const QUrl &url, const QString &room, const QString &token,
     connect(client, &RelayClient::groupCallStarted, this, [this, id, room] {
         emit groupCallStarted(id, room);
     });
-    activate(id);
+    if (!restoring_) {
+        activate(id);
+        saveRooms();
+    } else {
+        client->setInteractive(false);
+    }
     return true;
+}
+
+void RoomHub::saveRooms() const {
+    if (!rememberRooms_ || restoring_) return;
+    QVariantList list;
+    for (const auto &room : rooms_)
+        list.append(QVariantMap{{"id", room.id}, {"address", room.base.toString(QUrl::FullyEncoded)},
+            {"room", room.name}, {"key", room.token}, {"title", room.lastTitle}});
+    // Per-user OS settings only; never export or add room credentials to message or notification data.
+    QSettings settings;
+    settings.setValue(QStringLiteral("rooms/v1/joined"), list);
+    settings.setValue(QStringLiteral("rooms/v1/active"), roomFor(selected_));
+    settings.sync();
+}
+
+void RoomHub::restoreRooms(const QString &name) {
+    if (!rememberRooms_ || restored_) return;
+    restored_ = true;
+    restoring_ = true;
+    QSettings settings;
+    const auto activeId = settings.value(QStringLiteral("rooms/v1/active")).toString();
+    const auto saved = settings.value(QStringLiteral("rooms/v1/joined")).toList();
+    for (const auto &row : saved.mid(0, maxRooms)) {
+        const auto room = row.toMap();
+        const auto id = room.value("id").toString();
+        if (id.size() == 36 && !QUuid(id).isNull()
+            && std::none_of(rooms_.cbegin(), rooms_.cend(), [&](const Room &entry) { return entry.id == id; })) {
+            joinRemembering(QUrl(room.value("address").toString(), QUrl::StrictMode),
+                room.value("room").toString(), room.value("key").toString(), name, id,
+                room.value("title").toString());
+        }
+    }
+    if (!activate(activeId) && !rooms_.isEmpty()) activate(rooms_.first().id);
+    setStatus({});
+    restoring_ = false;
+    emit roomListChanged();
 }
 
 void RoomHub::refreshRooms() {
@@ -163,8 +221,11 @@ bool RoomHub::activate(const QString &roomId) {
     setStatus({});
     if (selected_ != it->client) {
         clearInvite();
+        if (selected_) selected_->setInteractive(false);
         selected_ = it->client;
+        selected_->setInteractive(true);
         it->unread = 0;
+        saveRooms();
         emit activeChanged();
         emit roomListChanged();
     }
@@ -180,12 +241,16 @@ bool RoomHub::leave(const QString &roomId) {
     if (revealedId_ == roomId) clearInvite();
     if (selected_ == client) {
         selected_ = rooms_.isEmpty() ? nullptr : rooms_.constLast().client;
-        if (selected_) rooms_.last().unread = 0;
+        if (selected_) {
+            rooms_.last().unread = 0;
+            selected_->setInteractive(true);
+        }
         emit activeChanged();
     }
     client->disconnect(this);
     client->disconnectRelay();
     client->deleteLater();
+    saveRooms();
     setStatus({});
     emit roomListChanged();
     return true;
@@ -214,7 +279,10 @@ void RoomHub::leaveAll() {
     }
     setStatus({});
     if (wasJoined) emit activeChanged();
-    if (!previous.isEmpty()) emit roomListChanged();
+    if (!previous.isEmpty()) {
+        saveRooms();
+        emit roomListChanged();
+    }
 }
 
 void RoomHub::setSharedProfilePhoto(const QByteArray &jpeg) {
@@ -231,6 +299,7 @@ void RoomHub::setDisplayName(const QString &name) {
 bool RoomHub::showInviteFor(const Room &room) {
     inviteAddress_ = room.base.toString(QUrl::FullyEncoded);
     inviteRoom_ = room.name;
+    inviteTitle_ = room.lastTitle;
     inviteKey_ = room.token;
     revealedId_ = room.id;
     emit inviteChanged();
@@ -253,6 +322,7 @@ void RoomHub::clearInvite() {
     revealedId_.clear();
     inviteAddress_.clear();
     inviteRoom_.clear();
+    inviteTitle_.clear();
     inviteKey_.clear();
     emit inviteChanged();
 }

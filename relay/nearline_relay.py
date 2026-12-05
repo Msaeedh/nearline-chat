@@ -83,16 +83,18 @@ def parse_item(obj, sender):
     mid, to, kind = (obj.get(k) for k in ("id", "to", "kind"))
     msg, label, data = (obj.get(k, "") for k in ("text", "name", "data"))
     if (not checked(mid, ID_RE) or to == sender
-            or (to != "@room" if kind == "room-text" else not checked(to, ID_RE))):
+            or (to != "@room" if kind in ("room-text", "room-voice") else not checked(to, ID_RE))):
         raise RequestError(400, "Invalid message or recipient")
     if kind in ("text", "room-text"):
         if (not clean(msg, 2000, multiline=True) or len(msg.encode("utf-8")) > 3072
                 or not msg.strip() or label != "" or data != ""):
             raise RequestError(400, "Invalid text message")
-    elif kind in ("file", "voice", "file-part"):
+    elif kind in ("file", "voice", "room-voice", "file-part"):
         if (msg != "" or not clean(label, 160) or not label.strip() or label in (".", "..")
                 or "/" in label or "\\" in label or not isinstance(data, str) or not data):
             raise RequestError(400, "Invalid attachment")
+        if kind == "room-voice" and not label.lower().endswith((".wav", ".m4a")):
+            raise RequestError(400, "Invalid voice note name")
         limit = MAX_ATTACHMENT
         if kind == "file-part":
             transfer, index, total, size = (obj.get(k) for k in ("transfer", "index", "total", "bytes"))
@@ -191,6 +193,84 @@ class VoiceCall:
         return base64.b64encode(mixed.tobytes()).decode("ascii")
 
 
+# Activity is separate from the delivery cursor: fetching a message never
+# marks it seen. Actors/names are derived from authenticated room membership.
+ACTIVITY_EMOJI = {"👍", "❤️", "😂", "😮", "😢", "🎉", "🔥", "👎"}
+MAX_ACTIVITY_ROWS = 256
+MAX_ACTIVITY_WATCH = 32
+MAX_ACTIVITY_OPS = 32
+
+
+@dataclass
+class ActivityRow:
+    recipient: str
+    time: float
+    delivered: set = field(default_factory=set)
+    seen: dict = field(default_factory=dict)
+    reactions: dict = field(default_factory=dict)
+    revision: int = 0
+
+
+def activity_key(item):
+    if item["kind"] == "file-part":
+        if item["index"] + 1 != item["total"]:
+            return None
+        return item["from"], item["transfer"]
+    return item["from"], item["id"]
+
+
+def sync_activity(room, body, identity, name, room_chat):
+    if body.get("messageActivitySupported") is not True:
+        return {}
+    mutations = body.get("activityOps", [])
+    watches = body.get("activityWatch", [])
+    if not isinstance(mutations, list) or not isinstance(watches, list):
+        return {"messageActivitySupported": True, "messageActivity": []}
+
+    def visible(item):
+        if not isinstance(item, dict):
+            return None
+        author, mid, group = (item.get(k) for k in ("author", "id", "room"))
+        if not checked(author, ID_RE) or not checked(mid, ID_RE) or type(group) is not bool:
+            return None
+        row = room.activity.get((author, mid))
+        if (row is None or group != (row.recipient == "@room")
+                or (group and not room_chat)
+                or (identity != author and identity not in row.delivered)):
+            return None
+        return row
+
+    for item in mutations[:MAX_ACTIVITY_OPS]:
+        row = visible(item)
+        if row is None:
+            continue
+        if (item.get("seen") is True and identity != item["author"]
+                and identity not in row.seen and len(row.seen) < MAX_PEERS):
+            row.seen[identity] = name
+            row.revision += 1
+        emoji = item.get("emoji")
+        if isinstance(emoji, str) and (emoji in ACTIVITY_EMOJI or emoji == ""):
+            previous = row.reactions.get(identity)
+            if not emoji and previous is not None:
+                del row.reactions[identity]
+                row.revision += 1
+            elif emoji and previous != (name, emoji) and (previous is not None or len(row.reactions) < MAX_PEERS):
+                row.reactions[identity] = (name, emoji)
+                row.revision += 1
+    result = []
+    for item in watches[:MAX_ACTIVITY_WATCH]:
+        row = visible(item)
+        if row is None or item.get("revision") == row.revision or row.revision == 0:
+            continue
+        result.append({"author": item["author"], "id": item["id"], "room": item["room"],
+                       "revision": row.revision,
+                       "peer": "" if item["room"] else (row.recipient if identity == item["author"] else item["author"]),
+                       "seenBy": [{"id": user, "name": label} for user, label in row.seen.items()],
+                       "reactions": [{"id": user, "name": label, "emoji": emoji}
+                                     for user, (label, emoji) in row.reactions.items()]})
+    return {"messageActivitySupported": True, "messageActivity": result}
+
+
 @dataclass
 class Room:
     secret_hash: bytes
@@ -208,10 +288,14 @@ class Room:
     owner_hash: bytes = b""
     title: str = ""
     description: str = ""
+    voice_notes: bool = False
+    group_calls: bool = True
+    activity: dict = field(default_factory=dict)
 
     def trim(self, now, member=None, cursor=0):
         self.members = {k: v for k, v in self.members.items() if now - v.seen < MEMBER_TTL}
         self.recent = {k: v for k, v in self.recent.items() if now - v[0] < MESSAGE_TTL}
+        self.activity = {k: v for k, v in self.activity.items() if now - v.time < MESSAGE_TTL}
         self.queue = [m for m in self.queue if now - m.added < MESSAGE_TTL
                       and not (m.value["to"] == member and m.value["seq"] <= cursor)]
         self.queue_size = sum(m.size for m in self.queue)
@@ -353,6 +437,8 @@ class Relay:
                     r.calls.remove(call)
                     call = None
             elif action == "join-group":
+                if not r.group_calls:
+                    raise RequestError(403, "The room creator disabled group calls")
                 if call and call.mode != "group":
                     raise RequestError(409, "Leave the direct call before joining group voice")
                 if not call:
@@ -419,7 +505,9 @@ class Relay:
         if (not isinstance(room_chat, bool)
                 or (owner != "" and not checked(owner, TOKEN_RE))
                 or (options is not None and (not isinstance(options, dict)
-                    or not clean(options.get("title"), 64) or not clean(options.get("description"), 250)))):
+                    or not clean(options.get("title"), 64) or not clean(options.get("description"), 250)
+                    or ("voiceNotes" in options and type(options["voiceNotes"]) is not bool)
+                    or ("groupCalls" in options and type(options["groupCalls"]) is not bool)))):
             raise RequestError(400, "Invalid room options")
         # Reject unauthenticated participants before decoding large attachments.
         # Do not keep the lock during this potentially expensive validation.
@@ -452,6 +540,10 @@ class Relay:
                     raise RequestError(403, "Room owner authorization required")
                 r.title = options["title"].strip()
                 r.description = options["description"].strip()
+                r.voice_notes = options.get("voiceNotes", r.voice_notes)
+                r.group_calls = options.get("groupCalls", r.group_calls)
+                if not r.group_calls:
+                    r.calls = [call for call in r.calls if call.mode != "group"]
             r.trim(now, identity, cursor)
             r.members[identity] = Member(key_hash, name.strip(), now, chunks, photo)
             if r.created is not None:
@@ -468,7 +560,8 @@ class Relay:
                         rejected.append(item["id"])
                     continue
                 size = len(item["data"]) + 8192
-                if rid not in r.members and (rid != "@room" or not room_chat):
+                if ((rid not in r.members and (rid != "@room" or not room_chat))
+                        or (item["kind"] == "room-voice" and not r.voice_notes)):
                     rejected.append(item["id"])
                     continue
                 if rid == "@room":
@@ -500,6 +593,11 @@ class Relay:
                 r.queue.append(Draft(item, now, size))
                 r.queue_size += size
                 r.recent[dedup] = (now, rid)
+                topic = activity_key(item)
+                if topic is not None:
+                    if len(r.activity) >= MAX_ACTIVITY_ROWS:
+                        r.activity.pop(next(iter(r.activity)))
+                    r.activity.setdefault(topic, ActivityRow(rid, now))
                 accepted.append(item["id"])
             pending = []
             size = 0
@@ -513,6 +611,10 @@ class Relay:
                         break
                     size += m.size
                     pending.append({k: v for k, v in m.value.items() if k != "to"})
+                    topic = activity_key(m.value)
+                    activity = r.activity.get(topic)
+                    if activity is not None and len(activity.delivered) < MAX_PEERS:
+                        activity.delivered.add(identity)
             peers = [({"id": peerid, "name": peer.name, "online": now - peer.seen < PRESENCE_TTL}
                       | ({"fileChunks": True} if peer.file_chunks else {})
                       | ({"photo": peer.photo} if peer.photo else {}))
@@ -522,9 +624,12 @@ class Relay:
             voice = {"incoming": call.offer_id if inbound else "",
                      "peerName": r.members[call.caller].name if inbound else "",
                      "groupActive": r.group_call() is not None}
+            activity = sync_activity(r, body, identity, r.members[identity].name, room_chat)
             return {"peers": peers, "messages": pending, "cursor": through, "cursorReset": reset,
+                    **activity,
                     "accepted": accepted, "rejected": rejected, "voice": voice,
-                    "roomChat": True, "roomOwner": owns_room, "roomTitle": r.title, "roomDescription": r.description}
+                    "roomChat": True, "roomOwner": owns_room, "roomTitle": r.title, "roomDescription": r.description,
+                    "roomVoiceNotes": r.voice_notes, "roomGroupCalls": r.group_calls}
 
 
 class Handler(BaseHTTPRequestHandler):

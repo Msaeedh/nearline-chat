@@ -30,6 +30,10 @@ On the same Wi-Fi, Nearline finds other people automatically. Nobody has to host
 
 ## See it in action
 
+| Nearby and Rooms on desktop | Room on a phone-width layout |
+| --- | --- |
+| <img src="docs/nearline-v062-sidebar.png" alt="Nearby and Rooms together beside an open conversation" width="370"> | <img src="docs/nearline-v062-room.png" alt="A local room with compact chat, people and voice controls" width="220"> |
+
 | Hacker Dark | Shared Files in Light mode |
 | --- | --- |
 | <img src="docs/nearline-v061-hacker.png" alt="A real Nearby conversation using the Hacker Dark theme" width="370"> | <img src="docs/nearline-v061-shared-files-light.png" alt="Shared Files with two sample entries, using the Light theme" width="370"> |
@@ -56,7 +60,7 @@ Captured from the running app at phone width with demo rooms, alerts, and a real
 ## Get started
 
 1. Download the build for your device from [Downloads and release history](#downloads-and-release-history).
-2. Open Nearline on two devices connected to the same Wi-Fi or LAN. Each person chooses a display name on first launch. A profile photo is optional. It stays on that device unless you turn on profile photo sharing.
+2. Open Nearline on two devices connected to the same Wi-Fi or LAN. Each person chooses a display name on first launch. Profile photos are optional; saving a chosen photo shares it with people in Nearby and joined rooms.
 3. Choose a person and send a text, attach a file, or record a voice note. Voice notes are drafts until you send them. Open **Settings** to customize appearance, chat font size, and the keyboard.
 
 On Windows, extract the **x64 ZIP** before opening the executable. On Android, install the **arm64 APK** on a device you control; Android may ask you to allow installation from the app that opened the file. GitHub APKs are sideloaded, not distributed through Google Play. If Android refuses to update a previously installed debug preview, uninstall the old preview and then install the new one. Uninstalling clears Nearline’s local settings.
@@ -65,21 +69,21 @@ If nobody appears, check that Nearline is open on both devices, that they're on 
 
 ## Host a room from your phone or PC
 
-Open **Settings → Connection → Create a server**, choose a trusted Wi-Fi or private VPN address, name the room, and tap **Create room**. Share the private link or QR code instead of asking anyone to type the address and invite key. Android can keep *hosting* while you use other apps; Windows can keep hosting in the tray. Your device still needs power and network access. Other members see **Host offline** if the room becomes unreachable, and can opt into a return alert while Nearline is running. See [device hosting and its network limits](docs/device-hosting.md).
+Open **Rooms → Join / new → Host local room**, choose a trusted Wi-Fi or private VPN address, name the room, and tap **Create room**. Share the private link or QR code instead of asking anyone to type the address and invite key. Android can keep *hosting* while you use other apps; Windows can keep hosting in the tray. Your device still needs power and network access. Other members see **Host offline** if the room becomes unreachable, and can opt into a return alert while Nearline is running. See [device hosting and its network limits](docs/device-hosting.md).
 
 ## Chat across different networks
 
-Open **Settings → Connection → Connect to a server** and use the same HTTPS relay address, room, and private room key on both devices. A friend can join from another Wi-Fi network or mobile data. An administrator sets up the relay once; chat participants don't configure addresses, port forwarding, or firewalls.
+Open **Rooms → Join / new → Join Internet room** and use the same HTTPS relay address, room, and private room key on both devices. A friend can join from another Wi-Fi network or mobile data. An administrator sets up the relay once; chat participants don't configure addresses, port forwarding, or firewalls.
 
-The client reconnects with backoff while open. A relay acceptance means the server has accepted the message, not that the recipient has read it. This is not a permanent mailbox: relay messages are kept temporarily in memory, and Android background delivery is not supported. See [server setup and troubleshooting](docs/relay.md). This repository includes the relay software; it does not operate a public relay.
+The client reconnects with backoff. A relay acceptance means the server has accepted the message, not that the recipient has read it. This is not a permanent mailbox: relay messages are kept temporarily in memory. See [server setup and troubleshooting](docs/relay.md). This repository includes the relay software; it does not operate a public relay.
 
 ### Rooms, calls, and invites
 
-- **Create a room:** In **Settings → Connection → Create room on an existing server**, enter an updated relay's HTTPS address and choose **Create room**. Everyone can create invite-only rooms once the relay operator enables self-service. The relay does not list private rooms publicly.
-- **Join and switch:** Join with the server, room ID, and key, or paste a private invite. Stay joined to up to **six** rooms while Nearline is running. Use **Rooms** to switch, share, or leave. Usable membership and invites are session-only.
+- **Create a room:** In **Rooms → Join / new → Create Internet room**, enter an updated relay's HTTPS address and choose **Create room**. Everyone can create invite-only rooms once the relay operator enables self-service. The relay does not list private rooms publicly.
+- **Join and switch:** Join with the server, room ID, and key, or paste a private invite. Nearline remembers up to **six** joined rooms on this device and reconnects when it opens. Use **Rooms** to switch, share, or leave. A room still needs its host or relay to be reachable.
 - **Share:** Open the selected room's invite to show its QR code or copy the invite link. If your phone's camera opens Nearline, review the relay and tap **Join room**. If it only shows the text, copy it into the invite field. The QR contains the key, so share it privately. See [QR invite tips](docs/invites.md).
-- **Call:** Call an online person in an Internet room or join that room's **Group voice** (up to **four** participants). Only one live call can run at a time. Calls use the microphone after you choose to join or accept and grant permission. On Android calls end when Nearline goes into the background. Headphones are recommended.
-- **Notifications:** The bell shows new messages, files, voice notes, calls, room activity, and connection status across your joined rooms. Optional Android system alerts work while Nearline is running. This is not background push, and system alerts omit message contents and invite keys.
+- **Call:** Inside a room, call an online member or join **Group voice** (up to **four** participants) if enabled. Only one live call can run at a time. Calls use the microphone after you choose to join or accept and grant permission. On Android, the microphone is not kept active when the app is hidden. Headphones are recommended.
+- **Android background delivery:** In **Settings → Alerts**, enable Android system alerts and **Keep receiving in the background**. Nearline shows a persistent stop control while that session runs. An incoming room call can ring and show a lock-screen alert if the phone allows it; otherwise it uses a regular call notification. Android battery, background-network, notification, and full-screen policies still apply. This is not background push and does not work after force-stop or reboot.
 
 Room creation and calls require the relay to be [updated and configured](docs/relay.md). This repository does not run a public relay. Voice is transported over HTTPS to the relay, not end-to-end encrypted.
 
@@ -91,6 +95,13 @@ Room creation and calls require the relay to be [updated and configured](docs/re
 - Light, Dark and Hacker themes, three palettes, themed settings and a configurable Enter-to-send preference. Chat history is stored locally.
 
 See the [feature brainstorm and scope decisions](docs/feature-notes.md).
+
+## v0.6.2: Nearby and rooms side by side
+
+- **Nearby is the starting view.** The sidebar keeps Nearby people and Rooms visible together, and deleting a local conversation no longer hides a device that is still online. On desktop, **Alt+Left** or a mouse Back button steps back, and the window keeps space for the sidebar and conversation.
+- **Room settings and invites.** Room creators control group calls and voice notes separately. An invitation can show the current display title while keeping the original room ID and key, so a title change does not invalidate older invitations.
+- **Message activity.** Upgraded peers and compatible room servers can share reactions and read receipts for text. Seeing a message in an open, visible conversation can send a receipt; mere delivery does not. Select **Seen by** to see names.
+- **Saved rooms.** Nearline remembers room connection details on this device to reconnect when reopened. Leave a room to forget its saved invite. Without a running local host or reachable relay, conversations cannot reconnect. A local host must explicitly start hosting again after quitting the app; choosing the same room preserves its invite.
 
 ## v0.6.1: Nearby reliability and desktop controls
 
@@ -142,4 +153,4 @@ If CMake can’t locate Qt, set `CMAKE_PREFIX_PATH` to the Qt installation for y
 
 **Device hosting:** only trusted private IPv4 networks are accepted, and the room key is sent to the host without app-level encryption. Use a private encrypted VPN or a trusted Wi-Fi network. Never port-forward it.
 
-**Internet:** TLS protects traffic between your device and the relay, but this is **not end-to-end encryption**: the relay operator can read messages and attachments. A room key limits access to the room, not what the operator can see. Choose a trusted operator, keep the room key private, and share it separately from public instructions. Conversation history is retained on your own device, not as a permanent server mailbox. The app does not provide verified identities, read receipts, or background push notifications.
+**Internet:** TLS protects traffic between your device and the relay, but this is **not end-to-end encryption**: the relay operator can read messages and attachments. A room key limits access to the room, not what the operator can see. Choose a trusted operator, keep the room key private, and share it separately from public instructions. Saved invites and conversation history stay in the app’s local data. The app does not provide verified identities or background push notifications.

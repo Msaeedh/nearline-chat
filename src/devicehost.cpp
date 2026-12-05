@@ -104,17 +104,26 @@ bool DeviceHost::start(const QString &room, const QString &network) {
     }
     QSettings settings;
     key_ = settings.value(QStringLiteral("deviceHost/inviteKey")).toString();
-    if (settings.value(QStringLiteral("deviceHost/lastRoom")).toString() != room || key_.size() != 72) {
+    const bool previousRoom = settings.value(QStringLiteral("deviceHost/lastRoom")).toString() == room && key_.size() == 72;
+    if (!previousRoom) {
         key_ = QUuid::createUuid().toString(QUuid::WithoutBraces)
             + QUuid::createUuid().toString(QUuid::WithoutBraces);
         settings.setValue(QStringLiteral("deviceHost/lastRoom"), room);
         settings.setValue(QStringLiteral("deviceHost/inviteKey"), key_);
+        settings.remove(QStringLiteral("deviceHost/roomOptions"));
+        settings.remove(QStringLiteral("deviceHost/ownerKey"));
     }
     room_ = room;
     address_ = QStringLiteral("http://%1:%2").arg(bind_.toString()).arg(PrivateHost::port);
-    ownerKey_ = QUuid::createUuid().toString(QUuid::WithoutBraces)
-        + QUuid::createUuid().toString(QUuid::WithoutBraces);
+    ownerKey_ = previousRoom ? settings.value(QStringLiteral("deviceHost/ownerKey")).toString() : QString();
+    if (ownerKey_.size() != 72) {
+        ownerKey_ = QUuid::createUuid().toString(QUuid::WithoutBraces)
+            + QUuid::createUuid().toString(QUuid::WithoutBraces);
+        settings.setValue(QStringLiteral("deviceHost/ownerKey"), ownerKey_);
+    }
     protocol_ = std::make_unique<DeviceProtocol>(room_, key_, DeviceProtocol::Clock{}, ownerKey_);
+    if (previousRoom) protocol_->setInitialRoomOptions(
+        QJsonObject::fromVariantMap(settings.value(QStringLiteral("deviceHost/roomOptions")).toMap()));
     error_.clear();
     monitor_.start();
     emit changed();
@@ -244,7 +253,13 @@ void DeviceHost::accept() {
             if (received != size) { response(400, {}); return; }
             const auto doc = QJsonDocument::fromJson(bytes.mid(end + 4));
             if (!doc.isObject()) { response(400, {}); return; }
-            const auto outcome = protocol_->handle(request.at(1), doc.object());
+            const auto body = doc.object();
+            const auto outcome = protocol_->handle(request.at(1), body);
+            // Only already-authorized updates can reach the durable creator preferences.
+            if (request.at(1) == "/v1/sync" && outcome.first == 200
+                && body.value("roomOptions").isObject() && outcome.second.value("roomOwner").toBool()) {
+                QSettings().setValue(QStringLiteral("deviceHost/roomOptions"), protocol_->roomOptions().toVariantMap());
+            }
             response(outcome.first, outcome.second);
         };
         connect(socket, &QTcpSocket::readyRead, this, read);

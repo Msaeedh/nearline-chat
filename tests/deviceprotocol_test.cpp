@@ -88,6 +88,30 @@ int main(int argc, char **argv) {
     CHECK(h.sync(alice, (1LL << 53) - 1).second["cursorReset"].toBool());
     CHECK(h.sync(cara).first == 200);
 
+    auto activitySync = [&](const QString &id, QJsonArray watches = {}, QJsonArray ops = {}, QJsonArray out = {}) {
+        h.now += 800;
+        auto body = credentials(id);
+        const QJsonObject extras{
+            {"name", id == alice ? "Alice" : id == bob ? "Bob" : "Cara"},
+            {"cursor", 0}, {"outbox", out}, {"roomChat", true}, {"fileChunks", true},
+            {"messageActivitySupported", true},
+            {"activityWatch", watches}, {"activityOps", ops}};
+        for (auto it = extras.constBegin(); it != extras.constEnd(); ++it) body.insert(it.key(), it.value());
+        return h.host.handle("/v1/sync", body);
+    };
+    const QJsonObject dmActivity{{"author", alice}, {"id", idFor(1)}, {"room", false}};
+    auto react = dmActivity;
+    react.insert("seen", true);
+    react.insert("emoji", QStringLiteral("👍"));
+    react.insert("name", "Forged");
+    CHECK(activitySync(alice, {dmActivity}).second["messageActivity"].toArray().isEmpty());
+    CHECK(activitySync(cara, {dmActivity}, {react}).second["messageActivity"].toArray().isEmpty());
+    CHECK(activitySync(bob, {dmActivity}, {react}).second["messageActivity"].toArray().size() == 1);
+    auto activity = activitySync(alice, {dmActivity}).second["messageActivity"].toArray().first().toObject();
+    CHECK(activity["peer"].toString() == bob);
+    CHECK(activity["seenBy"].toArray().first().toObject()["name"].toString() == "Bob");
+    CHECK(activity["reactions"].toArray().first().toObject()["emoji"].toString() == QStringLiteral("👍"));
+
     // Exercise the new relay protocol at the exact 50 MB boundary using all
     // twelve real-sized chunks and matching raw-byte digest after reassembly.
     constexpr qsizetype maxFile = 50'000'000;
@@ -188,5 +212,28 @@ int main(int argc, char **argv) {
     const auto received = syncRoom(bob, true).second["messages"].toArray();
     CHECK(received.size() == 1 && received.first().toObject()["kind"] == "room-text");
     CHECK(syncRoom(alice, true).second["messages"].toArray().isEmpty());
+
+    const QJsonObject roomVoice{{"id", idFor(928)}, {"kind", "room-voice"}, {"to", "@room"},
+                                {"name", "clip.wav"}, {"data", "YQ=="}};
+    CHECK(syncRoom(bob, true, {}, {}, {roomVoice}).second["rejected"].toArray().size() == 1);
+    auto voiceOptions = options;
+    voiceOptions["voiceNotes"] = true;
+    voiceOptions["groupCalls"] = false;
+    CHECK(syncRoom(bob, true, token, voiceOptions).first == 403);
+    CHECK(syncRoom(alice, true, owner, voiceOptions).second["roomVoiceNotes"].toBool());
+    CHECK(syncRoom(bob, true, {}, {}, {roomVoice}).second["accepted"].toArray().size() == 1);
+    const auto checkVoice = syncRoom(alice, true).second["messages"].toArray();
+    CHECK(checkVoice.size() == 1 && checkVoice.first().toObject()["kind"] == "room-voice");
+    auto voiceRequest = credentials(bob);
+    voiceRequest["action"] = "join-group";
+    CHECK(shared.handle("/v1/voice", voiceRequest).first == 403);
+
+    // Advance the clock beyond presence, but not membership. A transiently
+    // stale desktop remains a valid direct-text destination.
+    roomTime += 12'000;
+    const auto staleDirect = syncRoom(bob, true, {}, {}, {text(alice, 929)});
+    CHECK(staleDirect.second["accepted"].toArray().size() == 1);
+    CHECK(!staleDirect.second["peers"].toArray().first().toObject()["online"].toBool());
+    CHECK(syncRoom(alice, true).second["messages"].toArray().size() == 2);
     return 0;
 }

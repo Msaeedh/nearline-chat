@@ -14,11 +14,13 @@ class RoomHub final : public QObject {
     Q_PROPERTY(QString statusText READ statusText NOTIFY statusTextChanged)
     Q_PROPERTY(QString inviteAddress READ inviteAddress NOTIFY inviteChanged)
     Q_PROPERTY(QString inviteRoom READ inviteRoom NOTIFY inviteChanged)
+    Q_PROPERTY(QString inviteTitle READ inviteTitle NOTIFY inviteChanged)
     Q_PROPERTY(QString inviteKey READ inviteKey NOTIFY inviteChanged)
 
 public:
     explicit RoomHub(QObject *parent = nullptr);
     explicit RoomHub(bool allowLoopbackHttp, QObject *parent = nullptr);
+    RoomHub(bool allowLoopbackHttp, bool rememberRooms, QObject *parent = nullptr);
 
     RelayClient *active() const;
     QVariantList roomList() const;
@@ -26,6 +28,7 @@ public:
     QString statusText() const { return statusText_; }
     QString inviteAddress() const { return inviteAddress_; }
     QString inviteRoom() const { return inviteRoom_; }
+    QString inviteTitle() const { return inviteTitle_; }
     QString inviteKey() const { return inviteKey_; }
 
     Q_INVOKABLE bool join(const QUrl &url, const QString &room, const QString &token,
@@ -33,6 +36,7 @@ public:
     Q_INVOKABLE bool create(const QUrl &url, const QString &name);
     Q_INVOKABLE bool activate(const QString &roomId);
     Q_INVOKABLE void refreshRooms();
+    Q_INVOKABLE void restoreRooms(const QString &name);
     Q_INVOKABLE void setViewedRoom(const QString &roomId);
     Q_INVOKABLE bool leave(const QString &roomId);
     Q_INVOKABLE void leaveAll();
@@ -63,15 +67,21 @@ private:
         QString token;
         RelayClient *client;
         int unread = 0;
+        QString lastTitle;
     };
 
     QUrl normalizedBase(const QUrl &input) const;
+    bool joinRemembering(const QUrl &url, const QString &room, const QString &token,
+                         const QString &name, const QString &storedId, const QString &title);
+    void saveRooms() const;
     QString roomFor(const RelayClient *client) const;
     bool showInviteFor(const Room &room);
     void finishCreate(QNetworkReply *reply);
     void setStatus(const QString &status);
 
     const bool allowLoopbackHttp_;
+    const bool rememberRooms_;
+    bool restored_ = false, restoring_ = false;
     RelayClient *const idle_;
     RelayClient *selected_ = nullptr;
     QList<Room> rooms_;
@@ -85,6 +95,7 @@ private:
     QString statusText_;
     QString inviteAddress_;
     QString inviteRoom_;
+    QString inviteTitle_;
     QString inviteKey_;
     QString revealedId_;
     QString viewedRoom_;

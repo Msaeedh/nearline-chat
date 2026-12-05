@@ -32,6 +32,16 @@ int main(int argc, char **argv) {
         return fail("Invite round trip or clipboard isolation failed.");
     }
 
+    const auto title = QStringLiteral("Study & tea 50% — قرار");
+    const auto titledInvite = invites.makeInvite(QUrl(host), room, key, title);
+    const auto titled = invites.parseInvite(titledInvite);
+    if (titled.value("title").toString() != title || titled.value("room").toString() != room
+        || titled.value("key").toString() != key || invites.qrImage(titledInvite).isEmpty()
+        || !invites.parseInvite(titledInvite + QStringLiteral("&title=duplicate")).isEmpty()
+        || !invites.parseInvite(uri + QStringLiteral("&title=%0Aunsafe")).isEmpty()) {
+        return fail("Human-readable invite title altered the room identity or accepted unsafe content.");
+    }
+
     const auto privateAddress = QStringLiteral("http://192.168.10.2:54759");
     const auto localInvite = invites.makeInvite(QUrl(privateAddress), room, key);
     if (invites.parseInvite(localInvite).value(QStringLiteral("address")).toString() != privateAddress

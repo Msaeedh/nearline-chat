@@ -24,6 +24,7 @@ class PeerHub final : public QObject {
     Q_PROPERTY(QVariantList messages READ messages NOTIFY messagesChanged)
     Q_PROPERTY(QString selectedPeerId READ selectedPeerId NOTIFY selectedPeerChanged)
     Q_PROPERTY(QString selectedPeerName READ selectedPeerName NOTIFY selectedPeerChanged)
+    Q_PROPERTY(bool selectedPeerSupportsInteractions READ selectedPeerSupportsInteractions NOTIFY selectedPeerChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY statusTextChanged)
 
 public:
@@ -49,6 +50,7 @@ public:
     QVariantList messages() const;
     QString selectedPeerId() const { return selected_; }
     QString selectedPeerName() const;
+    bool selectedPeerSupportsInteractions() const;
     QString statusText() const;
     quint16 discoveryPort() const { return discovery_.localPort(); }
     QString localTransferIdentity() const { return id_; }
@@ -65,6 +67,8 @@ public:
 
     Q_INVOKABLE void selectPeer(const QString &id);
     Q_INVOKABLE bool send(const QString &message);
+    Q_INVOKABLE void notifyRead(const QString &messageId);
+    Q_INVOKABLE bool react(const QString &messageId, const QString &emoji);
     Q_INVOKABLE bool sendPayload(const QVariantMap &payload);
     Q_INVOKABLE void refresh();
     Q_INVOKABLE bool deleteSelectedChat();
@@ -94,15 +98,19 @@ private:
         bool online = false;
         bool canAttach = false;
         bool largeFiles = false;
+        bool interactions = false;
         quint16 transferPort = 0;
         QByteArray avatarHash;
         QVariantList messages;
+
+        // A live Nearby device is discoverable independently of local chat
+        // history. An offline device is listed only if it has a conversation.
+        bool listed() const { return online || !messages.isEmpty(); }
     };
     QByteArray discoveryStamp() const;
     void broadcast();
     void flushQueuedText();
     bool transmit(const QString &peerId, const QString &messageId, const QVariantMap &payload, bool attachment);
-    void saveDeletedChats() const;
     void receiveDiscovery();
     void expirePeers();
     void receiveConnections();
@@ -111,6 +119,10 @@ private:
     bool sendPacket(const QVariantMap &payload);
     void pruneAttachments();
     void removeAttachmentBytes(const QVariant &entry);
+    bool applyInteraction(const QString &peerId, const QString &targetId, const QString &targetOwner,
+                          const QString &event, const QString &emoji, int revision);
+    void acknowledgeInteraction(const QString &peerId, const QString &operationId);
+    bool setInteractionRow(const QString &peerId, qsizetype position, const QVariantMap &row, bool notify);
     void updateDelivery(const QString &peerId, const QString &messageId, const QString &delivery);
     void setNotice(const QString &notice);
     bool listen();
@@ -123,7 +135,6 @@ private:
     QUdpSocket discovery_;
     QHash<QString, Peer> peers_;
     QHash<QString, QPointer<QTcpSocket>> textFlights_;
-    QSet<QString> hiddenChats_;
     QString id_;
     QString displayName_;
     QByteArray sharedAvatar_;

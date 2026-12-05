@@ -8,6 +8,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QProcess>
+#include <QSettings>
 #include <QTcpServer>
 #include <QTemporaryDir>
 #include <QThread>
@@ -63,6 +64,10 @@ int main(int argc, char **argv) {
     const auto alphaKey = QString(42, u'a');
     const auto betaKey = QString(42, u'b');
     QTemporaryDir tmp;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, tmp.path());
+    app.setOrganizationName(QStringLiteral("NearlineTests"));
+    app.setApplicationName(QStringLiteral("RoomHub"));
     QFile config(tmp.filePath(QStringLiteral("rooms.json")));
     if (!tmp.isValid() || !config.open(QIODevice::WriteOnly)) return 3;
     config.write(QStringLiteral("{\"alpha-room\":\"%1\",\"beta-room\":\"%2\"}").arg(alphaKey, betaKey).toUtf8());
@@ -180,6 +185,26 @@ int main(int argc, char **argv) {
         if (!left.roomList().isEmpty() || !left.inviteKey().isEmpty()
             || left.active()->state() != QStringLiteral("disconnected")
             || !left.active()->voiceEndpoint().isEmpty()) return 19;
+
+        QString savedId, savedActiveId;
+        {
+            RoomHub remembered(true, true);
+            if (!remembered.join(url, firstRoom, alphaKey, "Restarting")
+                || !remembered.join(url, secondRoom, betaKey, "Restarting")) return 24;
+            savedId = roomInfo(remembered, firstRoom).value("id").toString();
+            savedActiveId = roomInfo(remembered, secondRoom).value("id").toString();
+        }
+        RoomHub restored(true, true);
+        restored.restoreRooms("Reconnected");
+        if (restored.roomList().size() != 2 || restored.active()->displayName() != "Reconnected"
+            || roomInfo(restored, firstRoom).value("id") != savedId
+            || roomInfo(restored, secondRoom).value("id") != savedActiveId
+            || !roomInfo(restored, secondRoom).value("active").toBool()
+            || !await([&] { return restored.active()->state() == "online"; })) return 25;
+        if (!restored.leave(savedId)) return 26;
+        RoomHub persistedLeave(true, true);
+        persistedLeave.restoreRooms("Reconnected");
+        if (persistedLeave.roomList().size() != 1 || !roomInfo(persistedLeave, firstRoom).isEmpty()) return 27;
         return 0;
     };
     const int result = exercise();

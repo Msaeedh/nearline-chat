@@ -15,6 +15,11 @@ Item {
     property bool showingPeople: false
     property bool refreshArmed: false
     property string sendNotice: ""
+    property string voiceDraftRoom: ""
+    readonly property bool canRecordRoomVoice: inRoom && relay.state === "online"
+                                             && !!relay.roomVoiceNotes && !app.voiceBusy
+    readonly property bool hasRoomVoiceDraft: voiceDraftRoom === roomId
+                                               && !!(attachments.voiceDraft && attachments.voiceDraft.kind)
     property var roomDrafts: ({})
     property string visibleDraftId: ""
     readonly property var current: roomId ? hub.roomList.find(r => r.id === roomId) || null : null
@@ -23,8 +28,7 @@ Item {
     readonly property int onlinePeople: (relay.peers || []).filter(p => p.online).length
     readonly property int onlineRooms: hub.roomList.filter(r => r.state === "online").length
     readonly property int unread: hub.roomList.reduce((total, room) => total + room.unread, 0)
-    signal nearbyRequested()
-    signal connectRequested()
+    signal connectRequested(string page)
     signal roomRequested(string roomId)
     signal directoryRequested()
     signal dmRequested(string peerId)
@@ -33,11 +37,20 @@ Item {
     signal leaveRequested(string roomId, string roomName)
     signal profileRequested()
     onRoomIdChanged: {
+        discardRoomVoice()
         if (input && visibleDraftId.length) roomDrafts[visibleDraftId] = input.text
         visibleDraftId = roomId
         if (input) input.text = roomDrafts[visibleDraftId] || ""
         showingPeople = false
         sendNotice = ""
+    }
+    onVisibleChanged: if (!visible) discardRoomVoice()
+    function discardRoomVoice() {
+        if (!voiceDraftRoom.length) return
+        voiceDraftRoom = ""
+        if (attachments.playbackKey === "@draft") attachments.clearPlayback()
+        attachments.cancelRecording()
+        attachments.clearVoiceDraft()
     }
     function stateLabel(state) {
         if (state === "online") return "Online"
@@ -104,19 +117,37 @@ Item {
 
         RowLayout {
             Layout.fillWidth: true
-            Pill { text: view.inRoom ? "Rooms" : "Local"; objectName: "roomDirectoryBack"; onClicked: view.inRoom ? view.directoryRequested() : view.nearbyRequested() }
+            Pill {
+                text: view.inRoom ? "Back" : "Nearby"
+                visible: view.inRoom || view.app.compact
+                objectName: "roomDirectoryBack"
+                Accessible.name: view.inRoom ? "Back to Rooms" : "Back to the Nearby and Rooms sidebar"
+                onClicked: view.inRoom ? view.directoryRequested() : view.app.goBack()
+            }
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 2
-                Quiet { text: view.inRoom ? (view.current.deviceHosted ? "DEVICE-HOSTED ROOM" : "PRIVATE INTERNET ROOM") : "INTERNET"; font.letterSpacing: 1.2; Layout.fillWidth: true }
+                Quiet { text: view.inRoom ? (view.current.deviceHosted ? "LOCAL ROOM" : "PRIVATE INTERNET ROOM") : "LOCAL AND ONLINE"; font.letterSpacing: 1.2; Layout.fillWidth: true }
                 Ink { text: view.inRoom ? view.roomName : "Your rooms"; font.pixelSize: view.app.compact ? 20 : 26; font.weight: Font.DemiBold; Layout.fillWidth: true }
             }
             Pill {
-                text: view.inRoom ? "Invite" : "Join / create"
+                id: inviteOrJoin
+                text: view.inRoom ? "Invite" : "Join / new"
                 objectName: "roomWorkspaceInviteOrJoin"
                 emphatic: true
                 enabled: !view.inRoom || view.current.state !== "rejected"
-                onClicked: view.inRoom ? view.inviteRequested(view.roomId) : view.connectRequested()
+                Accessible.name: view.inRoom ? "Invite to this room" : "Join or create a room"
+                onClicked: view.inRoom ? view.inviteRequested(view.roomId) : roomEntryMenu.open()
+                Menu {
+                    id: roomEntryMenu
+                    y: inviteOrJoin.height + 5
+                    x: Math.min(0, inviteOrJoin.width - width)
+                    MenuItem { text: "Join local room"; onTriggered: view.connectRequested("joinLocal") }
+                    MenuItem { text: "Join Internet room"; onTriggered: view.connectRequested("joinInternet") }
+                    MenuSeparator {}
+                    MenuItem { text: "Host local room"; onTriggered: view.connectRequested("host") }
+                    MenuItem { text: "Create Internet room"; onTriggered: view.connectRequested("relay") }
+                }
             }
         }
 
@@ -134,20 +165,19 @@ Item {
             Pill {
                 text: "Chat"
                 emphatic: !view.showingPeople
-                Layout.fillWidth: true
                 onClicked: view.showingPeople = false
                 objectName: "roomChatTab"
             }
             Pill {
                 text: "People"
                 emphatic: view.showingPeople
-                Layout.fillWidth: true
                 onClicked: view.showingPeople = true
                 objectName: "roomPeopleTab"
             }
             Pill {
                 text: view.voiceClient.groupActive ? "Join voice" : "Group voice"
-                enabled: view.relay.state === "online" && !view.app.voiceBusy && !view.recording
+                enabled: view.relay.state === "online" && view.relay.roomGroupCalls !== false
+                         && !view.app.voiceBusy && !view.recording
                 objectName: "joinRoomVoiceButton"
                 onClicked: { Qt.inputMethod.hide(); view.voiceClient.joinGroup() }
             }
@@ -157,6 +187,7 @@ Item {
                 objectName: "roomOptionsButton"
                 onClicked: options.open()
             }
+            Item { Layout.fillWidth: true }
         }
 
         Quiet {
@@ -338,8 +369,44 @@ Item {
                                 Layout.fillWidth: true
                                 color: view.app.accent
                             }
-                            Ink { text: message.modelData.text; Layout.fillWidth: true; wrapMode: Text.Wrap; font.pixelSize: view.prefs.chatFontSize || 15 }
+                            Ink {
+                                text: message.modelData.kind === "voice" || message.modelData.kind === "room-voice"
+                                      ? "Voice note" : message.modelData.text
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                font.pixelSize: view.prefs.chatFontSize || 15
+                            }
+                            VoiceNoteControls {
+                                visible: (message.modelData.kind === "voice" || message.modelData.kind === "room-voice")
+                                         && !!(message.modelData.data || message.modelData.archivePath)
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: visible ? 146 : 0
+                                app: view.app
+                                note: message.modelData.kind === "room-voice"
+                                      ? Object.assign({}, message.modelData, {kind: "voice"}) : message.modelData
+                                playbackId: "room-note:" + view.roomId + ":" + message.modelData.messageId
+                            }
+                            MessageInteractions {
+                                Layout.fillWidth: true
+                                app: view.app
+                                message: message.modelData
+                                canReact: message.modelData.kind === "room-text"
+                                          && !!view.relay.messageActivitySupported && view.relay.state === "online"
+                                          && !!message.modelData.messageId
+                                          && (!message.modelData.outgoing || message.modelData.delivery === "accepted")
+                                onReact: emoji => view.relay.setMessageReaction(message.modelData.messageId, emoji, true)
+                            }
                         }
+                    }
+                    ChatReadTracker {
+                        viewport: timeline
+                        row: message
+                        messageId: message.modelData.messageId || ""
+                        eligible: message.modelData.kind === "room-text" && !message.modelData.outgoing
+                                  && view.app.active && !view.showingPeople
+                                  && !options.opened && !confirmDelete.opened && view.app.messageViewingAllowed
+                                  && !!view.relay.messageActivitySupported && view.relay.state === "online"
+                        onViewed: view.relay.markMessageSeen(messageId, true)
                     }
                 }
             }
@@ -358,7 +425,54 @@ Item {
             Layout.fillWidth: true
             onClicked: view.profileRequested()
         }
-        Quiet { visible: view.sendNotice.length > 0; text: view.sendNotice; Layout.fillWidth: true; wrapMode: Text.Wrap }
+        Quiet {
+            visible: text.length > 0
+            text: view.sendNotice || (view.voiceDraftRoom === view.roomId && view.voiceDraftRoom.length ? attachments.statusText : "")
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+        }
+        RowLayout {
+            visible: view.inRoom && !view.showingPeople && (view.canRecordRoomVoice || view.voiceDraftRoom.length > 0)
+            Layout.fillWidth: true
+            Pill {
+                text: attachments.recording ? "Stop · " + view.app.formattedDuration(attachments.recordingSeconds) : "Voice"
+                Accessible.name: attachments.recording ? "Finish recording the room voice note" : "Record a room voice note"
+                visible: !view.hasRoomVoiceDraft
+                enabled: view.canRecordRoomVoice || attachments.recording
+                onClicked: {
+                    if (attachments.recording) {
+                        attachments.stopRecording()
+                    } else {
+                        view.voiceDraftRoom = view.roomId
+                        view.sendNotice = ""
+                        Qt.inputMethod.hide()
+                        attachments.startRecording()
+                    }
+                }
+            }
+            Pill {
+                visible: view.hasRoomVoiceDraft
+                text: attachments.playbackKey === "@draft" && attachments.playbackState === "playing" ? "Pause" : "Preview"
+                onClicked: attachments.play(attachments.voiceDraft)
+            }
+            Pill {
+                visible: view.voiceDraftRoom.length > 0
+                text: "Discard"
+                onClicked: view.discardRoomVoice()
+            }
+            Item { Layout.fillWidth: true }
+            Pill {
+                visible: view.hasRoomVoiceDraft
+                text: "Send voice"
+                emphatic: true
+                enabled: view.canRecordRoomVoice
+                onClicked: {
+                    if (view.relay.sendRoomPayload(attachments.voiceDraft))
+                        view.discardRoomVoice()
+                    else view.sendNotice = "Could not send this voice note."
+                }
+            }
+        }
         RowLayout {
             visible: view.inRoom && !view.showingPeople && view.relay.roomChatSupported
             Layout.fillWidth: true
@@ -427,6 +541,8 @@ Item {
         onOpened: {
             titleField.text = view.relay.roomTitle
             descField.text = view.relay.roomDescription
+            voiceNotesOption.checked = !!view.relay.roomVoiceNotes
+            groupCallsOption.checked = view.relay.roomGroupCalls !== false
         }
         contentItem: ColumnLayout {
             spacing: 9
@@ -435,11 +551,34 @@ Item {
                 visible: view.relay.roomOwner
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                text: "Only the creator can change the name or description for everyone in this room."
+                text: "Only the creator can change the name, description, or room voice permissions."
             }
             TextField { id: titleField; visible: view.relay.roomOwner; Layout.fillWidth: true; maximumLength: 64; placeholderText: "Display name"; color: view.app.ink; placeholderTextColor: view.app.hint; background: Rectangle { color: view.app.raised; radius: 8; border.color: view.app.divider } }
             TextField { id: descField; visible: view.relay.roomOwner; Layout.fillWidth: true; maximumLength: 250; placeholderText: "Room description"; color: view.app.ink; placeholderTextColor: view.app.hint; background: Rectangle { color: view.app.raised; radius: 8; border.color: view.app.divider } }
-            Pill { visible: view.relay.roomOwner; text: "Save room details"; emphatic: true; Layout.fillWidth: true; enabled: view.relay.state === "online"; onClicked: if (view.relay.updateRoomOptions(titleField.text.trim(), descField.text.trim())) options.close() }
+            CheckBox {
+                id: voiceNotesOption
+                visible: view.relay.roomOwner
+                text: "Allow voice notes in room chat"
+                palette.text: view.app.ink
+                palette.highlight: view.app.accent
+            }
+            CheckBox {
+                id: groupCallsOption
+                visible: view.relay.roomOwner
+                text: "Allow group voice calls"
+                palette.text: view.app.ink
+                palette.highlight: view.app.accent
+            }
+            Pill {
+                visible: view.relay.roomOwner
+                text: "Save room settings"
+                emphatic: true
+                Layout.fillWidth: true
+                enabled: view.relay.state === "online"
+                onClicked: if (view.relay.updateRoomOptions(titleField.text.trim(), descField.text.trim(),
+                                                            voiceNotesOption.checked, groupCallsOption.checked))
+                               options.close()
+            }
             Pill { visible: view.relay.roomMessages.length > 0; text: "Delete local chat"; Layout.fillWidth: true; onClicked: { options.close(); confirmDelete.open() } }
             Pill { text: "Leave room"; Layout.fillWidth: true; onClicked: { options.close(); view.leaveRequested(view.roomId, view.roomName) } }
             Pill { text: "Done"; Layout.fillWidth: true; onClicked: options.close() }
