@@ -111,7 +111,7 @@ See the [feature brainstorm and scope decisions](docs/feature-notes.md).
 
 Use the v0.6 relay for room-wide chat and owner controls. Older relays remain usable for the direct conversations they already supported. See [relay options](docs/relay-options.md) before choosing an Internet relay. No public Nearline relay is included.
 
-The unsigned **v0.6.0 Intel Mac iOS Simulator preview** passed its install and startup check. [Passing v0.6.0 iOS pipeline and artifacts](https://github.com/Msaeedh/nearline-chat/actions/runs/47451668505#artifacts) (temporary download) · [iOS setup and real-device signing requirements](ios/README.md). This is not installable on a physical iPhone.
+The unsigned **v0.6.1 Intel Mac iOS Simulator preview** passed its install and startup check. [Passing v0.6.1 iOS pipeline and artifacts](https://github.com/Msaeedh/nearline-chat/actions/runs/47492193561#artifacts) (temporary download) · [iOS setup and real-device signing requirements](ios/README.md). This is not installable on a physical iPhone.
 
 ## Build from source
 
