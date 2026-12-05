@@ -8,16 +8,17 @@ On the same Wi-Fi, Nearline finds other people automatically. Nobody has to host
 
 ## Downloads and release history
 
-**Recommended: v0.5.0 preview.** This release adds trusted-network device hosting, host-return alerts, a new settings layout, profile setup, and 50 MB file transfers. CI installed and launched the Android APK on an Android 15 emulator and started the Windows portable package.
+**Recommended: v0.6.0 preview.** This release adds a dedicated room workspace, a Hacker theme, QR and clipboard joining, chat history and attachments, and Shared Files on trusted local networks. CI installed and launched the exact Android ARM64 APK and started the Windows portable package.
 
-- [Download Android ARM64 APK](https://github.com/Msaeedh/nearline-chat/releases/download/v0.5.0/NearlineChat-v0.5.0-android-arm64-preview.apk)
-- [Download Windows x64 portable ZIP](https://github.com/Msaeedh/nearline-chat/releases/download/v0.5.0/NearlineChat-v0.5.0-windows-x64.zip)
-- [Release notes and checksums](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.5.0) · [Build pipeline](https://github.com/Msaeedh/nearline-chat/actions/runs/47397988149)
+- [Download Android ARM64 APK](https://github.com/Msaeedh/nearline-chat/releases/download/v0.6.0/NearlineChat-v0.6.0-android-arm64-preview.apk)
+- [Download Windows x64 portable ZIP](https://github.com/Msaeedh/nearline-chat/releases/download/v0.6.0/NearlineChat-v0.6.0-windows-x64.zip)
+- [Release notes and checksums](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.6.0) · [Build pipeline](https://github.com/Msaeedh/nearline-chat/actions/runs/47447863254)
 
 [Browse older releases](https://github.com/Msaeedh/nearline-chat/releases). GitHub’s “Latest” label excludes previews, so use the links above for the newest build.
 
 | Version | Changes |
 | --- | --- |
+| [**v0.6.0 preview**](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.6.0) | Room-first chat, themes and profile settings, QR and clipboard invites, chat history, Shared Files and Downloads, and recipient approval for Nearby transfers over 100 MB. |
 | [**v0.5.0 preview**](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.5.0) | Device-hosted rooms and reconnect alerts, redesigned settings and Nearby radar, required display-name setup, optional profile photos, and 50 MB file transfers. |
 | [**v0.4.0 preview**](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.4.0) | Private room creation, six joined rooms, QR invites, direct and group Internet voice, and a notification center. |
 | [**v0.3.1 preview**](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.3.1) | Corrects the native-library layout in the Android APK; CI verified the released APK installs and opens on an Android 15 emulator. |
