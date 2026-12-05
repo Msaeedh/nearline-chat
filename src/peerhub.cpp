@@ -15,6 +15,7 @@
 #include <QJsonObject>
 #include <QNetworkDatagram>
 #include <QNetworkInterface>
+#include <QNetworkProxy>
 #include <QSettings>
 #include <QUuid>
 #include <algorithm>
@@ -170,6 +171,10 @@ PeerHub::PeerHub(DiscoveryOptions options, QObject *parent)
         peer.name = cleanName(it.value());
         peer.messages = history_.load(it.key());
     }
+    // Nearby discovery and direct payloads are confined to the observed
+    // local IPv4 link. An application/system proxy is not a LAN route.
+    server_.setProxy(QNetworkProxy::NoProxy);
+    discovery_.setProxy(QNetworkProxy::NoProxy);
     server_.setMaxPendingConnections(kMaxSocketsPerDirection);
     connect(&server_, &QTcpServer::newConnection, this, &PeerHub::receiveConnections);
     connect(&discovery_, &QUdpSocket::readyRead, this, &PeerHub::receiveDiscovery);
@@ -238,8 +243,14 @@ bool PeerHub::listen() {
     const auto address = loopback ? QHostAddress::LocalHost : QHostAddress::AnyIPv4;
     if (!server_.isListening() && !server_.listen(address, 0)) return false;
     if (discovery_.state() != QAbstractSocket::BoundState) {
+#ifdef Q_OS_WIN
+        // Qt maps this to SO_EXCLUSIVEADDRUSE. An older copy must not
+        // silently steal part of this desktop's Nearby discovery traffic.
+        const auto flags = QUdpSocket::DontShareAddress;
+#else
         const auto flags = loopback ? QUdpSocket::DontShareAddress
                                     : QUdpSocket::ShareAddress | QUdpSocket::ReuseAddressHint;
+#endif
         if (!discovery_.bind(address, options_.bindPort, flags)) return false;
     }
     if (!loopback) updateMulticastMemberships();
@@ -281,7 +292,11 @@ void PeerHub::updateMulticastMemberships() {
 void PeerHub::refresh() {
     if (!active_) return;
     if (!listen()) {
-        setNotice(tr("Could not start nearby discovery. Check your firewall or try Refresh."));
+        const auto error = discovery_.error();
+        if (error == QAbstractSocket::AddressInUseError || error == QAbstractSocket::SocketAccessError)
+            setNotice(tr("Could not reserve the Nearby port. Quit any other Nearline copy, then try Refresh."));
+        else
+            setNotice(tr("Could not start nearby discovery. Check your firewall or try Refresh."));
         return;
     }
     notice_.clear();
@@ -424,7 +439,7 @@ void PeerHub::selectPeer(const QString &id) {
 QJsonObject PeerHub::discoveryAnnouncement() const {
     return {{"protocol", kProtocol}, {"id", id_}, {"name", displayName_}, {"port", server_.serverPort()},
         {"attachments", true}, {"largeFiles", true}, {"fileStreamPort", localTransferPort_},
-        {"interactions", kInteractionProtocolVersion}, {"probeToken", probeToken_},
+        {"interactions", kInteractionProtocolVersion}, {"probeToken", probeToken_}, {"sessionAcks", true},
         {"avatarVersion", QString::fromLatin1(sharedAvatarHash_)}};
 }
 QByteArray PeerHub::discoveryStamp() const {
@@ -494,8 +509,25 @@ bool PeerHub::observePeer(const QJsonObject &json, const QHostAddress &sender,
     const auto name = cleanName(json.value("name").toString());
     const auto announcedToken = json.value("probeToken").toString();
     const auto token = isId(announcedToken) ? announcedToken : QString();
+    const bool sessionAcks = !token.isEmpty() && json.value("sessionAcks").toBool();
     if (!isId(candidate) || candidate == id_ || port <= 0 || port > 65535) return false;
     auto found = peers_.find(candidate);
+    if (found != peers_.end() && found->online && found->sessionAcks) {
+        // An older portable copy can share the identity with the newer
+        // foreground app, but it may not displace a live upgraded session.
+        if (!sessionAcks) return false;
+        if (found->probeToken != token && routeReady(*found) && !found->probeFailures) {
+            // Check the selected process once when a competing announcement
+            // appears. Keep it if live; otherwise a subsequent beacon can
+            // replace it without waiting for the entire presence timeout.
+            if (found->waitingReplacementToken != token) {
+                found->waitingReplacementToken = token;
+                found->lastProbeAt = -1;
+                QTimer::singleShot(0, this, &PeerHub::probeKnownPeers);
+            }
+            return false;
+        }
+    }
     if (!trustedRoute && (token.isEmpty() || (found != peers_.end() && found->online
             && !found->sources.contains(sender) && found->probeToken != token))) return false;
     if (found == peers_.end()) {
@@ -515,15 +547,16 @@ bool PeerHub::observePeer(const QJsonObject &json, const QHostAddress &sender,
         found = peers_.insert(candidate, Peer{});
         found->messages = history_.load(candidate);
     }
-    const bool newRoute = !found->routes.contains(sender);
-    if (newRoute && found->routes.size() >= kMaxRoutesPerPeer) return false;
+    const bool sessionChanged = found->probeToken != token;
+    const bool newRoute = sessionChanged || !found->routes.contains(sender);
+    if (newRoute && !sessionChanged && found->routes.size() >= kMaxRoutesPerPeer) return false;
     const bool becameOnline = trustedRoute && !found->online;
-    const bool replyNeeded = trustedRoute && (becameOnline || !found->sources.contains(sender));
-    const bool endpointChanged = found->routes.value(sender) != quint16(port) || found->probeToken != token;
-    if (endpointChanged && (found->address.isNull() || found->address == sender || found->probeToken != token)) {
+    const bool replyNeeded = trustedRoute && (becameOnline || sessionChanged || !found->sources.contains(sender));
+    const bool endpointChanged = found->routes.value(sender) != quint16(port) || sessionChanged;
+    if (endpointChanged && (found->address.isNull() || found->address == sender || sessionChanged)) {
         const auto flight = textFlights_.value(candidate);
-        if (flight && flight->property("nearlineTargetIp").toUInt() == sender.toIPv4Address()
-            && flight->property("nearlineTargetPort").toUInt() != quint16(port)) {
+        if (flight && (sessionChanged || (flight->property("nearlineTargetIp").toUInt() == sender.toIPv4Address()
+            && flight->property("nearlineTargetPort").toUInt() != quint16(port)))) {
             textFlights_.remove(candidate);
             flight->abort();
             flight->deleteLater();
@@ -535,6 +568,13 @@ bool PeerHub::observePeer(const QJsonObject &json, const QHostAddress &sender,
         found->probeFailures = 0;
         found->verifiedAddress.clear();
     }
+    if (sessionChanged) {
+        found->waitingReplacementToken.clear();
+        found->routes.clear();
+        found->discoveryRoutes.clear();
+        found->localRoutes.clear();
+        found->sources.clear();
+    }
     found->routeObservedAt = clock_.elapsed();
     found->routes.insert(sender, quint16(port));
     found->localRoutes.insert(sender, local);
@@ -545,7 +585,7 @@ bool PeerHub::observePeer(const QJsonObject &json, const QHostAddress &sender,
         if (response.size() <= kMaxDiscovery)
             discovery_.writeDatagram(response, sender, discoveryPort);
     }
-    const bool preferSender = becameOnline || found->address.isNull() || found->address == sender;
+    const bool preferSender = becameOnline || sessionChanged || found->address.isNull() || found->address == sender;
     const int advertised = json.value("fileStreamPort").toInt();
     const quint16 transferPort = advertised > 0 && advertised <= 65535 ? quint16(advertised) : 0;
     const auto avatarVersion = json.value("avatarVersion").toString().toLatin1();
@@ -560,6 +600,7 @@ bool PeerHub::observePeer(const QJsonObject &json, const QHostAddress &sender,
         found->port = quint16(port);
     }
     found->probeToken = token;
+    found->sessionAcks = sessionAcks;
     found->canAttach = json.value("attachments").toBool();
     found->largeFiles = json.value("largeFiles").toBool();
     found->interactions = interactions;
@@ -632,6 +673,7 @@ void PeerHub::probePeer(const QString &peerId, const QHostAddress &address, quin
                         const QHostAddress &source, const QString &token) {
     if (!port || source.isNull() || !localAddress(address)) return;
     auto *socket = new QTcpSocket(this);
+    socket->setProxy(QNetworkProxy::NoProxy);
     socket->setReadBufferSize(kMaxTextFrame + 2);
     probeFlights_.insert(peerId, socket);
     const auto challenge = newId();
@@ -932,6 +974,7 @@ void PeerHub::requestProfilePhoto(const QString &peerId) {
     }
     avatarRequests_.insert(peerId);
     auto *socket = new QTcpSocket(this);
+    socket->setProxy(QNetworkProxy::NoProxy);
     socket->setReadBufferSize(SharedAvatar::maxEncoded + 1024);
     const auto messageId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     const auto finish = [this, socket, peerId](const QUrl &photo) {
@@ -943,7 +986,7 @@ void PeerHub::requestProfilePhoto(const QString &peerId) {
     };
     QObject::connect(socket, &QTcpSocket::connected, this, [this, socket, peerId, messageId] {
         socket->write(frame(QJsonObject{{"protocol", kProtocol}, {"type", "avatar-request"},
-            {"from", id_}, {"to", peerId}, {"messageId", messageId}}));
+            {"from", id_}, {"to", peerId}, {"messageId", messageId}, {"fromToken", probeToken_}}));
     });
     QObject::connect(socket, &QTcpSocket::readyRead, this,
         [this, socket, peerId, messageId, finish, pending = QByteArray{}]() mutable {
@@ -1019,9 +1062,13 @@ void PeerHub::receiveConnections() {
             const auto peer = peers_.find(peerId);
             const bool validRecentlyDiscovered = peer != peers_.end()
                 && (peer->online || (peer->seen > 0 && clock_.elapsed() - peer->seen < options_.expiryMs * 3LL));
+            const auto targetToken = json.value("targetToken").toString();
+            const auto fromToken = json.value("fromToken").toString();
             const bool envelopeValid = json.value("protocol").toString() == kProtocol
                 && json.value("to").toString() == id_ && isId(messageId)
-                && validRecentlyDiscovered && peer->sources.contains(socket->peerAddress());
+                && validRecentlyDiscovered && peer->sources.contains(socket->peerAddress())
+                && (targetToken.isEmpty() || targetToken == probeToken_)
+                && (type == "avatar-request" || !peer->sessionAcks || fromToken == peer->probeToken);
             if (envelopeValid && type == "avatar-request" && peer->online) {
                 socket->write(frame(QJsonObject{{"protocol", kProtocol}, {"type", "avatar-response"},
                     {"from", id_}, {"to", peerId}, {"messageId", messageId},
@@ -1034,7 +1081,7 @@ void PeerHub::receiveConnections() {
                         json.value("targetOwner").toString(), json.value("event").toString(),
                         json.value("emoji").toString(), json.value("revision").toInt())) {
                     socket->write(frame(QJsonObject{{"protocol", kProtocol}, {"type", "ack"},
-                        {"from", id_}, {"to", peerId}, {"messageId", messageId}}));
+                        {"from", id_}, {"to", peerId}, {"messageId", messageId}, {"fromToken", probeToken_}}));
                     socket->disconnectFromHost();
                 } else {
                     socket->abort();
@@ -1067,7 +1114,7 @@ void PeerHub::receiveConnections() {
                 }
             }
             socket->write(frame(QJsonObject{{"protocol", kProtocol}, {"type","ack"},
-                           {"from", id_}, {"to", peerId}, {"messageId", messageId}}));
+                           {"from", id_}, {"to", peerId}, {"messageId", messageId}, {"fromToken", probeToken_}}));
             socket->disconnectFromHost();
             if (socket->state() == QAbstractSocket::UnconnectedState) socket->deleteLater();
         };
@@ -1188,8 +1235,11 @@ bool PeerHub::transmit(const QString &peerId, const QString &messageId, const QV
     auto envelope = QJsonObject::fromVariantMap(payload);
     envelope["protocol"] = kProtocol;
     envelope["type"] = attachment ? "attachment" : interaction ? "interaction" : "message";
+    const auto expectedToken = peer->sessionAcks ? peer->probeToken : QString();
     envelope["from"] = id_;
+    envelope["fromToken"] = probeToken_;
     envelope["to"] = peerId;
+    if (!expectedToken.isEmpty()) envelope["targetToken"] = expectedToken;
     envelope["messageId"] = messageId;
     const auto bytes = frame(envelope);
     if (bytes.size() > (attachment ? kMaxFrame : kMaxTextFrame) + 1) return false;
@@ -1215,6 +1265,7 @@ bool PeerHub::transmit(const QString &peerId, const QString &messageId, const QV
     if (source.isNull()) return false;
 
     auto *socket = new QTcpSocket(this);
+    socket->setProxy(QNetworkProxy::NoProxy);
     if (!socket->bind(source, 0, QAbstractSocket::DontShareAddress)) {
         socket->deleteLater();
         return false;
@@ -1267,13 +1318,16 @@ bool PeerHub::transmit(const QString &peerId, const QString &messageId, const QV
         if (socket->write(bytes) != bytes.size()) finish(false);
     });
     const auto pending = std::make_shared<QByteArray>();
-    const auto consumeAck = [this, socket, pending, peerId, messageId, finish] {
+    const auto consumeAck = [this, socket, pending, peerId, messageId, expectedToken, finish] {
         const auto result = readFrame(socket, *pending, kMaxTextFrame);
         if (result == FrameStatus::Pending) return;
         const auto ack = result == FrameStatus::Ready ? decode(pending->chopped(1)) : QJsonObject{};
+        const auto current = peers_.constFind(peerId);
         finish(ack.value("protocol").toString() == kProtocol && ack.value("type").toString() == "ack"
                && ack.value("from").toString() == peerId && ack.value("to").toString() == id_
-               && ack.value("messageId").toString() == messageId);
+               && ack.value("messageId").toString() == messageId
+               && (expectedToken.isEmpty() || (current != peers_.cend() && current->probeToken == expectedToken
+                   && ack.value("fromToken").toString() == expectedToken)));
     };
     connect(socket, &QTcpSocket::readyRead, this, consumeAck);
     // Qt may report RemoteHostClosedError before disconnected. Drain an ACK

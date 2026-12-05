@@ -97,6 +97,8 @@ private:
         QHash<QHostAddress, quint16> discoveryRoutes;
         QHash<QHostAddress, QHostAddress> localRoutes;
         QString probeToken;
+        QString waitingReplacementToken;
+        bool sessionAcks = false;
         QHostAddress verifiedAddress;
         qint64 lastProbeAt = -1;
         qint64 routeObservedAt = -1;

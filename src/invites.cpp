@@ -146,6 +146,10 @@ QString Invites::makeInvite(const QUrl &address, const QString &room, const QStr
     return result;
 }
 
+bool Invites::validDeviceHostAddress(const QUrl &address) const {
+    return address.scheme() == QStringLiteral("http") && !checkedAddress(address).isEmpty();
+}
+
 QVariantMap Invites::parseInvite(const QString &invite) const {
     if (invite.size() > kInviteLimit) {
         return {};

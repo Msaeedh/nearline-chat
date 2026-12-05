@@ -1205,13 +1205,8 @@ ApplicationWindow {
                                                 app: win
                                                 message: messageRow.modelData
                                                 peerName: win.mesh.selectedPeerName
-                                                canReact: !messageRow.media && messageRow.supportsInteractions && !!messageRow.modelData.messageId
-                                                          && (!messageRow.outbound || ["sent", "accepted", "read"].includes(messageRow.modelData.delivery))
-                                                onReact: emoji => {
-                                                    if (win.internetMode)
-                                                        win.relay.setMessageReaction(messageRow.modelData.messageId, emoji, false)
-                                                    else lanMesh.react(messageRow.modelData.messageId, emoji)
-                                                }
+                                                reactionEntry: !messageRow.media && !!messageRow.modelData.messageId
+                                                onReactionRequested: win.openMessageReaction(false, messageRow.modelData.messageId)
                                             }
                                         }
                                         ChatReadTracker {
@@ -1656,6 +1651,31 @@ ApplicationWindow {
             nameSheet.photoError = preferences.chooseProfilePhoto(selectedFile) ? ""
                 : "Choose a readable JPEG or PNG image up to 12 MiB."
         }
+    }
+    function openMessageReaction(roomWide, messageId) {
+        messageReaction.roomWide = roomWide
+        messageReaction.openFor(messageId)
+    }
+    ReactionPicker {
+        id: messageReaction
+        property bool roomWide: false
+        app: win
+        contextKey: roomWide ? (win.roomWorkspaceVisible && win.openRoomId.length ? "room:" + win.openRoomId : "")
+                             : !win.roomWorkspaceVisible && win.conversationKey.length ? "direct:" + win.conversationKey : ""
+        messages: roomWide ? (win.relay.roomMessages || []) : win.messageData
+        blockedReason: {
+            if (roomWide || win.internetMode) {
+                if (!win.relayReady) return "Reconnect to the room to react."
+                return win.relay.messageActivitySupported ? "" : "This room server does not support reactions yet."
+            }
+            if (win.lanPaused) return "Resume nearby discovery to react."
+            // Nearby can queue a reaction for a known compatible peer.
+            if (lanMesh.selectedPeerSupportsInteractions) return ""
+            return win.selectedOnline ? "The other device needs a Nearline update to receive reactions."
+                                      : "Reconnect to the other device before reacting."
+        }
+        submitReaction: (messageId, emoji) => (roomWide || win.internetMode)
+            ? win.relay.setMessageReaction(messageId, emoji, roomWide) : lanMesh.react(messageId, emoji)
     }
     HelpSheet { id: helpAbout; appWindow: win }
     Sheet {

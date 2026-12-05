@@ -7,6 +7,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkDatagram>
+#include <QNetworkProxy>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -57,8 +58,15 @@ int main(int argc, char **argv) {
     QUdpSocket observer;
     const bool runBroadcast = app.arguments().contains("--broadcast");
     const bool oneWayBeacon = !runBroadcast && app.arguments().contains("--one-way-beacon");
+    // Together with all-inbound-UDP filtering, exercise a nonfunctional
+    // app-wide proxy. Local discovery and payloads must both stay direct.
+    if (oneWayBeacon)
+        QNetworkProxy::setApplicationProxy(QNetworkProxy(QNetworkProxy::Socks5Proxy, "127.0.0.1", 1));
     if (!runBroadcast) {
         QUdpSocket aPort, bPort;
+        aPort.setProxy(QNetworkProxy::NoProxy);
+        bPort.setProxy(QNetworkProxy::NoProxy);
+        observer.setProxy(QNetworkProxy::NoProxy);
         CHECK(aPort.bind(QHostAddress::LocalHost, 0, QUdpSocket::DontShareAddress));
         CHECK(bPort.bind(QHostAddress::LocalHost, 0, QUdpSocket::DontShareAddress));
         aSettings.bindPort = aPort.localPort();
@@ -68,6 +76,7 @@ int main(int argc, char **argv) {
         // directed replies. It can only learn A through the challenge-checked
         // return-path probe after A sees B's normal outbound beacon.
         CHECK(observer.bind(QHostAddress::LocalHost, 0, QUdpSocket::DontShareAddress));
+        aSettings.loopbackTargets.append(observer.localPort());
         bSettings.loopbackTargets = {aSettings.bindPort, observer.localPort()};
         bSettings.dropLoopbackDiscovery = oneWayBeacon;
     }
@@ -128,14 +137,24 @@ int main(int argc, char **argv) {
     if (!runBroadcast) {
         // Simulate a sender retrying an already accepted message after losing
         // its acknowledgement: return a fresh ACK without adding another row.
-        CHECK(until([&] { return observer.hasPendingDatagrams(); }));
-        const auto beacon = QJsonDocument::fromJson(observer.receiveDatagram().data()).object();
-        const auto bPort = beacon.value("port").toInt();
-        CHECK(bPort > 0 && bPort <= 65535);
+        QJsonObject aBeacon, bBeacon;
+        CHECK(until([&] {
+            while (observer.hasPendingDatagrams()) {
+                const auto beacon = QJsonDocument::fromJson(observer.receiveDatagram().data()).object();
+                if (beacon.value("id").toString() == aId) aBeacon = beacon;
+                if (beacon.value("id").toString() == bId) bBeacon = beacon;
+            }
+            return !aBeacon.isEmpty() && !bBeacon.isEmpty();
+        }));
+        const auto aToken = aBeacon.value("probeToken").toString();
+        const auto bToken = bBeacon.value("probeToken").toString();
+        const auto bPort = bBeacon.value("port").toInt();
+        CHECK(!aToken.isEmpty() && !bToken.isEmpty() && bPort > 0 && bPort <= 65535);
         {
             // Merely opening a same-link TCP socket does not authorize a new
             // peer. A wrong advertised challenge returns no proof or data.
             QTcpSocket incorrectProbe;
+            incorrectProbe.setProxy(QNetworkProxy::NoProxy);
             bool connected = false;
             QByteArray reply;
             QObject::connect(&incorrectProbe, &QTcpSocket::connected, &app, [&] {
@@ -154,10 +173,11 @@ int main(int argc, char **argv) {
         }
         const auto id = message(a, 0).value("messageId").toString();
         QTcpSocket retry;
+        retry.setProxy(QNetworkProxy::NoProxy);
         QByteArray acknowledgment;
         QObject::connect(&retry, &QTcpSocket::connected, &app, [&] {
             auto packet = QJsonDocument(QJsonObject{{"protocol", "nearline/1"}, {"type", "message"},
-                {"from", aId}, {"to", bId}, {"messageId", id},
+                {"from", aId}, {"to", bId}, {"messageId", id}, {"fromToken", aToken}, {"targetToken", bToken},
                 {"text", "Hello from Alice 🖐"}}).toJson(QJsonDocument::Compact) + '\n';
             retry.write(packet);
         });
@@ -165,8 +185,29 @@ int main(int argc, char **argv) {
         retry.connectToHost(QHostAddress::LocalHost, quint16(bPort));
         CHECK(until([&] { return acknowledgment.endsWith('\n'); }));
         const auto ack = QJsonDocument::fromJson(acknowledgment).object();
-        CHECK(ack.value("type") == "ack" && ack.value("messageId") == id);
+        CHECK(ack.value("type") == "ack" && ack.value("messageId") == id && ack.value("fromToken") == bToken);
         CHECK(b->messages().size() == 1);
+        {
+            // Same stable device ID, but a message intended for a different
+            // running copy must not be stored or acknowledged by this copy.
+            QTcpSocket stale;
+            stale.setProxy(QNetworkProxy::NoProxy);
+            QByteArray unexpected;
+            bool connected = false;
+            QObject::connect(&stale, &QTcpSocket::connected, &app, [&] {
+                connected = true;
+                const auto other = QUuid::createUuid().toString(QUuid::WithoutBraces);
+                const auto packet = QJsonDocument(QJsonObject{{"protocol", "nearline/1"}, {"type", "message"},
+                    {"from", aId}, {"to", bId}, {"messageId", other}, {"fromToken", aToken},
+                    {"targetToken", other}, {"text", "Keep this outside the current copy."}})
+                    .toJson(QJsonDocument::Compact) + '\n';
+                stale.write(packet);
+            });
+            QObject::connect(&stale, &QTcpSocket::readyRead, &app, [&] { unexpected += stale.readAll(); });
+            stale.connectToHost(QHostAddress::LocalHost, quint16(bPort));
+            CHECK(until([&] { return connected && stale.state() == QAbstractSocket::UnconnectedState; }));
+            CHECK(unexpected.isEmpty() && b->messages().size() == 1);
+        }
     }
     CHECK(b->send("سلام، دریافت شد.\nخط دوم"));
     CHECK(until([&] { return message(*b, 1).value("delivery").toString() == "sent"

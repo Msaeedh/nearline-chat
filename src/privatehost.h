@@ -5,6 +5,8 @@
 
 namespace PrivateHost {
 inline constexpr quint16 port = 54759;
+inline constexpr quint16 lastPort = 54765;
+inline constexpr bool allowedPort(int value) { return value >= port && value <= lastPort; }
 
 // Numeric IPv4 only: never send a room secret over cleartext to a public
 // address or a hostname whose DNS result can change.
@@ -21,7 +23,7 @@ inline bool allowed(const QHostAddress &address) {
         || vpn(address));
 }
 inline bool address(const QUrl &url) {
-    return url.scheme() == QStringLiteral("http") && url.port() == port
+    return url.scheme() == QStringLiteral("http") && allowedPort(url.port())
         && !url.authority(QUrl::FullyEncoded).contains(QLatin1Char('@'))
         && allowed(QHostAddress(url.host()));
 }

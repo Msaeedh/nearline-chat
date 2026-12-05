@@ -5,6 +5,9 @@
 #include <QCoreApplication>
 #include <QDeadlineTimer>
 #include <QElapsedTimer>
+#include <QNetworkProxy>
+
+#include <array>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QThread>
@@ -30,12 +33,34 @@ int main(int argc, char **argv) {
     app.setApplicationName(QStringLiteral("DeviceHost"));
     const auto room = QStringLiteral("device-room");
     const auto aliceName = QStringLiteral("Alice");
+    // External tools or another listener can reserve the preferred port even
+    // when the selected private interface is healthy. Occupy the entire range
+    // first to prove the app emits a port error rather than declaring it online.
+    QNetworkProxy::setApplicationProxy(QNetworkProxy(QNetworkProxy::HttpProxy, QStringLiteral("127.0.0.1"), 9));
+    std::array<QTcpServer, PrivateHost::lastPort - PrivateHost::port + 1> blockers;
+    for (quint16 port = PrivateHost::port; port <= PrivateHost::lastPort; ++port) {
+        auto &blocker = blockers.at(static_cast<size_t>(port - PrivateHost::port));
+        blocker.setProxy(QNetworkProxy::NoProxy);
+        if (!blocker.listen(QHostAddress::LocalHost, port)) {
+            qCritical("Could not reserve local test port %u: %s", unsigned(port), qPrintable(blocker.errorString()));
+            return 15;
+        }
+    }
     DeviceHost host(true);
+    if (host.start(room) || host.active() || !host.error().contains(QString::number(PrivateHost::lastPort))) {
+        qCritical("All-port collision did not produce the expected diagnostics: %s", qPrintable(host.error()));
+        return 16;
+    }
+    if (host.start(room, QStringLiteral("192.0.2.1")) || host.active()
+        || !host.error().contains(QStringLiteral("Refresh"))) return 17;
+    blockers.at(1).close();
     if (!host.start(room)) {
         qCritical("%s", qPrintable(host.error()));
         return 2;
     }
     const QUrl server(host.address());
+    if (server.port() != PrivateHost::port + 1 || !host.usingAlternatePort()
+        || !host.error().isEmpty()) return 18;
     const QString key = host.key();
     const QString owner = host.ownerKey();
     if (!PrivateHost::address(QUrl("http://192.168.10.2:54759"))
@@ -74,7 +99,9 @@ int main(int argc, char **argv) {
     })) return 6;
     host.stop();
     if (!waitFor([&] { return bob.state() == "offline"; })) return 7;
-    if (!host.start(room) || host.key() != key || host.ownerKey() != owner || host.address() != server.toString()) return 8;
+    blockers.front().close(); // prefer the already-shared backup where it is still available
+    if (!host.start(room) || host.key() != key || host.ownerKey() != owner || host.address() != server.toString()
+        || host.inviteEndpointChanged()) return 8;
     if (!waitFor([&] {
         return alice.state() == "online" && bob.state() == "online"
             && !bob.peers().isEmpty() && bob.peers().first().toMap().value("online").toBool()

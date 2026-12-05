@@ -1,3 +1,4 @@
+#include <QNetworkProxy>
 #include "localtransfers.h"
 #include "peerhub.h"
 
@@ -112,6 +113,7 @@ LocalTransfers::LocalTransfers(PeerHub *hub, const QString &path, bool persist, 
             makeJob(socket);
         }
     });
+    server_.setProxy(QNetworkProxy::NoProxy);
     if (server_.listen(QHostAddress::AnyIPv4))
         hub_->setLocalTransferPort(server_.serverPort());
     connect(hub_, &PeerHub::activeChanged, this, [this] {
@@ -310,6 +312,7 @@ bool LocalTransfers::start(const QString &peer, const QString &operation, const 
         return false;
     }
     auto *job = makeJob(new QTcpSocket(this));
+    job->socket->setProxy(QNetworkProxy::NoProxy);
     job->stage = Job::Reply;
     job->client = true;
     job->peer = peer;

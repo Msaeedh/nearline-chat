@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(NearlineChat VERSION 0.6.3 LANGUAGES CXX)
+project(NearlineChat VERSION 0.6.4 LANGUAGES CXX)
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network Multimedia QuickDialogs2)
 qt_standard_project_setup(REQUIRES 6.8)
@@ -97,6 +97,16 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
     add_test(NAME nearline-peer-exchange COMMAND NearlinePeerTest)
     add_test(NAME nearline-peer-one-way-discovery COMMAND NearlinePeerTest --one-way-beacon)
     add_test(NAME nearline-qml-window COMMAND NearlineChat --smoke)
+    add_executable(NearlineReactionPickerTest tests/reactionpicker_test.cpp)
+    target_link_libraries(NearlineReactionPickerTest PRIVATE Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2)
+    if(MSVC)
+        target_compile_options(NearlineReactionPickerTest PRIVATE /utf-8)
+    endif()
+    qt_add_resources(NearlineReactionPickerTest nearline_reaction_test_qml PREFIX "/nearline" FILES
+        tests/ReactionPickerFixture.qml qml/MessageInteractions.qml qml/ReactionPicker.qml qml/NLButton.qml)
+    add_test(NAME nearline-qml-reaction-picker COMMAND NearlineReactionPickerTest)
+    set_tests_properties(nearline-qml-reaction-picker PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 15)
     add_test(NAME nearline-qml-room-workspace COMMAND NearlineChat --smoke --room-preview)
     set_tests_properties(nearline-qml-room-workspace PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 20

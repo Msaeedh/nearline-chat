@@ -171,16 +171,7 @@ Popup {
         return /^https:\/\/[^\s\/?#@]+(?:\/[^\s?#]*)?$/i.test(value)
     }
     function validJoinAddress(value) {
-        if (validRelayUrl(value)) return true
-        // Match the network layer's private IPv4 policy without leaking room keys.
-        const match = /^http:\/\/(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3}):54759\/?$/i.exec(value)
-        if (!match) return false
-        const octets = match.slice(1).map(Number)
-        if (octets.some(octet => octet < 0 || octet > 255)) return false
-        const a = octets[0]
-        const b = octets[1]
-        return a === 10 || (a === 172 && b >= 16 && b <= 31) ||
-               (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)
+        return validRelayUrl(value) || inviteTools.validDeviceHostAddress(value)
     }
     function fillInvite(value) {
         const fields = inviteTools.parseInvite(value)
@@ -784,6 +775,13 @@ Popup {
                             }
                             ErrorLine { text: sheet.host && sheet.host.active ? sheet.host.error : "" }
                             Helper { text: sheet.host && sheet.host.active ? sheet.host.address.toString() : "" }
+                            Helper {
+                                visible: !!sheet.host && sheet.host.active
+                                         && (sheet.host.usingAlternatePort || sheet.host.inviteEndpointChanged)
+                                text: sheet.host && sheet.host.inviteEndpointChanged
+                                      ? "This room’s network address or port changed. Share a fresh invite."
+                                      : "Using a backup room port. Share a fresh private invite; guests on an older app may need to update."
+                            }
                             Helper {
                                 text: Qt.platform.os === "android"
                                       ? "Keep this phone on and connected. Use Home to leave Nearline running with its hosting notification. Force-stopping the app takes the room offline."

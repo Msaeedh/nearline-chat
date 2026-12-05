@@ -17,6 +17,8 @@ class DeviceHost final : public QObject {
     Q_PROPERTY(QString key READ key NOTIFY changed)
     Q_PROPERTY(QString error READ error NOTIFY changed)
     Q_PROPERTY(QStringList networks READ networks NOTIFY changed)
+    Q_PROPERTY(bool usingAlternatePort READ usingAlternatePort NOTIFY changed)
+    Q_PROPERTY(bool inviteEndpointChanged READ inviteEndpointChanged NOTIFY changed)
 public:
     explicit DeviceHost(QObject *parent = nullptr);
     explicit DeviceHost(bool testLoopback, QObject *parent = nullptr);
@@ -28,6 +30,8 @@ public:
     QString ownerKey() const { return ownerKey_; }
     QString error() const { return error_; }
     QStringList networks() const;
+    bool usingAlternatePort() const;
+    bool inviteEndpointChanged() const { return inviteEndpointChanged_; }
     Q_INVOKABLE void refreshNetworks() { emit changed(); }
     Q_INVOKABLE bool start(const QString &room);
     Q_INVOKABLE bool start(const QString &room, const QString &network);
@@ -37,7 +41,8 @@ signals:
     void started();
 private:
     void accept();
-    bool listen();
+    bool listenAvailable(quint16 preferredPort);
+    QString listenError(quint16 attemptedPort, bool allPortsAttempted) const;
     void maintain();
     bool fail(const QString &why);
     const bool testLoopback_;
@@ -48,5 +53,7 @@ private:
     QTimer monitor_;
     QHostAddress bind_;
     int prefix_ = 0;
+    quint16 activePort_ = 0;
+    bool inviteEndpointChanged_ = false;
     QString address_, room_, key_, ownerKey_, error_;
 };

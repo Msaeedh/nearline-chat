@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkInterface>
+#include <QNetworkProxy>
 #include <QRegularExpression>
 #include <QSettings>
 #include <QTcpSocket>
@@ -53,6 +54,8 @@ void stopPlatformHost() {
 
 DeviceHost::DeviceHost(QObject *parent) : DeviceHost(false, parent) {}
 DeviceHost::DeviceHost(bool testLoopback, QObject *parent) : QObject(parent), testLoopback_(testLoopback) {
+    // Room listeners and their guests are direct/private, not web-proxy traffic.
+    server_.setProxy(QNetworkProxy::NoProxy);
     server_.setMaxPendingConnections(socketLimit);
     connect(&server_, &QTcpServer::newConnection, this, &DeviceHost::accept);
     monitor_.setInterval(1600);
@@ -70,9 +73,15 @@ QStringList DeviceHost::networks() const {
     return result;
 }
 
+bool DeviceHost::usingAlternatePort() const {
+    return active() && activePort_ != PrivateHost::port;
+}
+
 bool DeviceHost::fail(const QString &why) {
-    error_ = why;
-    emit changed();
+    if (error_ != why) {
+        error_ = why;
+        emit changed();
+    }
     return false;
 }
 
@@ -96,15 +105,22 @@ bool DeviceHost::start(const QString &room, const QString &network) {
         bind_ = QHostAddress::LocalHost;
         prefix_ = 32;
     }
-    if (bind_.isNull()) return fail(tr("Connect to trusted Wi-Fi or a private VPN first."));
-    if (!listen()) return fail(tr("Could not start hosting on this network. Check that the selected address is available."));
-    if (!startPlatformHost()) {
-        server_.close();
-        return fail(tr("Android could not start hosting in the background. Bring Nearline to the foreground and try again."));
+    if (bind_.isNull()) {
+        return fail(wanted.isEmpty() ? tr("Connect to trusted Wi-Fi or a private VPN first.")
+            : tr("That address is no longer available. Refresh the list and choose your active trusted network."));
     }
     QSettings settings;
     key_ = settings.value(QStringLiteral("deviceHost/inviteKey")).toString();
     const bool previousRoom = settings.value(QStringLiteral("deviceHost/lastRoom")).toString() == room && key_.size() == 72;
+    const int rememberedPort = settings.value(QStringLiteral("deviceHost/lastPort")).toInt();
+    const auto preferredPort = previousRoom && PrivateHost::allowedPort(rememberedPort)
+        ? static_cast<quint16>(rememberedPort) : PrivateHost::port;
+    if (!listenAvailable(preferredPort)) return false;
+    if (!startPlatformHost()) {
+        server_.close();
+        activePort_ = 0;
+        return fail(tr("Android could not start hosting in the background. Bring Nearline to the foreground and try again."));
+    }
     if (!previousRoom) {
         key_ = QUuid::createUuid().toString(QUuid::WithoutBraces)
             + QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -114,7 +130,11 @@ bool DeviceHost::start(const QString &room, const QString &network) {
         settings.remove(QStringLiteral("deviceHost/ownerKey"));
     }
     room_ = room;
-    address_ = QStringLiteral("http://%1:%2").arg(bind_.toString()).arg(PrivateHost::port);
+    const auto previousAddress = settings.value(QStringLiteral("deviceHost/lastAddress")).toString();
+    address_ = QStringLiteral("http://%1:%2").arg(bind_.toString()).arg(activePort_);
+    inviteEndpointChanged_ = previousRoom && !previousAddress.isEmpty() && previousAddress != address_;
+    settings.setValue(QStringLiteral("deviceHost/lastPort"), activePort_);
+    settings.setValue(QStringLiteral("deviceHost/lastAddress"), address_);
     ownerKey_ = previousRoom ? settings.value(QStringLiteral("deviceHost/ownerKey")).toString() : QString();
     if (ownerKey_.size() != 72) {
         ownerKey_ = QUuid::createUuid().toString(QUuid::WithoutBraces)
@@ -131,7 +151,47 @@ bool DeviceHost::start(const QString &room, const QString &network) {
     return true;
 }
 
-bool DeviceHost::listen() { return server_.listen(bind_, PrivateHost::port); }
+bool DeviceHost::listenAvailable(quint16 preferredPort) {
+    activePort_ = 0;
+    const auto tryPort = [this](quint16 candidate) {
+        if (!server_.listen(bind_, candidate)) return false;
+        activePort_ = server_.serverPort();
+        return true;
+    };
+    const auto mightBePortSpecific = [this] {
+        return server_.serverError() == QAbstractSocket::AddressInUseError
+            || server_.serverError() == QAbstractSocket::SocketAccessError;
+    };
+    if (tryPort(preferredPort)) return true;
+    if (!mightBePortSpecific()) return fail(listenError(preferredPort, false));
+    for (quint16 candidate = PrivateHost::port; candidate <= PrivateHost::lastPort; ++candidate) {
+        if (candidate == preferredPort) continue;
+        if (tryPort(candidate)) return true;
+        if (!mightBePortSpecific()) return fail(listenError(candidate, false));
+    }
+    return fail(listenError(preferredPort, true));
+}
+
+QString DeviceHost::listenError(quint16 attemptedPort, bool allPortsAttempted) const {
+    const auto detail = server_.errorString();
+    if (allPortsAttempted) {
+        return tr("Local room ports %1–%2 are busy or blocked. Close another host using them, or choose another trusted network. (%3)")
+            .arg(PrivateHost::port).arg(PrivateHost::lastPort).arg(detail);
+    }
+    if (server_.serverError() == QAbstractSocket::SocketAddressNotAvailableError) {
+        return tr("That address is no longer available. Refresh the list and choose your active trusted network. (%1)").arg(detail);
+    }
+    if (server_.serverError() == QAbstractSocket::AddressInUseError) {
+        return tr("Port %1 is in use. Close the other app using it to restore this same room invite. (%2)")
+            .arg(attemptedPort).arg(detail);
+    }
+    if (server_.serverError() == QAbstractSocket::SocketAccessError) {
+        return tr("The system blocked local hosting on port %1. Check your device’s network restrictions. (%2)")
+            .arg(attemptedPort).arg(detail);
+    }
+    return tr("Could not listen on local port %1. Select the active Wi-Fi or VPN address and retry. (%2)")
+        .arg(attemptedPort).arg(detail);
+}
 
 void DeviceHost::maintain() {
 #ifdef Q_OS_ANDROID
@@ -149,13 +209,20 @@ void DeviceHost::maintain() {
             break;
         }
     }
-    if (!found && server_.isListening()) {
-        server_.close();
-        for (auto *client : std::exchange(clients_, {})) client->abort();
+    if (!found) {
+        if (server_.isListening()) {
+            server_.close();
+            for (auto *client : std::exchange(clients_, {})) client->abort();
+        }
         fail(tr("Host offline. Waiting for the selected network address to return."));
-    } else if (found && !server_.isListening() && listen()) {
-        error_.clear();
-        emit changed();
+    } else if (!server_.isListening()) {
+        // Keep the advertised endpoint unchanged during an interruption.
+        if (server_.listen(bind_, activePort_)) {
+            error_.clear();
+            emit changed();
+        } else {
+            fail(listenError(activePort_, false));
+        }
     }
 }
 
@@ -165,6 +232,8 @@ void DeviceHost::stop() {
     server_.close();
     for (auto *client : std::exchange(clients_, {})) client->abort();
     protocol_.reset();
+    activePort_ = 0;
+    inviteEndpointChanged_ = false;
     address_.clear();
     room_.clear();
     key_.clear();

@@ -7,11 +7,10 @@ ColumnLayout {
     id: view
     required property var app
     required property var message
-    required property bool canReact
+    required property bool reactionEntry
     property bool details: false
     property string peerName: ""
-    signal react(string emoji)
-    readonly property var choices: ["👍", "❤️", "😂", "😮", "😢", "🎉"]
+    signal reactionRequested()
     readonly property var seen: {
         if (!message.outgoing) return []
         const readers = message.seenBy || []
@@ -30,12 +29,8 @@ ColumnLayout {
         if (peer && peer !== mine) grouped.push({emoji: peer, count: 1, reactedByMe: false, names: [peerName]})
         return grouped
     }
-    readonly property string currentReaction: {
-        const mine = reactionRows.find(item => item.reactedByMe)
-        return mine ? mine.emoji : ""
-    }
     spacing: 3
-    visible: canReact || seen.length > 0 || reactionRows.length > 0
+    visible: reactionEntry || seen.length > 0 || reactionRows.length > 0
 
     component Chip: NLButton {
         base: view.app.raised
@@ -52,10 +47,12 @@ ColumnLayout {
             width: parent.width
             spacing: 4
             Chip {
-                visible: view.canReact
-                text: "☺ +"
+                visible: view.reactionEntry
+                objectName: "reactToMessage_" + (view.message.messageId || "")
+                text: "React"
+                implicitHeight: 44
                 Accessible.name: "React to message"
-                onClicked: picker.open()
+                onClicked: view.reactionRequested()
             }
             Repeater {
                 model: view.reactionRows
@@ -66,8 +63,8 @@ ColumnLayout {
                     ToolTip.visible: hovered && !!ToolTip.text
                     ToolTip.text: (modelData.names || []).filter(Boolean).join(", ")
                     base: modelData.reactedByMe ? view.app.tone : view.app.raised
-                    enabled: view.canReact
-                    onClicked: view.react(modelData.reactedByMe ? "" : modelData.emoji)
+                    enabled: view.reactionEntry
+                    onClicked: view.reactionRequested()
                 }
             }
             Chip {
@@ -88,37 +85,4 @@ ColumnLayout {
         font.pixelSize: 12
     }
 
-    Popup {
-        id: picker
-        parent: Overlay.overlay
-        anchors.centerIn: Overlay.overlay
-        modal: true
-        focus: true
-        padding: 12
-        width: Math.min(290, parent ? parent.width - 22 : 290)
-        background: Rectangle { radius: 14; color: view.app.sidebar; border.color: view.app.divider }
-        contentItem: ColumnLayout {
-            spacing: 8
-            Label { text: "React to message"; color: view.app.ink; font.weight: Font.DemiBold }
-            GridLayout {
-                columns: 3
-                Layout.fillWidth: true
-                Repeater {
-                    model: view.choices
-                    Chip {
-                        required property string modelData
-                        Layout.fillWidth: true
-                        text: modelData
-                        Accessible.name: "React " + modelData
-                        base: modelData === view.currentReaction ? view.app.tone : view.app.raised
-                        onClicked: {
-                            view.react(modelData === view.currentReaction ? "" : modelData)
-                            picker.close()
-                        }
-                    }
-                }
-            }
-            Chip { text: "Done"; Layout.alignment: Qt.AlignRight; onClicked: picker.close() }
-        }
-    }
 }

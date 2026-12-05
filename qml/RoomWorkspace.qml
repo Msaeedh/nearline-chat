@@ -427,11 +427,8 @@ Item {
                                 Layout.fillWidth: true
                                 app: view.app
                                 message: message.modelData
-                                canReact: message.modelData.kind === "room-text"
-                                          && !!view.relay.messageActivitySupported && view.relay.state === "online"
-                                          && !!message.modelData.messageId
-                                          && (!message.modelData.outgoing || message.modelData.delivery === "accepted")
-                                onReact: emoji => view.relay.setMessageReaction(message.modelData.messageId, emoji, true)
+                                reactionEntry: message.modelData.kind === "room-text" && !!message.modelData.messageId
+                                onReactionRequested: view.app.openMessageReaction(true, message.modelData.messageId)
                             }
                         }
                     }

@@ -98,6 +98,12 @@ Room creation and calls require the relay to be [updated and configured](docs/re
 
 See the [feature brainstorm and scope decisions](docs/feature-notes.md).
 
+## v0.6.4: Local rooms, reactions and Nearby delivery
+
+- **Local room hosting:** the selected private network can use a backup port if the default is occupied. Nearline remembers the working endpoint for the last room. If the endpoint changes, share a fresh invite. Guests should update Nearline before opening an invite that uses a backup port.
+- **Reactions:** use the visible **React** control on a text message. The picker stays open when the chat refreshes, and closes when you change conversations. The same choice removes your reaction.
+- **Nearby delivery:** the desktop app protects its chat profile from concurrent portable copies. On Windows, quit older copies, including any in the tray, before opening the new one. Updated peers confirm delivery against the current running app, not just its saved identity. Legacy peers still work with their original protocol.
+
 ## v0.6.3: Nearby messaging and Shared Files
 
 - **Nearby discovery:** Nearline can confirm the direct connection when discovery packets arrive in only one direction. For the best results, update both devices. A network that blocks devices from reaching each other still cannot carry local messages.

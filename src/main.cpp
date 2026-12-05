@@ -10,6 +10,10 @@
 #include "voiceclient.h"
 
 #include <QCoreApplication>
+#include <QDebug>
+#include <QDir>
+#include <QLockFile>
+#include <QStandardPaths>
 #include <QFile>
 #include <QGuiApplication>
 #include <QImage>
@@ -27,6 +31,7 @@
 #include <QApplication>
 #include <QIcon>
 #include <QMenu>
+#include <QMessageBox>
 #include <QPainter>
 #include <QSystemTrayIcon>
 #endif
@@ -65,6 +70,30 @@ int main(int argc, char **argv) {
     QCoreApplication::setApplicationName(capture || smoke
         ? QStringLiteral("NearlineChatPreview") : QStringLiteral("NearlineChat"));
     QCoreApplication::setApplicationVersion(QStringLiteral(NEARLINE_APP_VERSION));
+#if !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
+    // All portable copies under one OS user share the persisted Nearby
+    // identity and chat files, so only one live desktop owner is safe.
+    std::unique_ptr<QLockFile> profileOwner;
+    if (!(capture || smoke)) {
+        const auto dataPath = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+        if (!dataPath.isEmpty() && QDir().mkpath(dataPath)) {
+            profileOwner = std::make_unique<QLockFile>(QDir(dataPath).filePath(QStringLiteral("nearline-desktop.lock")));
+            profileOwner->setStaleLockTime(0);
+        }
+        if (!profileOwner || !profileOwner->tryLock(0)) {
+            const bool busy = profileOwner && profileOwner->error() == QLockFile::LockFailedError;
+            const auto reason = busy
+                ? QObject::tr("Nearline is already open for this user. Use that window, or quit Nearline from the system tray before opening another copy.")
+                : QObject::tr("Nearline could not open the local profile for safe writing.");
+#ifdef Q_OS_WIN
+            QMessageBox::information(nullptr, QObject::tr("Nearline Chat"), reason);
+#else
+            qWarning().noquote() << reason;
+#endif
+            return busy ? 6 : 7;
+        }
+    }
+#endif
     QQuickStyle::setStyle(QStringLiteral("Basic"));
 
     PeerHub::DiscoveryOptions options;

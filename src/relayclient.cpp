@@ -152,7 +152,7 @@ bool RelayClient::connectToRelay(const QUrl &url, const QString &room, const QSt
 
 bool RelayClient::deviceHosted() const {
     return PrivateHost::address(endpoint_) || (allowLoopbackHttp_
-        && endpoint_.scheme() == QStringLiteral("http") && endpoint_.port() == PrivateHost::port
+        && endpoint_.scheme() == QStringLiteral("http") && PrivateHost::allowedPort(endpoint_.port())
         && QHostAddress(endpoint_.host()).isLoopback());
 }
 

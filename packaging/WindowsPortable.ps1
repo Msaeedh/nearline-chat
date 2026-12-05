@@ -15,14 +15,14 @@ if (Test-Path $stage) { throw 'Use a fresh build directory or remove the previou
 
 & cmake -S $root -B $build -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_PREFIX_PATH=$qt" -DBUILD_TESTING=ON
 if ($LASTEXITCODE) { throw 'Configure failed' }
-& cmake --build $build --config Release --target NearlineChat NearlinePeerTest NearlineChatHistoryTest NearlineDeviceProtocolTest NearlineDeviceHostTest --parallel
+& cmake --build $build --config Release --target NearlineChat NearlinePeerTest NearlineChatHistoryTest NearlineDeviceProtocolTest NearlineDeviceHostTest NearlineReactionPickerTest --parallel
 if ($LASTEXITCODE) { throw 'Build failed' }
 $testPath = $env:PATH
 $testStderr = $env:QT_FORCE_STDERR_LOGGING
 try {
     $env:PATH = "$(Join-Path $qt 'bin');$testPath"
     $env:QT_FORCE_STDERR_LOGGING = '1'
-    & ctest --test-dir $build -C Release --output-on-failure -R '^nearline-(peer-exchange|peer-one-way-discovery|chat-history|device-protocol|device-host-reconnect)$'
+    & ctest --test-dir $build -C Release --output-on-failure -R '^nearline-(peer-exchange|peer-one-way-discovery|chat-history|device-protocol|device-host-reconnect|qml-reaction-picker)$'
     if ($LASTEXITCODE) { throw 'Nearby messaging, room protocol, or history regression check failed' }
 } finally {
     $env:PATH = $testPath
@@ -33,6 +33,11 @@ if ($binaries.Count -ne 1) { throw "Expected one NearlineChat.exe, found $($bina
 New-Item -ItemType Directory -Force -Path $stage, $OutputDirectory | Out-Null
 $exe = Join-Path $stage 'NearlineChat.exe'
 Copy-Item $binaries[0].FullName $exe
+if ($Version -match '^v(\d+\.\d+\.\d+)$') {
+    $expectedVersion = $Matches[1]
+    $actualVersion = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($exe).ProductVersion
+    if ($actualVersion -ne $expectedVersion) { throw "Packaged Windows build says $actualVersion, expected $expectedVersion" }
+}
 & (Join-Path $qt 'bin/windeployqt.exe') --release --no-compiler-runtime --qmldir (Join-Path $root 'qml') $exe
 if ($LASTEXITCODE) { throw 'windeployqt failed' }
 

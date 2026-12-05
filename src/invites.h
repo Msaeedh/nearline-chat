@@ -19,6 +19,7 @@ public:
     Q_INVOKABLE QString makeInvite(const QUrl &address, const QString &room, const QString &key,
                                     const QString &title) const;
     Q_INVOKABLE QVariantMap parseInvite(const QString &invite) const;
+    Q_INVOKABLE bool validDeviceHostAddress(const QUrl &address) const;
     Q_INVOKABLE QUrl qrImage(const QString &invite) const;
     Q_INVOKABLE QString takePendingInvite();
     Q_INVOKABLE QString clipboardInvite() const;
