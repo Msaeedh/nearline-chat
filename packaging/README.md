@@ -1,12 +1,12 @@
 # Nearline Chat release packaging
 
-The **Package Nearline Chat** workflow builds both platforms. A manual run builds test artifacts without publishing. On the stable channel, a version bump on `master` also builds a candidate only.
+The **Package Nearline Chat** workflow builds both platforms. A manual run builds test artifacts without publishing. On the stable channel, a version bump on `master` builds a candidate unless the same version is explicitly named in `publish-version.txt`. A manual run still never publishes.
 
 ## Publish a release from tested packages
 
 1. Write the release notes by hand in `docs/releases/vX.Y.Z.md`: changes for that version, relevant install or upgrade notes, and known limitations. Publishing must use that text, not generated notes.
 2. Keep the same version in `CMakeLists.txt` and [release-version.txt](release-version.txt). Verify the Windows regression and portable startup checks and the exact Android APK install-and-launch check.
-3. Reuse those tested bytes when publishing a GitHub release at the verified build commit. Check both SHA-256 files, include exact download and pipeline links, and preserve older tags and assets. The Android package is debug-signed; do not describe it as permanently signed or promise in-place upgrades.
+3. To authorize a stable release on push, explicitly set `publish-version.txt` to match the new release version. Publication then uses the tested bytes at the verified build commit and refuses to replace an existing release. Check both SHA-256 files, include exact download and pipeline links, and preserve older tags and assets. The Android package is debug-signed; do not describe it as permanently signed or promise in-place upgrades.
 4. To publish an explicitly prerelease build on push, select the [preview channel](release-channel.txt) and bump the CMake and release version together. The workflow requires the handwritten note and attaches it as written.
 
 ## Windows x64 portable ZIP

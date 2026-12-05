@@ -134,6 +134,14 @@ Room creation and calls require the relay to be [updated and configured](docs/re
 
 See the [feature brainstorm and scope decisions](docs/feature-notes.md).
 
+## v1.1.0: File drop and shared-file cleanup
+
+- **Drop to attach on Windows.** Open a private conversation in Nearby or from a room's People tab, drop one local file into the chat, check the filename and recipient, then select **Send**. Nothing is sent or replaced on drop. You can also use **Ctrl+O** on Windows to choose a file. On Android, use the attachment button. Room-wide chat is not a file-drop target.
+- **Remove a shared listing.** In your Shared Files list, choose **Remove from sharing** to stop offering a file. The original file and copies already downloaded by others stay untouched. If a reader tries to download a file that has been moved or deleted, Nearline reports it and removes the unavailable listing. Temporary access errors are not treated as deletions.
+- **Connection and microphone recovery.** Nearby can recheck previously verified links after wake. Android can request microphone access after permission is reset, and room voice notes can take users to the device's microphone settings.
+
+[Run the Nearby, room and file-sharing checks on two devices](docs/nearby-checklist.md) · [Internet relay options and limitations](docs/relay-options.md)
+
 ## v0.6.5: Chat controls and room setup
 
 - **Message actions:** Long-press on mobile or right-click on desktop for Copy, Save file, reactions, and your message’s read receipts. A single check means sent; a double check means seen. Voice notes have compact play/pause and stop/reset controls, plus a ⋮ menu.
@@ -358,6 +366,14 @@ If CMake can’t locate Qt, set `CMAKE_PREFIX_PATH` to the Qt installation for y
 - سه حالت **Light**، **Dark** و **Hacker Dark**، سه پالت رنگ، اندازهٔ متن و تنظیم ارسال با Enter. تاریخچه روی دستگاه ذخیره می‌شود.
 
 [ایده‌ها و تصمیم‌های طراحی](docs/feature-notes.md)
+
+#### v1.1.0: کشیدن فایل و پاک‌سازی فهرست اشتراک‌گذاری
+
+- در ویندوز، در **Nearby** یا از بخش **People** یک گفت‌وگوی خصوصی باز کنید و یک فایل محلی را روی چت بکشید. نام فایل و گیرنده را بررسی کنید و **Send** را بزنید. کشیدن فایل به‌تنهایی چیزی نمی‌فرستد و پیش‌نویس قبلی را جایگزین نمی‌کند. برای انتخاب فایل در ویندوز می‌توانید **Ctrl+O** را هم بزنید. در اندروید از دکمهٔ پیوست استفاده کنید. گفت‌وگوی گروهی room مقصد کشیدن فایل نیست.
+- برای توقف اشتراک‌گذاری، فایل را از فهرست **Shared Files** حذف کنید. اصل فایل و نسخه‌هایی که افراد قبلاً دریافت کرده‌اند دست‌نخورده می‌مانند. اگر پس از جابه‌جایی یا حذف اصل فایل کسی بخواهد آن را بگیرد، Nearline به درخواست‌کننده اطلاع می‌دهد و مورد ناموجود را از فهرست حذف می‌کند. خطای موقت دسترسی به معنی حذف فایل نیست.
+- **Nearby** پس از بازگشت از حالت تعلیق می‌تواند ارتباط‌های محلیِ قبلاً تأییدشده را دوباره بررسی کند. اگر اندروید مجوز میکروفون را بازنشانی کند، برنامه می‌تواند دوباره درخواست مجوز بدهد. برای پیام صوتی room هم میان‌بر تنظیمات میکروفون در دسترس است.
+
+[چک‌لیست آزمون با گوشی و کامپیوتر](docs/nearby-checklist.md) · [گزینه‌های رله و محدودیت‌ها](docs/relay-options.md)
 
 #### v0.6.5: کنترل چت و راه‌اندازی room
 

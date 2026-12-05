@@ -24,7 +24,7 @@
             <key>CFBundleTypeRole</key>
             <string>Viewer</string>
             <key>CFBundleURLName</key>
-            <string>com.saeed.nearlinechat.invite</string>
+            <string>${MACOSX_BUNDLE_GUI_IDENTIFIER}.invite</string>
             <key>CFBundleURLSchemes</key>
             <array><string>nearline</string></array>
         </dict>

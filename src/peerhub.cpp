@@ -229,8 +229,10 @@ void PeerHub::setActive(bool active) {
             peer.lastProbeAt = -1;
             peer.routeObservedAt = -1;
             peer.proofAt = -1;
+            peer.recoveryUntil = -1;
             peer.verifiedAddress.clear();
             peer.probeFailures = 0;
+            peer.deliveryFailures = 0;
             peer.routeOffset = peer.probeRouteOffset = 0;
         }
         emit peersChanged();
@@ -305,6 +307,7 @@ void PeerHub::refresh() {
     expirePeers();
     broadcast();
     probeKnownPeers();
+    flushQueuedText();
     emit statusTextChanged();
 }
 
@@ -385,6 +388,7 @@ bool PeerHub::deleteSelectedChat() {
     if (it == peers_.end() || (options_.savePreferences && options_.saveHistory && !history_.clear(peerId))) return false;
     for (const auto &row : std::as_const(it->messages)) removeAttachmentBytes(row);
     it->messages.clear();
+    it->deliveryFailures = 0;
     it->retainedChat = false;
     it->discardedIncoming.clear();
     if (auto socket = textFlights_.take(peerId)) {
@@ -407,12 +411,14 @@ bool PeerHub::clearSelectedChat() {
     it->retainedChat = true;
     for (const auto &row : std::as_const(it->messages)) removeAttachmentBytes(row);
     it->messages.clear();
+    it->deliveryFailures = 0;
     if (auto socket = textFlights_.take(peerId)) {
         socket->abort();
         socket->deleteLater();
     }
     emit messagesChanged();
     emit peersChanged();
+    emit statusTextChanged();
     return true;
 }
 
@@ -434,6 +440,7 @@ QString PeerHub::statusText() const {
     const auto it = peers_.constFind(selected_);
     if (it != peers_.cend()) {
         if (!it->online) return tr("This person is offline.");
+        if (it->deliveryFailures >= 2) return tr("Nearby device found, but it hasn’t confirmed delivery. The queued message will retry.");
         if (!routeReady(*it)) return it->probeFailures < 2 ? tr("Nearby device found. Checking the direct connection…")
             : tr("Nearby device found, but the direct connection is blocked. Check Wi-Fi isolation and firewall.");
         return tr("Direct chat · Local network");
@@ -536,7 +543,7 @@ bool PeerHub::observePeer(const QJsonObject &json, const QHostAddress &sender,
     const bool sessionAcks = !token.isEmpty() && json.value("sessionAcks").toBool();
     if (!isId(candidate) || candidate == id_ || port <= 0 || port > 65535) return false;
     auto found = peers_.find(candidate);
-    if (found != peers_.end() && found->online && found->sessionAcks) {
+    if (found != peers_.end() && (found->online || clock_.elapsed() < found->recoveryUntil) && found->sessionAcks) {
         // An older portable copy can share the identity with the newer
         // foreground app, but it may not displace a live upgraded session.
         if (!sessionAcks) return false;
@@ -590,8 +597,10 @@ bool PeerHub::observePeer(const QJsonObject &json, const QHostAddress &sender,
         const auto probe = probeFlights_.take(candidate);
         if (probe) { probe->abort(); probe->deleteLater(); }
         found->proofAt = -1;
+        found->recoveryUntil = -1;
         found->lastProbeAt = -1;
         found->probeFailures = 0;
+        found->deliveryFailures = 0;
         found->verifiedAddress.clear();
     }
     if (sessionChanged) {
@@ -680,7 +689,7 @@ void PeerHub::probeKnownPeers() {
         if (probeFlights_.size() >= kMaxProbeFlights) return;
         auto peer = peers_.find(peerId);
         if (peer == peers_.end() || peer->probeToken.isEmpty() || peer->routes.isEmpty()
-            || now - peer->routeObservedAt > options_.expiryMs * 3LL
+            || (now - peer->routeObservedAt > options_.expiryMs * 3LL && now >= peer->recoveryUntil)
             || probeFlights_.value(peerId) || (peer->lastProbeAt >= 0 && now - peer->lastProbeAt < interval)) continue;
         auto choices = peer->routes.keys();
         std::sort(choices.begin(), choices.end(), [](const auto &a, const auto &b) {
@@ -697,7 +706,8 @@ void PeerHub::probeKnownPeers() {
 
 void PeerHub::probePeer(const QString &peerId, const QHostAddress &address, quint16 port,
                         const QHostAddress &source, const QString &token) {
-    if (!port || source.isNull() || !localAddress(address)) return;
+    const auto local = linkSource(address, 0, source);
+    if (!port || local.isNull()) return;
     auto *socket = new QTcpSocket(this);
     socket->setProxy(QNetworkProxy::NoProxy);
     socket->setReadBufferSize(kMaxTextFrame + 2);
@@ -722,6 +732,7 @@ void PeerHub::probePeer(const QString &peerId, const QHostAddress &address, quin
                 peer->port = port;
                 peer->verifiedAddress = address;
                 peer->proofAt = peer->seen = peer->routeObservedAt = clock_.elapsed();
+                peer->recoveryUntil = -1;
                 peer->probeFailures = 0;
                 peer->probeRouteOffset = 0;
                 peer->sources.insert(address);
@@ -763,26 +774,54 @@ void PeerHub::probePeer(const QString &peerId, const QHostAddress &address, quin
         if (error != QAbstractSocket::RemoteHostClosedError) closed();
     });
     QTimer::singleShot(kProbeTimeoutMs, socket, [finish] { finish(false); });
-    if (!socket->bind(source, 0, QAbstractSocket::DontShareAddress)) { finish(false); return; }
+    if (!socket->bind(local, 0, QAbstractSocket::DontShareAddress)) { finish(false); return; }
     socket->connectToHost(address, port);
 }
 
 void PeerHub::expirePeers() {
     bool changed = false;
+    const auto now = clock_.elapsed();
     for (auto &peer : peers_) {
-        if (peer.online && clock_.elapsed() - peer.seen >= options_.expiryMs) {
+        if (peer.online && now - peer.seen >= options_.expiryMs) {
             peer.online = false;
+            const auto priorAddress = peer.verifiedAddress;
+            const auto priorPort = peer.routes.value(priorAddress);
+            // After a short suspend or Wi-Fi interruption, UDP may still
+            // be filtered while the direct socket route works. Keep only the
+            // recently challenge-verified endpoint, and show it as offline
+            // until that same running peer answers a fresh challenge.
+            const auto deadline = peer.proofAt + options_.expiryMs * 6LL;
+            const auto local = peer.sessionAcks && peer.proofAt >= 0 && priorPort && now < deadline
+                ? linkSource(priorAddress, 0, peer.localRoutes.value(priorAddress)) : QHostAddress{};
             peer.routes.clear();
             peer.discoveryRoutes.clear();
             peer.localRoutes.clear();
+            peer.sources.clear();
+            peer.recoveryUntil = -1;
+            if (!local.isNull()) {
+                peer.routes.insert(priorAddress, priorPort);
+                peer.localRoutes.insert(priorAddress, local);
+                peer.recoveryUntil = deadline;
+            } else {
+                peer.routeObservedAt = -1;
+            }
             peer.lastProbeAt = -1;
-            peer.routeObservedAt = -1;
             peer.proofAt = -1;
             peer.verifiedAddress.clear();
             peer.probeFailures = 0;
             peer.routeOffset = peer.probeRouteOffset = 0;
             changed = true;
             emit peerPresenceChanged(peer.name, false);
+        } else if (!peer.online && peer.recoveryUntil >= 0 && now >= peer.recoveryUntil) {
+            // Do not retain a stale address or carry it across networks.
+            // A newly observed route can still be learned from discovery.
+            peer.recoveryUntil = -1;
+            if (now - peer.routeObservedAt >= options_.expiryMs * 3LL) {
+                peer.routes.clear();
+                peer.localRoutes.clear();
+                peer.discoveryRoutes.clear();
+                peer.sources.clear();
+            }
         }
     }
     if (changed) {
@@ -1285,8 +1324,7 @@ bool PeerHub::transmit(const QString &peerId, const QString &messageId, const QV
         }
     }
     if (!port || !peer->sources.contains(address)) return false;
-    auto source = peer->localRoutes.value(address);
-    if (source.isNull()) source = linkSource(address);
+    const auto source = linkSource(address, 0, peer->localRoutes.value(address));
     if (source.isNull()) return false;
 
     auto *socket = new QTcpSocket(this);
@@ -1320,18 +1358,27 @@ bool PeerHub::transmit(const QString &peerId, const QString &messageId, const QV
             textFlights_.remove(peerId);
             if (accepted) {
                 auto peer = peers_.find(peerId);
+                const bool clearedWarning = !interaction && peer != peers_.end() && peer->deliveryFailures >= 2;
                 if (peer != peers_.end()) {
-                    if (peer->routes.value(address) == port) {
+                    if (!interaction) peer->deliveryFailures = 0;
+                    if (peer->online && peer->routes.value(address) == port) {
                         peer->address = address;
                         peer->port = port;
+                        peer->seen = clock_.elapsed();
                     }
                     peer->routeOffset = 0;
-                    peer->seen = clock_.elapsed();
                 }
                 if (interaction) acknowledgeInteraction(peerId, messageId);
                 else updateDelivery(peerId, messageId, "sent");
+                if (clearedWarning && peerId == selected_) emit statusTextChanged();
                 QTimer::singleShot(0, this, &PeerHub::flushQueuedText);
             } else if (active_) {
+                auto peer = peers_.find(peerId);
+                if (!interaction && peer != peers_.end() && peer->online) {
+                    const bool warn = peer->deliveryFailures == 1;
+                    peer->deliveryFailures = qMin(2, peer->deliveryFailures + 1);
+                    if (warn && peerId == selected_) emit statusTextChanged();
+                }
                 qCDebug(nearbyDelivery) << "Nearby outbound operation remains queued; close before acknowledgement."
                                        << socket->error();
             }

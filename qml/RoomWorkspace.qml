@@ -473,6 +473,14 @@ Item {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
         }
+        Pill {
+            objectName: "roomMicrophoneSettingsButton"
+            visible: view.inRoom && !view.showingPeople && view.voiceDraftRoom.length > 0
+                     && view.voiceDraftRoom === view.roomId && attachments.microphoneNeedsSettings
+            text: "Open microphone settings"
+            Layout.fillWidth: true
+            onClicked: attachments.openMicrophoneSettings()
+        }
         RowLayout {
             visible: view.inRoom && !view.showingPeople && (view.canRecordRoomVoice || view.voiceDraftRoom.length > 0)
             Layout.fillWidth: true
@@ -514,6 +522,12 @@ Item {
                     else view.sendNotice = "Could not send this voice note."
                 }
             }
+        }
+        Quiet {
+            visible: !view.app.handheld && view.inRoom && !view.showingPeople && view.relay.roomChatSupported
+            text: "To attach a file, open People and choose a direct chat."
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
         }
         RowLayout {
             visible: view.inRoom && !view.showingPeople && view.relay.roomChatSupported

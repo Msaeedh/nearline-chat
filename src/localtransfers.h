@@ -15,6 +15,8 @@ class LocalTransfers final : public QObject {
     Q_PROPERTY(QVariantList shares READ shares NOTIFY changed)
     Q_PROPERTY(QVariantList remoteShares READ remoteShares NOTIFY changed)
     Q_PROPERTY(QString message READ message NOTIFY changed)
+    Q_PROPERTY(QString remoteMessage READ remoteMessage NOTIFY changed)
+    Q_PROPERTY(QString remotePeer READ remotePeer NOTIFY changed)
 public:
     explicit LocalTransfers(PeerHub *hub, const QString &directory = {}, bool persist = true, QObject *parent = nullptr);
     ~LocalTransfers() override;
@@ -23,6 +25,8 @@ public:
     QVariantList shares() const;
     QVariantList remoteShares() const { return remote_; }
     QString message() const { return message_; }
+    QString remoteMessage() const { return remoteMessage_; }
+    QString remotePeer() const { return remotePeer_; }
 
     Q_INVOKABLE QVariantMap draft(const QUrl &file) const;
     Q_INVOKABLE bool offer(const QString &peerId, const QUrl &file);
@@ -52,13 +56,16 @@ private:
     void finish(Job *job, const QString &status, bool abort = false);
     void notify(const QString &status);
     bool beginReceive(Job *job);
+    bool eraseShare(const QString &id);
+    void forgetRemoteShare(const QString &id);
     void persist();
     QJsonObject manifest() const;
     QString storedFile(const QString &id, const QString &name = {}) const;
 
     PeerHub *const hub_;
     QTcpServer server_;
-    QString directory_, message_, remotePeer_;
+    QString directory_, message_, remotePeer_, remoteMessage_;
+    quint64 remoteGeneration_ = 0;
     bool persist_;
     QList<Job*> jobs_;
     QVariantList shares_, remote_, downloads_, recent_;

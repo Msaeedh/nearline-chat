@@ -1,5 +1,12 @@
 # Nearline Chat changelog
 
+## 1.1.0
+
+- Desktop file drop stages a local file in a private conversation; it never sends or replaces an existing draft on its own. Use Ctrl+O to open the file picker with the keyboard.
+- Shared Files can remove an advertised entry without deleting its original. Download requests for vanished files return a useful message and remove the obsolete entry.
+- Nearby rechecks recent verified routes after gaps in presence. Room voice notes can take users to microphone settings, and Android permission resets are recoverable.
+- See the [release notes](docs/releases/v1.1.0.md) and [physical-device verification checklist](docs/nearby-checklist.md).
+
 ## 1.0.0
 
 First official release line for Windows x64 and Android ARM64. For earlier builds, see the [README release history](README.md#downloads-and-release-history).

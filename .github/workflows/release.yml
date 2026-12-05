@@ -3,7 +3,7 @@ name: Package Nearline Chat
 on:
   push:
     branches: [master]
-    paths: ['packaging/release-version.txt', 'packaging/release-channel.txt']
+    paths: ['packaging/release-version.txt', 'packaging/release-channel.txt', 'packaging/publish-version.txt']
   workflow_dispatch:
 
 permissions:
@@ -40,10 +40,17 @@ jobs:
             channel="$(cat packaging/release-channel.txt)"
           fi
           case "$channel" in preview|stable) ;; *) echo "Invalid release channel" >&2; exit 2 ;; esac
-          if [[ "$GITHUB_REF" == refs/heads/master && "$GITHUB_EVENT_NAME" == push && "$channel" == preview ]]; then
-            label="$(cat packaging/release-version.txt)"
-            release_event=true
-            release_kind=preview
+          if [[ "$GITHUB_REF" == refs/heads/master && "$GITHUB_EVENT_NAME" == push ]]; then
+            requested="$(cat packaging/release-version.txt)"
+            if [[ "$channel" == preview ]]; then
+              label="$requested"
+              release_event=true
+              release_kind=preview
+            elif [[ -f packaging/publish-version.txt && "$(cat packaging/publish-version.txt)" == "$requested" ]]; then
+              label="$requested"
+              release_event=true
+              release_kind=stable
+            fi
           fi
           if [[ "$channel" == stable && "$release_event" == false ]]; then
             if [[ "v$core" != "$(cat packaging/release-version.txt)" ]]; then
@@ -195,8 +202,8 @@ jobs:
           if-no-files-found: error
           retention-days: 10
 
-  publish-preview:
-    if: ${{ !cancelled() && needs.version.outputs.release_kind == 'preview' && needs.android.result == 'success' && needs.windows.result == 'success' }}
+  publish-release:
+    if: ${{ !cancelled() && (needs.version.outputs.release_kind == 'preview' || needs.version.outputs.release_kind == 'stable') && needs.android.result == 'success' && needs.windows.result == 'success' }}
     needs: [version, android, windows]
     runs-on: ubuntu-24.04
     concurrency:
@@ -216,13 +223,14 @@ jobs:
         with:
           name: nearline-windows
           path: packages
-      - name: Publish the verified preview only
+      - name: Publish verified packages with the handwritten notes
         shell: bash
         working-directory: packages
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION_LABEL: ${{ needs.version.outputs.label }}
+          RELEASE_KIND: ${{ needs.version.outputs.release_kind }}
         run: |
           set -euo pipefail
           android="NearlineChat-$VERSION_LABEL-android-arm64-preview.apk"
@@ -230,8 +238,17 @@ jobs:
           sha256sum --strict --check "$android.sha256" "$windows.sha256"
           assets=("$android" "$android.sha256" "$windows" "$windows.sha256")
           if gh release view "$VERSION_LABEL" >/dev/null 2>&1; then
-            echo "Release $VERSION_LABEL already exists; leaving it unchanged."
+            tagged_sha="$(gh api "repos/$GH_REPO/commits/$VERSION_LABEL" --jq .sha)"
+            [[ "$tagged_sha" == "$GITHUB_SHA" ]] || { echo "A release already exists for a different commit."; exit 1; }
+            echo "Release $VERSION_LABEL already exists at this commit; leaving it unchanged."
             exit 0
+          fi
+          if [[ "$RELEASE_KIND" == stable ]]; then
+            current="$(gh release view --json tagName --jq .tagName 2>/dev/null || true)"
+            if [[ "$current" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$current" != "$VERSION_LABEL" ]]; then
+              newest="$(printf '%s\n' "$current" "$VERSION_LABEL" | sort -V | tail -n 1)"
+              [[ "$newest" == "$VERSION_LABEL" ]] || { echo "Stable version must be newer than $current."; exit 1; }
+            fi
           fi
           ref_count="$(gh api "repos/$GH_REPO/git/matching-refs/tags/$VERSION_LABEL" --jq "[.[] | select(.ref == \"refs/tags/$VERSION_LABEL\")] | length")"
           options=(--target "$GITHUB_SHA")
@@ -242,5 +259,11 @@ jobs:
           fi
           notes="$GITHUB_WORKSPACE/docs/releases/$VERSION_LABEL.md"
           test -s "$notes"
-          gh release create "$VERSION_LABEL" "${assets[@]}" "${options[@]}" --prerelease \
-            --title "Nearline Chat $VERSION_LABEL Preview" --notes-file "$notes"
+          title="Nearline Chat $VERSION_LABEL"
+          case "$RELEASE_KIND" in
+            preview) options+=(--prerelease); title+=" Preview" ;;
+            stable) options+=(--latest) ;;
+            *) echo "Unexpected release type." >&2; exit 1 ;;
+          esac
+          gh release create "$VERSION_LABEL" "${assets[@]}" "${options[@]}" \
+            --title "$title" --notes-file "$notes"

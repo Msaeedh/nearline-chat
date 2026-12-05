@@ -18,8 +18,6 @@ public final class NearlineActivity extends QtActivity {
     private static volatile boolean nearbyMulticastRequested;
     private WifiManager.MulticastLock nearbyMulticastLock;
     private static final int MICROPHONE_REQUEST_CODE = 0x4E73;
-    private static final String MICROPHONE_PREFS = "nearline-permissions";
-    private static final String MICROPHONE_ASKED = "microphone-asked";
     private long microphoneRequest;
     private static native void microphonePermissionResult(long request, int result);
     private static final AtomicReference<NearlineActivity> resumed = new AtomicReference<>();
@@ -207,12 +205,10 @@ public final class NearlineActivity extends QtActivity {
             microphonePermissionResult(request, 0);
             return;
         }
-        final boolean asked = getSharedPreferences(MICROPHONE_PREFS, MODE_PRIVATE)
-            .getBoolean(MICROPHONE_ASKED, false);
-        if (asked && !shouldShowRequestPermissionRationale(permission)) {
-            microphonePermissionResult(request, 2); // system settings required
-            return;
-        }
+        // A previous prompt is not permanent state: Android can expire a
+        // one-time grant or auto-reset permissions. Let the OS decide whether
+        // to show the prompt, then distinguish a retryable denial from a
+        // Settings-only denial using the actual result.
         microphoneRequest = request;
         try {
             requestPermissions(new String[]{permission}, MICROPHONE_REQUEST_CODE);
@@ -231,11 +227,11 @@ public final class NearlineActivity extends QtActivity {
         final long request = microphoneRequest;
         microphoneRequest = 0;
         if (request == 0) return;
-        if (grants.length == 0) {
+        if (permissions == null || grants == null || permissions.length != 1
+                || grants.length != 1 || !Manifest.permission.RECORD_AUDIO.equals(permissions[0])) {
             microphonePermissionResult(request, 3);
             return;
         }
-        getSharedPreferences(MICROPHONE_PREFS, MODE_PRIVATE).edit().putBoolean(MICROPHONE_ASKED, true).apply();
         final boolean granted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
         final boolean canAskAgain = shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO);
         microphonePermissionResult(request, granted ? 0 : canAskAgain ? 1 : 2);

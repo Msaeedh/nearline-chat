@@ -103,6 +103,17 @@ void Attachments::dismissStatus() {
     if (statusDismissible()) notice({});
 }
 
+bool Attachments::isLocalDropFile(const QUrl &url) const {
+    // Drop targets only accept a regular file from this computer. Do not feed
+    // URLs, UNC shares, folders or special filesystem entries into readBounded.
+    const auto path = url.toLocalFile();
+    if (!url.isLocalFile() || !url.host().isEmpty() || url.hasQuery() || url.hasFragment()
+        || path.startsWith(QStringLiteral("//")) || path.startsWith(QStringLiteral("\\\\")) || !QDir::isAbsolutePath(path))
+        return false;
+    const QFileInfo file(path);
+    return file.isFile() && file.isReadable();
+}
+
 QVariantMap Attachments::prepareFile(const QUrl &url) {
     const auto path = filePath(url);
     const auto bytes = path.isEmpty() ? QByteArray{} : readBounded(path);

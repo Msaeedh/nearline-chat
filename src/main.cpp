@@ -15,6 +15,8 @@
 #include <QElapsedTimer>
 #include <QDebug>
 #include <QDir>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QLockFile>
 #include <QLocalServer>
 #include <QLocalSocket>
@@ -24,6 +26,7 @@
 #include <QImage>
 #include <QInputMethodEvent>
 #include <QMetaEnum>
+#include <QMimeData>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
@@ -164,7 +167,8 @@ int main(int argc, char **argv) {
     const bool capture = captureArg >= 0;
     const bool smoke = args.contains(QStringLiteral("--smoke"));
     const bool profilePreview = capture && args.contains(QStringLiteral("--profile-preview"));
-    const bool roomPreview = (capture || smoke) && args.contains(QStringLiteral("--room-preview"));
+    const bool fileDropPreview = smoke && args.contains(QStringLiteral("--file-drop-preview"));
+    const bool roomPreview = fileDropPreview || ((capture || smoke) && args.contains(QStringLiteral("--room-preview")));
     const bool invitePreview = (capture || smoke) && args.contains(QStringLiteral("--invite-preview"));
     QCoreApplication::setOrganizationName(QStringLiteral("SaeedSamples"));
     QCoreApplication::setApplicationName(capture || smoke
@@ -382,8 +386,11 @@ int main(int argc, char **argv) {
     window->setPersistentGraphics(false);
     window->setPersistentSceneGraph(false);
     QObject::connect(&app, &QGuiApplication::applicationStateChanged, window,
-        [window](Qt::ApplicationState state) {
+        [window, &mesh](Qt::ApplicationState state) {
             if (state == Qt::ApplicationActive) {
+                // A suspended event loop can resume after the presence lease
+                // has elapsed; immediately re-probe without unpausing Nearby.
+                mesh.refresh();
                 window->requestUpdate();
                 for (int delay : {50, 250}) QTimer::singleShot(delay, window, [window] {
                     if (QGuiApplication::applicationState() == Qt::ApplicationActive)
@@ -549,6 +556,130 @@ int main(int argc, char **argv) {
         });
         return app.exec();
     }
+    if (fileDropPreview) {
+        QTemporaryDir fixture;
+        const QByteArray contents("Nearline drag-and-drop regression\n");
+        const auto firstFile = fixture.filePath(QStringLiteral("first file.txt"));
+        const auto otherFile = fixture.filePath(QStringLiteral("other file.txt"));
+        for (const auto &path : {firstFile, otherFile}) {
+            QFile file(path);
+            if (!file.open(QIODevice::WriteOnly) || file.write(contents) != contents.size()) return 32;
+        }
+        LocalTransfers recipient(previewPeer.get(), fixture.filePath(QStringLiteral("received")), false);
+        RelayClient guest(true);
+        const auto findVisual = [&](auto &&self, QQuickItem *parent, const QString &name) -> QQuickItem * {
+            if (parent->objectName() == name) return parent;
+            for (auto *child : parent->childItems()) if (auto *item = self(self, child, name)) return item;
+            return nullptr;
+        };
+        const auto control = [&](const QString &name) { return findVisual(findVisual, window->contentItem(), name); };
+        const auto click = [&](const QString &name) {
+            auto *item = control(name);
+            return item && item->isVisible() && item->isEnabled() && QMetaObject::invokeMethod(item, "clicked");
+        };
+        const auto drop = [&](const QList<QUrl> &urls, Qt::DropActions actions = Qt::CopyAction) {
+            auto *target = control(QStringLiteral("conversationFileDrop"));
+            if (!target || !target->isVisible() || target->boundingRect().isEmpty()) return false;
+            const auto point = target->mapToScene(target->boundingRect().center());
+            QMimeData mime;
+            mime.setUrls(urls);
+            QDragLeaveEvent leave;
+            QCoreApplication::sendEvent(window, &leave);
+            QDragEnterEvent enter(point.toPoint(), actions, &mime, Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(window, &enter);
+            if (!enter.isAccepted()) return false;
+            QDropEvent event(point, actions, &mime, Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(window, &event);
+            return event.isAccepted() && event.dropAction() == Qt::CopyAction;
+        };
+        const auto draft = [&] { return window->property("fileDraft").toMap(); };
+        const auto peerId = [](const QVariantList &peers) {
+            for (const auto &entry : peers) {
+                const auto peer = entry.toMap();
+                if (peer.value("online").toBool()) return peer.value("id").toString();
+            }
+            return QString{};
+        };
+        const auto first = QUrl::fromLocalFile(firstFile), other = QUrl::fromLocalFile(otherFile);
+        int step = 0;
+        QTimer scenario;
+        scenario.setInterval(40);
+        QObject::connect(&scenario, &QTimer::timeout, &app, [&] {
+            auto fail = [&](QStringView what) {
+                qCritical().noquote() << "File-drop fixture:" << what;
+                app.exit(33);
+            };
+            auto *client = rooms.active();
+            if (step == 0) {
+                if (drop({first}) || !draft().isEmpty()) return fail(u"no selection accepted a file");
+                const auto selected = firstOnlinePeer(mesh);
+                if (selected.isEmpty() || !mesh.localTransferAvailable(selected)) return;
+                mesh.selectPeer(selected);
+                ++step;
+            } else if (step == 1) {
+                if (!window->property("canAttach").toBool()) return;
+                if (drop({QUrl(QStringLiteral("https://example.invalid/file"))})
+                    || drop({QUrl::fromLocalFile(fixture.path())})
+                    || drop({first, other})
+                    || drop({first}, Qt::MoveAction)
+                    || !draft().isEmpty()) return fail(u"an invalid, multiple, directory or move-only drop staged a file");
+                if (!drop({first}) || draft().value("name").toString() != QStringLiteral("first file.txt")
+                    || !draft().contains("localSource"))
+                    return fail(u"a Nearby drop did not stage the streamed file");
+                if (drop({other}) || draft().value("name").toString() != QStringLiteral("first file.txt")
+                    || !localTransfers.tasks().isEmpty() || !recipient.downloads().isEmpty())
+                    return fail(u"drop replaced a pending file or sent before confirmation");
+                if (!click(QStringLiteral("discardAttachmentButton")) || !draft().isEmpty()
+                    || !drop({first}) || !click(QStringLiteral("sendAttachmentButton")))
+                    return fail(u"could not explicitly discard and then send");
+                ++step;
+            } else if (step == 2) {
+                if (recipient.downloads().isEmpty()) return;
+                const auto id = recipient.downloads().first().toMap().value("id").toString();
+                QFile received(recipient.copyUrl(id).toLocalFile());
+                if (!received.open(QIODevice::ReadOnly) || received.readAll() != contents)
+                    return fail(u"Nearby recipient did not get matching bytes");
+                auto *drawer = window->findChild<QObject *>(QStringLiteral("localFilesSheet"));
+                if (drawer) QMetaObject::invokeMethod(drawer, "close");
+                if (!deviceHost.start(QStringLiteral("file-drop-fixture"))
+                    || !guest.connectToRelay(QUrl(deviceHost.address()), deviceHost.room(), deviceHost.key(),
+                                              QStringLiteral("File-drop guest"))
+                    || !QMetaObject::invokeMethod(window, "openRooms"))
+                    return fail(u"could not start the test room");
+                ++step;
+            } else if (step == 3) {
+                const auto member = peerId(client->peers());
+                const auto owner = peerId(guest.peers());
+                if (member.isEmpty() || owner.isEmpty()) return;
+                client->selectPeer(member);
+                guest.selectPeer(owner);
+                if (!window->setProperty("internetDirect", true))
+                    return fail(u"could not open a room direct message");
+                ++step;
+            } else if (step == 4) {
+                if (!window->property("canAttach").toBool()) return;
+                if (!drop({other}) || draft().value("name").toString() != QStringLiteral("other file.txt")
+                    || draft().contains("localSource") || !guest.messages().isEmpty())
+                    return fail(u"room direct drop did not stage the inline file without sending");
+                if (!click(QStringLiteral("sendAttachmentButton")))
+                    return fail(u"could not explicitly send the room direct file");
+                ++step;
+            } else if (step == 5 && !guest.messages().isEmpty()) {
+                const auto received = guest.messages().last().toMap();
+                if (received.value("kind").toString() != QStringLiteral("file")
+                    || received.value("name").toString() != QStringLiteral("other file.txt")
+                    || QByteArray::fromBase64(received.value("data").toString().toLatin1()) != contents)
+                    return fail(u"room recipient did not get matching file bytes");
+                app.exit(0);
+            }
+        });
+        scenario.start();
+        QTimer::singleShot(14000, &app, [&] {
+            qCritical("File drop fixture timed out at step %d", step);
+            app.exit(34);
+        });
+        return app.exec();
+    }
     if (roomPreview) {
         window->resize(420, 820);
         RelayClient guest(true);
@@ -657,6 +788,20 @@ int main(int argc, char **argv) {
                     || !control(QStringLiteral("createHostedRoomButton"))
                     || !control(QStringLiteral("createHostedRoomButton"))->isVisible()) {
                     qCritical("Connection cards did not open the corresponding host form");
+                    app.exit(12); return;
+                }
+                ++step;
+            } else if (step == 8) {
+                const auto *network = control(QStringLiteral("hostNetworkInput"));
+                const auto *chevron = control(QStringLiteral("privateNetworkChevron"));
+                if (!network || !chevron || !network->isVisible() || !chevron->isVisible()) return;
+                // The indicator must not depend on a font containing a chevron
+                // glyph. Keep both drawn strokes inside the selector.
+                const auto strokes = chevron->childItems();
+                if (strokes.size() != 2 || strokes[0]->rotation() * strokes[1]->rotation() >= 0
+                    || !network->mapRectToScene(network->boundingRect()).contains(
+                        chevron->mapRectToScene(chevron->boundingRect()))) {
+                    qCritical("The private-network selector has a missing or misaligned chevron");
                     app.exit(12); return;
                 }
                 app.exit(window->grabWindow().isNull() ? 12 : 0);

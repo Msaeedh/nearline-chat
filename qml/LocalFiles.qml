@@ -13,6 +13,9 @@ Popup {
     property string peerName: ""
     property var confirmDownload: null
     property var confirmDelete: null
+    property var confirmUnshare: null
+    readonly property string currentMessage: page === "remote"
+        ? (transferStore.remotePeer === peerId ? transferStore.remoteMessage : "") : transferStore.message
     readonly property bool compact: width < 500
     objectName: "localFilesSheet"
     font.family: appWindow.font.family
@@ -145,7 +148,7 @@ Popup {
         Caption {
             color: sheet.appWindow.hint
             text: sheet.page === "remote" ? "Download from this device on trusted Wi-Fi. Files over 100 MB ask you to confirm."
-                : sheet.page === "own" ? "Choose one or more files. Nearline lists the originals without copying them. Nearby peers on this trusted network can browse and download your selection."
+                : sheet.page === "own" ? "Choose files to share on this trusted network. Nearline lists the originals without copying them. Remove from sharing keeps the original file."
                 : sheet.page === "downloads" ? "Manage saved copies and download history separately."
                 : "Nearby transfers and approval requests. Pending sends can be canceled here."
         }
@@ -161,8 +164,9 @@ Popup {
             onClicked: Qt.openUrlExternally(sheet.transferStore.downloadsFolder())
         }
         Caption {
-            visible: !!sheet.transferStore.message
-            text: sheet.transferStore.message
+            visible: !!sheet.currentMessage
+            text: sheet.currentMessage
+            Accessible.role: Accessible.StaticText
         }
         Caption {
             visible: fileRows.count === 0
@@ -175,7 +179,7 @@ Popup {
             clip: true
             spacing: 6
             ScrollBar.vertical: ScrollBar {}
-            model: sheet.page === "remote" ? sheet.transferStore.remoteShares
+            model: sheet.page === "remote" ? (sheet.peerId === sheet.transferStore.remotePeer ? sheet.transferStore.remoteShares : [])
                  : sheet.page === "own" ? sheet.transferStore.shares
                  : sheet.page === "downloads" ? sheet.transferStore.downloads : sheet.transferStore.tasks
             delegate: Rectangle {
@@ -222,8 +226,12 @@ Popup {
                         }
                         FileAction {
                             visible: sheet.page === "own"
-                            text: "Stop sharing"
-                            onClicked: sheet.transferStore.removeShare(fileRow.modelData.id)
+                            objectName: "removeSharedFile"
+                            text: "Remove from sharing"
+                            onClicked: {
+                                sheet.confirmUnshare = {"id": fileRow.modelData.id, "name": fileRow.modelData.name}
+                                removeShareDialog.open()
+                            }
                         }
                         FileAction {
                             visible: sheet.page === "downloads"
@@ -283,8 +291,22 @@ Popup {
         }
         onAccepted: if (sheet.confirmDownload) {
             const item = sheet.confirmDownload
-            if (sheet.transferStore.download(item.peer, item.id, true)) sheet.page = "transfers"
+            sheet.transferStore.download(item.peer, item.id, true)
         }
+        onClosed: sheet.confirmDownload = null
+    }
+    FileConfirmation {
+        id: removeShareDialog
+        objectName: "removeShareConfirmation"
+        title: "Remove from sharing?"
+        contentItem: Label {
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            text: "Remove " + (sheet.confirmUnshare ? sheet.confirmUnshare.name : "this item")
+                  + " from your Shared Files? The original file stays on this device."
+        }
+        onAccepted: if (sheet.confirmUnshare) sheet.transferStore.removeShare(sheet.confirmUnshare.id)
+        onClosed: sheet.confirmUnshare = null
     }
     FileConfirmation {
         id: deleteFile

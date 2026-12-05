@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(NearlineChat VERSION 1.0.0 LANGUAGES CXX)
+project(NearlineChat VERSION 1.1.0 LANGUAGES CXX)
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network Multimedia QuickDialogs2)
 qt_standard_project_setup(REQUIRES 6.8)
@@ -96,6 +96,7 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
     endif()
     add_test(NAME nearline-peer-exchange COMMAND NearlinePeerTest)
     add_test(NAME nearline-peer-one-way-discovery COMMAND NearlinePeerTest --one-way-beacon)
+    add_test(NAME nearline-peer-resume-no-discovery COMMAND NearlinePeerTest --resume-no-discovery)
     add_test(NAME nearline-qml-quit-session COMMAND NearlineChat --smoke --quit-preview)
     set_tests_properties(nearline-qml-quit-session PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 15)
@@ -120,6 +121,10 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
     add_test(NAME nearline-qml-chat-scroll COMMAND NearlineChatScrollTest)
     set_tests_properties(nearline-qml-chat-scroll PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 15)
+    add_test(NAME nearline-qml-file-drop COMMAND NearlineChat --smoke --file-drop-preview)
+    set_tests_properties(nearline-qml-file-drop PROPERTIES TIMEOUT 20
+        RESOURCE_LOCK nearline-device-host-port
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
     add_test(NAME nearline-qml-invite-layout COMMAND NearlineChat --smoke --invite-preview)
     set_tests_properties(nearline-qml-invite-layout PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 15)
@@ -129,7 +134,7 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
         RESOURCE_LOCK nearline-device-host-port)
     set_tests_properties(nearline-qml-window PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 15)
-    set_tests_properties(nearline-peer-exchange nearline-peer-one-way-discovery PROPERTIES TIMEOUT 35)
+    set_tests_properties(nearline-peer-exchange nearline-peer-one-way-discovery nearline-peer-resume-no-discovery PROPERTIES TIMEOUT 40)
     add_executable(NearlineInvitesTest tests/invites_test.cpp src/invites.h src/invites.cpp
         src/thirdparty/qrcodegen/qrcodegen.cpp)
     target_include_directories(NearlineInvitesTest PRIVATE src)

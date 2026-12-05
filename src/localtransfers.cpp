@@ -18,6 +18,10 @@
 #include <QUuid>
 #include <cmath>
 #include <memory>
+#ifdef Q_OS_ANDROID
+#include <QCoreApplication>
+#include <QJniObject>
+#endif
 
 namespace {
 constexpr qint64 approvalLimit = 100'000'000;
@@ -58,9 +62,49 @@ QString fileName(const QUrl &file, const QString &path) {
 #endif
     return cleanName(label);
 }
+bool isContentFile(const QString &path) {
+#ifdef Q_OS_ANDROID
+    return path.startsWith(QStringLiteral("content:"));
+#else
+    Q_UNUSED(path);
+    return false;
+#endif
+}
+bool isRegularOriginal(const QString &path) {
+    if (path.isEmpty()) return false;
+    if (isContentFile(path)) return true;
+    const QFileInfo info(path);
+    return info.isFile() && !info.isSymLink();
+}
+bool definitelyGone(const QString &path) {
+    if (path.isEmpty() || isContentFile(path)) return false;
+    const QFileInfo info(path);
+    if (info.isSymLink()) return true; // Don't expose the replacement target.
+    if (info.exists()) return !info.isFile();
+    const QFileInfo parent(info.absolutePath());
+    // If a volume/provider/folder is inaccessible, preserve the share and
+    // let the owner retry. Only a readable parent confirms a missing file.
+#ifdef Q_OS_UNIX
+    return parent.isDir() && parent.isReadable() && parent.isExecutable();
+#else
+    return parent.isDir() && parent.isReadable();
+#endif
+}
+bool sourceDisappearedAfterOpen(const QString &path) {
+#ifdef Q_OS_ANDROID
+    if (isContentFile(path)) {
+        const auto context = QNativeInterface::QAndroidApplication::context();
+        if (!context.isValid()) return false;
+        return QJniObject::callStaticMethod<jboolean>("com/saeed/nearlinechat/NearlineSharedSource",
+            "confirmsMissing", "(Landroid/content/Context;Ljava/lang/String;)Z",
+            context.object(), QJniObject::fromString(path).object<jstring>());
+    }
+#endif
+    return definitelyGone(path);
+}
 qint64 sizeOf(const QString &path) {
     QFile file(path);
-    if (path.isEmpty() || QFileInfo(path).isDir() || !file.open(QIODevice::ReadOnly)) return -1;
+    if (!isRegularOriginal(path) || !file.open(QIODevice::ReadOnly)) return -1;
     return file.size();
 }
 qint64 dataSize(const QJsonValue &value) {
@@ -84,6 +128,7 @@ struct LocalTransfers::Job {
     QString id, copyId, peer, operation, share, name, path;
     qint64 size = -1, moved = 0, lastUi = 0;
     bool approvedLarge = false, client = false;
+    quint64 generation = 0;
     std::unique_ptr<QFile> source;
     std::unique_ptr<QSaveFile> destination;
     ~Job() = default;
@@ -122,6 +167,8 @@ LocalTransfers::LocalTransfers(PeerHub *hub, const QString &path, bool persist, 
             for (auto *job : running) finish(job, tr("Nearby is paused."), true);
             remote_.clear();
             remotePeer_.clear();
+            remoteMessage_.clear();
+            ++remoteGeneration_;
             emit changed();
         }
     });
@@ -136,7 +183,9 @@ LocalTransfers::~LocalTransfers() {
 }
 
 QVariantMap LocalTransfers::draft(const QUrl &file) const {
-    const auto path = filePath(file);
+    auto path = filePath(file);
+    const QFileInfo info(path);
+    if (info.isSymLink()) path = info.canonicalFilePath();
     const auto size = sizeOf(path);
     if (size < 0) return {};
     return {{"kind", "file"}, {"name", fileName(file, path)}, {"localSource", file}, {"size", size}};
@@ -153,6 +202,8 @@ bool LocalTransfers::offer(const QString &peer, const QUrl &file) {
 bool LocalTransfers::browse(const QString &peer) {
     remote_.clear();
     remotePeer_ = peer;
+    remoteMessage_.clear();
+    ++remoteGeneration_;
     return start(peer, "list");
 }
 bool LocalTransfers::download(const QString &peer, const QString &id, bool confirmed) {
@@ -201,13 +252,27 @@ bool LocalTransfers::addShares(const QList<QUrl> &files) {
         notify(tr("The selected files are already shared."));
     return skipped == 0;
 }
+bool LocalTransfers::eraseShare(const QString &id) {
+    for (qsizetype i = 0; i < shares_.size(); ++i) {
+        if (shares_.at(i).toMap().value("id").toString() != id) continue;
+        shares_.removeAt(i);
+        persist();
+        return true;
+    }
+    return false;
+}
 void LocalTransfers::removeShare(const QString &id) {
-    for (qsizetype i = 0; i < shares_.size(); ++i)
-        if (shares_.at(i).toMap().value("id").toString() == id) { shares_.removeAt(i); break; }
+    if (!eraseShare(id)) return;
     for (auto *job : QList<Job *>(jobs_))
-        if (job->share == id) finish(job, tr("Sharing was revoked"), true);
-    persist();
+        if (!job->client && job->share == id) finish(job, tr("Sharing was revoked"), true);
     notify(tr("File removed from sharing; the original is unchanged."));
+}
+void LocalTransfers::forgetRemoteShare(const QString &id) {
+    // An older list response might have been sent before the file disappeared.
+    ++remoteGeneration_;
+    for (qsizetype i = remote_.size(); i > 0; --i) {
+        if (remote_.at(i - 1).toMap().value("id").toString() == id) remote_.removeAt(i - 1);
+    }
 }
 QVariantList LocalTransfers::shares() const {
     QVariantList list;
@@ -308,7 +373,9 @@ bool LocalTransfers::start(const QString &peer, const QString &operation, const 
                            const QString &path, const QString &name, qint64 size, bool approvedLarge) {
     const auto endpoint = hub_->localTransferRoute(peer);
     if (!endpoint.second || jobs_.size() >= 12) {
-        notify(tr("This peer is offline, needs an update, or there are too many transfers."));
+        const auto status = tr("This peer is offline, needs an update, or there are too many transfers.");
+        if (operation != "offer" && peer == remotePeer_) remoteMessage_ = status;
+        notify(status);
         return false;
     }
     auto *job = makeJob(new QTcpSocket(this));
@@ -318,6 +385,8 @@ bool LocalTransfers::start(const QString &peer, const QString &operation, const 
     job->peer = peer;
     job->id = identity();
     job->operation = operation;
+    job->share = item;
+    job->generation = remoteGeneration_;
     job->name = name;
     job->path = path;
     job->size = size;
@@ -330,7 +399,9 @@ bool LocalTransfers::start(const QString &peer, const QString &operation, const 
         job->timer->start(job->operation == "offer" && job->size > approvalLimit ? 120000 : 10000);
     });
     const auto socket = job->socket;
-    notify(operation == "list" ? tr("Loading shared files...") : tr("Transfer requested"));
+    const auto status = operation == "list" ? tr("Loading shared files...") : tr("Transfer requested");
+    if (operation != "offer" && peer == remotePeer_) remoteMessage_ = status;
+    notify(status);
     socket->connectToHost(endpoint.first, endpoint.second);
     return true;
 }
@@ -375,6 +446,9 @@ void LocalTransfers::cancel(const QString &id) {
 }
 void LocalTransfers::finish(Job *job, const QString &status, bool abort) {
     if (!jobs_.removeOne(job)) return;
+    if (job->client && job->peer == remotePeer_ &&
+        (job->operation == "get" || (job->operation == "list" && job->generation == remoteGeneration_)))
+        remoteMessage_ = status;
     if (!job->name.isEmpty() && !job->id.isEmpty()) {
         if (recent_.size() == 16) recent_.removeLast();
         recent_.prepend(QVariantMap{{"id", job->id}, {"name", job->name}, {"size", job->size},
@@ -461,7 +535,7 @@ void LocalTransfers::advance(Job *job) {
                 return;
             }
             if (job->operation == "list" && status == "list") {
-                if (remotePeer_ == job->peer) {
+                if (remotePeer_ == job->peer && job->generation == remoteGeneration_) {
                     remote_.clear();
                     for (const auto &raw : obj.value("items").toArray()) {
                         const auto row = raw.toObject();
@@ -475,6 +549,19 @@ void LocalTransfers::advance(Job *job) {
                 finish(job, tr("Shared files loaded"));
                 return;
             }
+            if (job->operation == "get" && status == "gone") {
+                if (remotePeer_ == job->peer) forgetRemoteShare(job->share);
+                finish(job, tr("The shared file was removed or moved. It is no longer listed."));
+                return;
+            }
+            if (job->operation == "get" && status == "changed") {
+                finish(job, tr("The shared file changed. Reload the list before trying again."));
+                return;
+            }
+            if (job->operation == "get" && status == "unavailable") {
+                finish(job, tr("The owner’s device cannot open this file right now. Try again later."));
+                return;
+            }
             if (job->operation == "get" && status == "data") {
                 const auto actual = dataSize(obj.value("size"));
                 if (actual != job->size || (actual > approvalLimit && !job->approvedLarge) || !beginReceive(job)) {
@@ -483,7 +570,10 @@ void LocalTransfers::advance(Job *job) {
                 job->stage = Job::Receive;
                 job->timer->start(30000);
             } else {
-                finish(job, status == "declined" ? tr("Recipient declined") : tr("File unavailable"));
+                if (job->operation == "get" && status == "missing")
+                    finish(job, tr("File unavailable. Reload the shared list to check what the owner still offers."));
+                else
+                    finish(job, status == "declined" ? tr("Recipient declined") : tr("File unavailable"));
                 return;
             }
         } else {
@@ -511,21 +601,35 @@ void LocalTransfers::advance(Job *job) {
                     job->name = row.value("name").toString();
                     break;
                 }
-                if (!job->path.isEmpty() && !QFileInfo(job->path).isSymLink())
-                    job->source = std::make_unique<QFile>(job->path);
-                if (job->source && job->source->open(QIODevice::ReadOnly)
-                    && job->source->size() == dataSize(obj.value("size"))
-                    && (job->source->size() <= approvalLimit || obj.value("large").toBool())) {
-                    job->size = job->source->size();
-                    if (writeLine(socket, {{"status", "data"}, {"size", QString::number(job->size)}})) {
-                        job->stage = Job::Send;
-                        job->timer->start(30000);
-                        pump(job);
-                        return;
-                    }
+                if (job->share.isEmpty() || definitelyGone(job->path)) {
+                    const bool removed = !job->share.isEmpty() && eraseShare(job->share);
+                    writeLine(socket, {{"status", "gone"}});
+                    finish(job, removed ? tr("Removed a missing file from sharing.") : tr("Shared file no longer listed."));
+                    return;
                 }
-                writeLine(socket, {{"status", "missing"}});
-                finish(job, tr("Shared file unavailable"));
+                if (isRegularOriginal(job->path)) job->source = std::make_unique<QFile>(job->path);
+                if (!job->source || !job->source->open(QIODevice::ReadOnly)) {
+                    // The file can disappear between checking the entry and opening it.
+                    const bool gone = sourceDisappearedAfterOpen(job->path);
+                    if (gone) eraseShare(job->share);
+                    writeLine(socket, {{"status", gone ? "gone" : "unavailable"}});
+                    finish(job, gone ? tr("Removed a missing file from sharing.") : tr("Could not read the shared file."));
+                    return;
+                }
+                job->size = job->source->size();
+                if (job->size != dataSize(obj.value("size"))
+                    || (job->size > approvalLimit && !obj.value("large").toBool())) {
+                    writeLine(socket, {{"status", "changed"}});
+                    finish(job, tr("Shared file changed; a refreshed request is needed."));
+                    return;
+                }
+                if (!writeLine(socket, {{"status", "data"}, {"size", QString::number(job->size)}})) {
+                    finish(job, tr("Could not start transfer"), true);
+                    return;
+                }
+                job->stage = Job::Send;
+                job->timer->start(30000);
+                pump(job);
                 return;
             }
             if (job->operation != "offer" || (job->size = dataSize(obj.value("size"))) < 0) {

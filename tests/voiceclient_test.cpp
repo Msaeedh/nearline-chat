@@ -17,7 +17,7 @@
 namespace {
 using MicrophoneAccess::Result;
 Result nextPermissionResult = Result::RetryableDenial;
-int permissionRequests = 0, settingsOpened = 0;
+int permissionRequests = 0, permissionCallbacks = 0, settingsOpened = 0;
 }
 
 // Keep the real Qt voice clients and the real HTTP relay in this test, but
@@ -26,7 +26,10 @@ int permissionRequests = 0, settingsOpened = 0;
 void MicrophoneAccess::request(QObject *context, Callback callback) {
     ++permissionRequests;
     const auto result = nextPermissionResult;
-    QTimer::singleShot(0, context, [callback = std::move(callback), result] { callback(result); });
+    QTimer::singleShot(0, context, [callback = std::move(callback), result] {
+        ++permissionCallbacks;
+        callback(result);
+    });
 }
 
 bool MicrophoneAccess::openSettings() {
@@ -67,6 +70,18 @@ int main(int argc, char **argv) {
     if (!await([&] { return notes.microphoneNeedsSettings(); }) || notes.recording()) return 21;
     notes.openMicrophoneSettings();
     if (settingsOpened != 1) return 22;
+    nextPermissionResult = Result::Granted;
+    const auto beforeNoteRetry = permissionCallbacks;
+    notes.startRecording();
+    if (!await([&] { return permissionCallbacks > beforeNoteRetry; }) || notes.microphoneNeedsSettings())
+        return 30;
+    // Permission recovery is exercised even on hosts without an audio input.
+    // Discard any recording a host with a microphone did start.
+    notes.cancelRecording();
+    nextPermissionResult = Result::Unavailable;
+    notes.startRecording();
+    if (!await([&] { return notes.statusText().contains("could not finish"); })
+        || notes.microphoneNeedsSettings() || notes.recording()) return 31;
     nextPermissionResult = Result::RetryableDenial;
     notes.startRecording();
     if (!await([&] { return !notes.microphoneNeedsSettings() && notes.statusText().contains("denied"); })) return 23;

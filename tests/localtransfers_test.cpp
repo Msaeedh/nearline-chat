@@ -7,6 +7,8 @@
 #include <QFile>
 #include <QDir>
 #include <QTemporaryDir>
+#include <QSettings>
+#include <memory>
 #include <QThread>
 #include <QEventLoop>
 #include <QTimer>
@@ -47,6 +49,10 @@ int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     QTemporaryDir root;
     CHECK(root.isValid());
+    QCoreApplication::setOrganizationName("NearlineTests");
+    QCoreApplication::setApplicationName("LocalTransfers");
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, root.filePath("settings"));
     PeerHub::DiscoveryOptions aOpts, bOpts;
     {
         QUdpSocket a, b;
@@ -60,7 +66,9 @@ int main(int argc, char **argv) {
     aOpts.savePreferences = bOpts.savePreferences = false;
     PeerHub a(aOpts), b(bOpts);
     a.setDisplayName("Alice"); b.setDisplayName("Bob");
-    LocalTransfers aFiles(&a, root.filePath("alice"), false), bFiles(&b, root.filePath("bob"), false);
+    auto aFilesOwner = std::make_unique<LocalTransfers>(&a, root.filePath("alice"), true);
+    auto &aFiles = *aFilesOwner;
+    LocalTransfers bFiles(&b, root.filePath("bob"), false);
     const auto alice = a.localTransferIdentity(), bob = b.localTransferIdentity();
     CHECK(until([&] { return a.localTransferAvailable(bob) && b.localTransferAvailable(alice); }));
     a.selectPeer(bob); b.selectPeer(alice);
@@ -113,6 +121,10 @@ int main(int argc, char **argv) {
     CHECK(!QFile::exists(saved.toLocalFile()) && QFile::exists(small.toLocalFile()));
     aFiles.removeShare(row.value("id").toString());
     CHECK(aFiles.shares().isEmpty() && QFile::exists(small.toLocalFile()));
+    CHECK(bFiles.download(alice, row.value("id").toString(), false));
+    CHECK(until([&] { return bFiles.remoteShares().isEmpty()
+        && bFiles.remoteMessage().contains("no longer listed"); }));
+    CHECK(bFiles.downloads().isEmpty());
 
     // The multi-select picker adds original files in one operation, with
     // duplicates ignored and readable files retained if another is missing.
@@ -124,5 +136,62 @@ int main(int argc, char **argv) {
         CHECK(!share.toMap().contains("path"));
     CHECK(bFiles.browse(alice));
     CHECK(until([&] { return bFiles.remoteShares().size() == 2; }));
+    const auto idFor = [](const LocalTransfers &files, const QString &name) {
+        for (const auto &entry : files.remoteShares()) {
+            const auto row = entry.toMap();
+            if (row.value("name").toString() == name) return row.value("id").toString();
+        }
+        return QString{};
+    };
+    const auto cachedSmall = idFor(bFiles, "small.txt");
+    CHECK(!cachedSmall.isEmpty());
+    {
+        QFile f(small.toLocalFile());
+        CHECK(f.open(QIODevice::Append) && f.write(" changed") == 8);
+    }
+    CHECK(bFiles.download(alice, cachedSmall, false));
+    CHECK(until([&] { return bFiles.remoteMessage().contains("file changed"); }));
+    CHECK(aFiles.shares().size() == 2 && bFiles.remoteShares().size() == 2);
+    CHECK(bFiles.browse(alice));
+    CHECK(until([&] { return bFiles.remoteShares().size() == 2; }));
+    CHECK(QFile::rename(small.toLocalFile(), root.filePath("moved.txt")));
+    CHECK(bFiles.download(alice, cachedSmall, false));
+    CHECK(until([&] { return aFiles.shares().size() == 1 && bFiles.remoteShares().size() == 1
+        && bFiles.remoteMessage().contains("removed or moved"); }));
+    CHECK(!bFiles.remoteMessage().contains(root.path()) && bFiles.downloads().isEmpty());
+    CHECK(QFile::exists(root.filePath("moved.txt")));
+    CHECK(bFiles.browse(alice));
+    CHECK(until([&] { return bFiles.remoteShares().size() == 1; }));
+    CHECK(idFor(bFiles, "small.txt").isEmpty());
+    CHECK(QDir(root.path()).mkdir("mounted"));
+    const auto temporary = QUrl::fromLocalFile(root.filePath("mounted/temporary.txt"));
+    {
+        QFile f(temporary.toLocalFile());
+        CHECK(f.open(QIODevice::WriteOnly) && f.write("temporary") == 9);
+    }
+    CHECK(aFiles.addShare(temporary) && bFiles.browse(alice));
+    CHECK(until([&] { return bFiles.remoteShares().size() == 2; }));
+    const auto cachedTemporary = idFor(bFiles, "temporary.txt");
+    CHECK(!cachedTemporary.isEmpty());
+    // Simulate an inaccessible directory/volume, as distinct from a missing
+    // file in a readable folder. It must remain shared when it comes back.
+    CHECK(QDir(root.path()).rename("mounted", "unmounted"));
+    CHECK(bFiles.download(alice, cachedTemporary, false));
+    CHECK(until([&] { return bFiles.remoteMessage().contains("cannot open"); }));
+    CHECK(aFiles.shares().size() == 2 && bFiles.remoteShares().size() == 2);
+    CHECK(QDir(root.path()).rename("unmounted", "mounted"));
+    aFiles.removeShare(cachedTemporary);
+    CHECK(QFile::exists(temporary.toLocalFile()));
+    CHECK(bFiles.browse(alice));
+    CHECK(until([&] { return bFiles.remoteShares().size() == 1; }));
+    const auto cachedBig = idFor(bFiles, "big.bin");
+    CHECK(!cachedBig.isEmpty());
+    a.setActive(false);
+    CHECK(until([&] { return !b.localTransferAvailable(alice); }));
+    CHECK(!bFiles.download(alice, cachedBig, true));
+    CHECK(bFiles.remoteShares().size() == 1 && aFiles.shares().size() == 1);
+    aFilesOwner.reset();
+    LocalTransfers reopened(&a, root.filePath("alice"), true);
+    CHECK(reopened.shares().size() == 1 && reopened.shares().first().toMap().value("name").toString() == "big.bin");
     return 0;
 }

@@ -98,17 +98,20 @@ ApplicationWindow {
     property bool mobileConversation: false
     property string composerNotice: ""
     property var fileDraft: null
+    property string filePickFor: ""
     property string attachmentOwner: ""
     property var savePayload: null
     readonly property var activeAttachment: fileDraft ||
           ((attachments.voiceDraft && attachments.voiceDraft.kind) ? attachments.voiceDraft : null)
-    readonly property bool canAttach: selected && selectedOnline
+    readonly property bool canAttach: selected && selectedOnline && (!internetMode || relayReady)
     // A room may accept messages for a known member even while its roster is
     // briefly stale. Nearby offline text uses the local outbox instead.
     readonly property bool messageViewingAllowed: !settings.opened && !noticeSheet.opened
         && !peerProfileSheet.opened && !inviteSheet.opened && !localFiles.opened
         && !helpAbout.opened && !nameSheet.opened && !leaveRoomSheet.opened && !deleteChatSheet.opened
         && !roomQrScanner.opened
+    readonly property bool directFileDropTarget: !handheld && selected && !roomWorkspaceVisible
+        && messageViewingAllowed && !messageReaction.opened && !saveFileDialog.visible && !filePickFor
     readonly property bool canSendText: selected && (!internetMode || relayReady)
     onKeyboardLiftChanged: ensureSettingVisible()
     onHeightChanged: if (typingOnPhone) ensureSettingVisible()
@@ -394,16 +397,54 @@ ApplicationWindow {
     function openLocalDownloads() { localFiles.openDownloads() }
     function clearAttachment() {
         fileDraft = null
+        filePickFor = ""
         attachmentOwner = ""
         if (attachments.playbackKey === "@draft") attachments.clearPlayback()
         attachments.cancelRecording()
         attachments.clearVoiceDraft()
     }
     function chooseFile() {
-        if (!canAttach || attachments.recording || activeAttachment) return
-        attachmentOwner = conversationKey
+        if (!canAttach || attachments.fileStageBlockedByAudio() || activeAttachment || filePickFor) return
+        filePickFor = conversationKey
+        composerNotice = ""
         Qt.inputMethod.hide()
         openFileDialog.open()
+    }
+    function stageAttachmentFile(url, destination) {
+        if (!canAttach || destination !== conversationKey || !destination.length
+                || activeAttachment || attachments.fileStageBlockedByAudio()) return false
+        const streamed = !internetMode && lanMesh.localTransferAvailable(activePeerId)
+        const payload = streamed ? localTransfers.draft(url) : attachments.prepareFile(url)
+        if (!payload.kind) {
+            composerNotice = streamed ? "Could not read the file." : attachments.statusText
+            return false
+        }
+        // Assign the owner only after successfully staging, and use the exact
+        // same transport path and recipient-consent flow as the file picker.
+        attachmentOwner = destination
+        fileDraft = payload
+        composerNotice = ""
+        return true
+    }
+    function stageDroppedFiles(urls) {
+        if (!directFileDropTarget) return false
+        if (!canAttach) {
+            composerNotice = "This conversation is offline. Reconnect before attaching a file."
+            return false
+        }
+        if (activeAttachment || attachments.fileStageBlockedByAudio()) {
+            composerNotice = "Send or discard the current attachment before dropping another file."
+            return false
+        }
+        if (urls.length !== 1) {
+            composerNotice = "Drop one file at a time. Nothing from this drop was attached."
+            return false
+        }
+        if (!attachments.isLocalDropFile(urls[0])) {
+            composerNotice = "Drop a readable local file, not a folder or a shortcut to a missing file."
+            return false
+        }
+        return stageAttachmentFile(urls[0], conversationKey)
     }
     function tapRecord() {
         if (attachments.recording) {
@@ -1005,6 +1046,19 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
 
+                        FileDropTarget {
+                            objectName: "conversationFileDrop"
+                            anchors.fill: parent
+                            z: 5
+                            enabled: win.directFileDropTarget
+                            accent: win.accent
+                            surface: win.sidebar
+                            hint: !win.canAttach ? "Reconnect to attach a file"
+                                : win.activeAttachment || attachments.recording ? "Send or discard the current attachment first"
+                                : "Drop one file to attach. It won’t send until you choose Send."
+                            stageFiles: urls => win.stageDroppedFiles(urls)
+                        }
+
                         ColumnLayout {
                             anchors.fill: parent
                             spacing: 0
@@ -1359,13 +1413,19 @@ ApplicationWindow {
                                             objectName: "discardAttachmentButton"
                                             visible: !!win.activeAttachment || attachments.recording
                                             text: "Discard"
-                                            onClicked: win.clearAttachment()
+                                            onClicked: { win.clearAttachment(); win.composerNotice = "" }
                                         }
                                         SmallText {
                                             visible: !!win.activeAttachment
                                             Layout.fillWidth: true
                                             text: win.activeAttachment
                                                   ? (win.activeAttachment.kind === "voice" ? "Voice note" : win.activeAttachment.name) : ""
+                                        }
+                                        SmallText {
+                                            visible: !win.handheld && !win.compact && win.canAttach
+                                                     && !win.activeAttachment && !attachments.recording
+                                            text: "Drop a file or press " + openAttachmentShortcut.nativeText
+                                            Layout.fillWidth: true
                                         }
                                         Item { Layout.fillWidth: true; visible: !win.activeAttachment }
                                         Action {
@@ -2124,13 +2184,11 @@ ApplicationWindow {
                ? "Choose a file" : "Choose a file up to 50 MB"
         fileMode: FileDialog.OpenFile
         onAccepted: {
-            if (win.attachmentOwner !== win.conversationKey || !win.canAttach) return
-            const streamed = !win.internetMode && lanMesh.localTransferAvailable(win.activePeerId)
-            const payload = streamed ? localTransfers.draft(selectedFile) : attachments.prepareFile(selectedFile)
-            win.fileDraft = payload.kind ? payload : null
-            win.composerNotice = payload.kind ? "" : "Could not read the selected file."
+            const destination = win.filePickFor
+            win.filePickFor = ""
+            win.stageAttachmentFile(selectedFile, destination)
         }
-        onRejected: win.attachmentOwner = ""
+        onRejected: win.filePickFor = ""
     }
     FileDialog {
         id: saveFileDialog
@@ -2143,6 +2201,15 @@ ApplicationWindow {
             win.savePayload = null
         }
         onRejected: win.savePayload = null
+    }
+
+    Shortcut {
+        id: openAttachmentShortcut
+        objectName: "openAttachmentShortcut"
+        sequence: StandardKey.Open
+        context: Qt.WindowShortcut
+        enabled: win.directFileDropTarget && win.canAttach && !win.activeAttachment && !attachments.recording
+        onActivated: win.chooseFile()
     }
 
     Shortcut {

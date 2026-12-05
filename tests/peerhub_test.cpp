@@ -10,6 +10,7 @@
 #include <QNetworkProxy>
 #include <QSettings>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QTimer>
 #include <QUdpSocket>
 #include <QUuid>
@@ -43,6 +44,128 @@ QVariantMap message(PeerHub &hub, int number) {
 #define CHECK(condition) do { if (!(condition)) { \
     std::cerr << "Failed at line " << __LINE__ << ": " #condition << '\n'; return 1; \
 } } while (false)
+
+int resumeWithoutDiscovery() {
+    // Traffic crosses a test UDP relay until both peers are verified. We can
+    // then simulate a suspend plus a link that still permits direct TCP but
+    // filters every broadcast/directed discovery datagram.
+    QUdpSocket aPort, bPort, bridge;
+    CHECK(aPort.bind(QHostAddress::LocalHost, 0, QUdpSocket::DontShareAddress));
+    CHECK(bPort.bind(QHostAddress::LocalHost, 0, QUdpSocket::DontShareAddress));
+    CHECK(bridge.bind(QHostAddress::LocalHost, 0, QUdpSocket::DontShareAddress));
+    PeerHub::DiscoveryOptions aSettings, bSettings;
+    aSettings.bindPort = aPort.localPort();
+    bSettings.bindPort = bPort.localPort();
+    aPort.close();
+    bPort.close();
+    aSettings.loopbackTargets = bSettings.loopbackTargets = {bridge.localPort()};
+    aSettings.heartbeatMs = bSettings.heartbeatMs = 100;
+    aSettings.expiryMs = bSettings.expiryMs = 650;
+    aSettings.savePreferences = bSettings.savePreferences = false;
+    aSettings.saveHistory = bSettings.saveHistory = false;
+    bool forwardUdp = true;
+    QObject::connect(&bridge, &QUdpSocket::readyRead, &bridge, [&] {
+        while (bridge.hasPendingDatagrams()) {
+            const auto packet = bridge.receiveDatagram();
+            if (!forwardUdp) continue;
+            const quint16 destination = packet.senderPort() == aSettings.bindPort ? bSettings.bindPort
+                : packet.senderPort() == bSettings.bindPort ? aSettings.bindPort : 0;
+            if (destination) bridge.writeDatagram(packet.data(), QHostAddress::LocalHost, destination);
+        }
+    });
+    PeerHub alice(aSettings), bob(bSettings);
+    alice.setDisplayName("Alice");
+    bob.setDisplayName("Bob");
+    CHECK(until([&] { return !peerId(alice, "Bob").isEmpty() && !peerId(bob, "Alice").isEmpty(); }));
+    const auto aliceId = peerId(bob, "Alice"), bobId = peerId(alice, "Bob");
+    alice.selectPeer(bobId);
+    bob.selectPeer(aliceId);
+    CHECK(until([&] { return alice.statusText().startsWith("Direct chat") && bob.statusText().startsWith("Direct chat"); }));
+
+    forwardUdp = false;
+    QThread::msleep(aSettings.expiryMs + 160);
+    alice.refresh();
+    bob.refresh();
+    CHECK(peerId(alice, "Bob").isEmpty() && peerId(bob, "Alice").isEmpty());
+    CHECK(alice.send("Queued while reconnecting from Alice"));
+    CHECK(bob.send("Queued while reconnecting from Bob"));
+    CHECK(message(alice, 0).value("delivery") == "queued" && message(bob, 0).value("delivery") == "queued");
+    CHECK(until([&] {
+        return peerId(alice, "Bob") == bobId && peerId(bob, "Alice") == aliceId
+            && message(alice, 0).value("delivery") == "sent" && message(bob, 0).value("delivery") == "sent"
+            && message(alice, 1).value("text") == "Queued while reconnecting from Bob"
+            && message(bob, 1).value("text") == "Queued while reconnecting from Alice";
+    }));
+    CHECK(alice.messages().size() == 2 && bob.messages().size() == 2);
+    bob.setActive(false);
+    CHECK(until([&] { return peerId(alice, "Bob").isEmpty(); }));
+    CHECK(alice.send("Do not report sent while the other peer is gone"));
+    CHECK(message(alice, 2).value("delivery") == "queued");
+    std::cout << "Foreground recovery without UDP discovery, bidirectional delivery and real offline state passed\n";
+    return 0;
+}
+
+
+int missingDeliveryAcknowledgement() {
+    // A compatible-looking peer can still fail a message connection. A
+    // pending row must not become "sent" just because UDP says "online".
+    QUdpSocket discovery, sink, bound;
+    CHECK(discovery.bind(QHostAddress::LocalHost, 0, QUdpSocket::DontShareAddress));
+    CHECK(sink.bind(QHostAddress::LocalHost, 0, QUdpSocket::DontShareAddress));
+    CHECK(bound.bind(QHostAddress::LocalHost, 0, QUdpSocket::DontShareAddress));
+    QTcpServer listener;
+    CHECK(listener.listen(QHostAddress::LocalHost, 0));
+    const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    PeerHub::DiscoveryOptions options;
+    options.bindPort = bound.localPort();
+    bound.close();
+    options.loopbackTargets = {sink.localPort()};
+    options.heartbeatMs = 100;
+    options.expiryMs = 650;
+    options.savePreferences = options.saveHistory = false;
+    bool respond = false;
+    int attempts = 0;
+    QObject::connect(&listener, &QTcpServer::newConnection, &listener, [&] {
+        while (auto *socket = listener.nextPendingConnection()) {
+            QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            const auto read = [&, socket] {
+                if (!socket->canReadLine()) return;
+                const auto message = QJsonDocument::fromJson(socket->readLine()).object();
+                ++attempts;
+                if (respond) {
+                    const auto ack = QJsonDocument(QJsonObject{{"protocol", "nearline/1"}, {"type", "ack"},
+                        {"from", id}, {"to", message.value("from")}, {"messageId", message.value("messageId")}})
+                        .toJson(QJsonDocument::Compact) + '\n';
+                    socket->write(ack);
+                }
+                socket->disconnectFromHost();
+            };
+            QObject::connect(socket, &QTcpSocket::readyRead, socket, read);
+            if (socket->bytesAvailable()) read();
+        }
+    });
+    QTimer beacon;
+    QObject::connect(&beacon, &QTimer::timeout, &beacon, [&] {
+        const auto packet = QJsonDocument(QJsonObject{{"protocol", "nearline/1"}, {"id", id},
+            {"name", "Quiet peer"}, {"port", listener.serverPort()}}).toJson(QJsonDocument::Compact);
+        discovery.writeDatagram(packet, QHostAddress::LocalHost, options.bindPort);
+        while (discovery.hasPendingDatagrams()) discovery.receiveDatagram();
+    });
+    beacon.start(70);
+    PeerHub alice(options);
+    alice.setDisplayName("Alice");
+    CHECK(until([&] { return peerId(alice, "Quiet peer") == id; }));
+    alice.selectPeer(id);
+    CHECK(alice.send("Wait for a real acknowledgement"));
+    CHECK(until([&] { return attempts >= 2 && alice.statusText().contains("hasn’t confirmed delivery"); }));
+    CHECK(peerId(alice, "Quiet peer") == id && message(alice, 0).value("delivery") == "queued");
+    respond = true;
+    CHECK(until([&] { return message(alice, 0).value("delivery") == "sent"; }));
+    CHECK(alice.statusText().startsWith("Direct chat") && alice.messages().size() == 1);
+    std::cout << "Online peer without acknowledgement stays queued with a diagnostic; valid retry clears it\n";
+    return 0;
+}
+
 }
 
 int main(int argc, char **argv) {
@@ -53,6 +176,11 @@ int main(int argc, char **argv) {
     CHECK(preferences.isValid());
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, preferences.path());
+
+    if (app.arguments().contains("--resume-no-discovery")) {
+        const auto resumed = resumeWithoutDiscovery();
+        return resumed ? resumed : missingDeliveryAcknowledgement();
+    }
 
     PeerHub::DiscoveryOptions aSettings, bSettings;
     QUdpSocket observer;

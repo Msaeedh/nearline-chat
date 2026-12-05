@@ -43,6 +43,8 @@ public:
     bool playbackSeekable() const;
 
     Q_INVOKABLE QVariantMap prepareFile(const QUrl &url);
+    Q_INVOKABLE bool isLocalDropFile(const QUrl &url) const;
+    Q_INVOKABLE bool fileStageBlockedByAudio() const { return recording_ || starting_ || permissionPending_; }
     bool microphoneNeedsSettings() const { return microphoneNeedsSettings_; }
     Q_INVOKABLE void openMicrophoneSettings();
     Q_INVOKABLE void startRecording();

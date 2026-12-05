@@ -104,8 +104,10 @@ private:
         qint64 lastProbeAt = -1;
         qint64 routeObservedAt = -1;
         qint64 proofAt = -1;
+        qint64 recoveryUntil = -1;
         qsizetype probeRouteOffset = 0;
         int probeFailures = 0;
+        int deliveryFailures = 0;
         qsizetype routeOffset = 0;
         quint16 port = 0;
         qint64 seen = 0;
