@@ -1802,7 +1802,7 @@ ApplicationWindow {
         fileMode: FileDialog.SaveFile
         defaultSuffix: "png"
         nameFilters: ["PNG image (*.png)"]
-        onAccepted: privateInvite.feedback = invites.saveQrImage(privateInvite.invite, selectedFile)
+        onAccepted: inviteSheet.feedback = invites.saveQrImage(inviteSheet.invite, selectedFile)
             ? "Private QR saved. Only share it with people you trust."
             : "Could not save the QR image."
     }
@@ -1831,124 +1831,175 @@ ApplicationWindow {
     Sheet {
         id: inviteSheet
         objectName: "roomInviteSheet"
-        width: Math.min(440, win.width - 22)
-        height: Math.max(168, Math.min(win.height - win.keyboardLift - 24, 503))
-        padding: win.compact ? 12 : 18
+        readonly property real usableScreenHeight: Math.max(100, win.height - win.keyboardLift - 24)
+        readonly property bool sideBySide: usableScreenHeight < 458 && win.width >= 536
+        readonly property bool shortScreen: usableScreenHeight < 410
+        readonly property string invite: rooms.inviteKey.length
+            ? invites.makeInvite(rooms.inviteAddress, rooms.inviteRoom, rooms.inviteKey, rooms.inviteTitle) : ""
+        readonly property string compatibleInvite: rooms.inviteKey.length
+            ? invites.makeInvite(rooms.inviteAddress, rooms.inviteRoom, rooms.inviteKey) : ""
+        readonly property real qrSide: Math.floor(Math.max(66, Math.min(
+            sideBySide ? 206 : 224,
+            width - 2 * padding,
+            sideBySide ? usableScreenHeight - 132 : (usableScreenHeight - 20) * 0.35,
+            Math.max(66, usableScreenHeight - (shortScreen ? 143 : 188)))))
+        property string feedback: ""
+        width: Math.min(sideBySide ? 700 : 502, win.width - 22)
+        height: Math.min(usableScreenHeight, sideBySide ? 420 : 660)
+        padding: shortScreen ? 9 : win.compact ? 12 : 18
+        onOpened: if (inviteDetails.contentItem) inviteDetails.contentItem.contentY = 0
         onClosed: {
-            privateInvite.feedback = ""
+            feedback = ""
             rooms.clearInvite()
         }
         contentItem: ColumnLayout {
-            spacing: 9
+            spacing: inviteSheet.shortScreen ? 5 : 10
             RowLayout {
                 Layout.fillWidth: true
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 2
                     BadgeText { text: "PRIVATE INVITE"; Layout.fillWidth: true }
-                    LabelText { text: rooms.inviteTitle || rooms.inviteRoom || "Room invite"; font.pixelSize: 23; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                    LabelText {
+                        text: rooms.inviteTitle || rooms.inviteRoom || "Room invite"
+                        font.pixelSize: inviteSheet.shortScreen ? 18 : 23
+                        font.weight: Font.DemiBold
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                    }
                 }
                 Action { text: "Done"; onClicked: inviteSheet.close() }
             }
-            ScrollView {
-                id: inviteScroll
+            GridLayout {
+                id: inviteBody
+                columns: inviteSheet.sideBySide ? 2 : 1
+                columnSpacing: 14
+                rowSpacing: inviteSheet.shortScreen ? 5 : 10
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                clip: true
-                contentWidth: availableWidth
-                contentHeight: privateInvite.implicitHeight
-                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-                ColumnLayout {
-                    id: privateInvite
-                    width: Math.max(0, inviteScroll.availableWidth - 5)
-                    spacing: 9
-                    property string feedback: ""
-                    readonly property string invite: rooms.inviteKey.length
-                        ? invites.makeInvite(rooms.inviteAddress, rooms.inviteRoom, rooms.inviteKey, rooms.inviteTitle) : ""
-                    readonly property string compatibleInvite: rooms.inviteKey.length
-                        ? invites.makeInvite(rooms.inviteAddress, rooms.inviteRoom, rooms.inviteKey) : ""
-                    SmallText {
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        text: "Anyone with this invite can join. Share the link or QR only with people you trust."
+
+                // Keep the entire square (including the white scan margin) out
+                // of the scrolling area, even when the window is short.
+                Rectangle {
+                    objectName: "roomInviteQrFrame"
+                    visible: inviteSheet.invite.length > 0
+                    Layout.alignment: inviteSheet.sideBySide ? Qt.AlignCenter : Qt.AlignHCenter
+                    Layout.minimumWidth: inviteSheet.qrSide
+                    Layout.maximumWidth: inviteSheet.qrSide
+                    Layout.minimumHeight: inviteSheet.qrSide
+                    Layout.maximumHeight: inviteSheet.qrSide
+                    radius: 5
+                    color: "#ffffff"
+                    Image {
+                        objectName: "roomInviteQrImage"
+                        anchors.fill: parent
+                        source: inviteSheet.opened && inviteSheet.invite.length ? invites.qrImage(inviteSheet.invite) : ""
+                        cache: false
+                        smooth: false
+                        fillMode: Image.PreserveAspectFit
+                        Accessible.name: "Private room invite QR code"
                     }
-                    Rectangle {
-                        visible: privateInvite.invite.length > 0
-                        Layout.alignment: Qt.AlignHCenter
-                        Layout.preferredWidth: Math.min(205, privateInvite.width)
-                        Layout.preferredHeight: Layout.preferredWidth
-                        radius: 5
-                        color: "#ffffff"
-                        Image {
-                            anchors.fill: parent
-                            source: inviteSheet.opened && privateInvite.invite.length ? invites.qrImage(privateInvite.invite) : ""
-                            sourceSize.width: 256
-                            sourceSize.height: 256
-                            cache: false
-                            smooth: false
-                            fillMode: Image.PreserveAspectFit
-                            Accessible.name: "Private room invite QR code"
+                }
+                ScrollView {
+                    id: inviteDetails
+                    objectName: "roomInviteDetailsScroll"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.minimumHeight: 0
+                    clip: true
+                    contentWidth: availableWidth
+                    contentHeight: privateInvite.implicitHeight
+                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                    ColumnLayout {
+                        id: privateInvite
+                        width: Math.max(0, inviteDetails.availableWidth - 7)
+                        spacing: inviteSheet.shortScreen ? 5 : 8
+                        LabelText {
+                            text: "Private invite link"
+                            visible: inviteSheet.invite.length > 0
+                            font.weight: Font.DemiBold
+                            Layout.fillWidth: true
                         }
-                    }
-                    LabelText {
-                        text: "Private invite link"
-                        visible: privateInvite.invite.length > 0
-                        font.weight: Font.DemiBold
-                        Layout.fillWidth: true
-                    }
-                    TextArea {
-                        objectName: "selectableInviteLink"
-                        Accessible.name: "Private invite link"
-                        text: privateInvite.invite
-                        visible: text.length > 0
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: contentHeight + topPadding + bottomPadding
-                        readOnly: true
-                        selectByMouse: true
-                        wrapMode: TextEdit.WrapAnywhere
-                        textFormat: TextEdit.PlainText
-                        padding: 9
-                        font.pixelSize: 12
-                        color: win.ink
-                        selectionColor: win.accent
-                        selectedTextColor: win.accentInk
-                        background: Rectangle { radius: 8; color: win.raised; border.color: win.divider }
-                    }
-                    SmallText { text: rooms.inviteAddress; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere }
-                    SmallText { text: "Room ID (unchanged by rename): " + rooms.inviteRoom; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere }
-                    RowLayout {
-                        Layout.fillWidth: true
+                        TextArea {
+                            objectName: "selectableInviteLink"
+                            Accessible.name: "Private invite link"
+                            text: inviteSheet.invite
+                            visible: text.length > 0
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: contentHeight + topPadding + bottomPadding
+                            readOnly: true
+                            selectByMouse: true
+                            wrapMode: TextEdit.WrapAnywhere
+                            textFormat: TextEdit.PlainText
+                            padding: 9
+                            font.pixelSize: 12
+                            color: win.ink
+                            selectionColor: win.accent
+                            selectedTextColor: win.accentInk
+                            background: Rectangle { radius: 8; color: win.raised; border.color: win.divider }
+                        }
+                        SmallText { text: rooms.inviteAddress; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere }
+                        SmallText {
+                            text: "Room ID (unchanged by rename): " + rooms.inviteRoom
+                            Layout.fillWidth: true
+                            wrapMode: Text.WrapAnywhere
+                        }
+                        SmallText {
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            text: "Anyone with this invite can join. Share the link or QR only with people you trust."
+                        }
                         Action {
-                            text: "Copy invite key"
+                            objectName: "copyOlderInvite"
+                            visible: inviteSheet.compatibleInvite.length > 0
+                                && inviteSheet.compatibleInvite !== inviteSheet.invite
+                            text: "Copy link for older Nearline"
                             Layout.fillWidth: true
-                            enabled: rooms.inviteKey.length > 0
-                            onClicked: { notices.copyText(rooms.inviteKey); privateInvite.feedback = "Invite key copied." }
-                        }
-                        AccentAction {
-                            text: "Copy invite link"
-                            Layout.fillWidth: true
-                            enabled: privateInvite.invite.length > 0
-                            onClicked: { notices.copyText(privateInvite.invite); privateInvite.feedback = "Private invite link copied." }
+                            onClicked: {
+                                notices.copyText(inviteSheet.compatibleInvite)
+                                inviteSheet.feedback = "Compatible invite copied."
+                            }
                         }
                     }
-                    Action {
-                        objectName: "shareInviteQr"
-                        text: "Share QR code"
-                        Layout.fillWidth: true
-                        enabled: privateInvite.invite.length > 0
-                        onClicked: {
-                            if (!invites.shareQrImage(privateInvite.invite)) saveInviteQr.open()
-                        }
+                }
+            }
+            SmallText {
+                Layout.fillWidth: true
+                text: inviteSheet.feedback
+                visible: text.length > 0
+                elide: Text.ElideRight
+            }
+            // These controls never scroll behind the sheet boundary.
+            GridLayout {
+                columns: inviteSheet.sideBySide ? 3 : 2
+                columnSpacing: 8
+                rowSpacing: 7
+                Layout.fillWidth: true
+                Action {
+                    objectName: "copyInviteKey"
+                    text: inviteSheet.width < 360 ? "Copy key" : "Copy invite key"
+                    Accessible.name: "Copy invite key"
+                    Layout.fillWidth: true
+                    enabled: rooms.inviteKey.length > 0
+                    onClicked: { notices.copyText(rooms.inviteKey); inviteSheet.feedback = "Invite key copied." }
+                }
+                AccentAction {
+                    objectName: "copyInviteLink"
+                    text: inviteSheet.width < 360 ? "Copy link" : "Copy invite link"
+                    Accessible.name: "Copy invite link"
+                    Layout.fillWidth: true
+                    enabled: inviteSheet.invite.length > 0
+                    onClicked: { notices.copyText(inviteSheet.invite); inviteSheet.feedback = "Private invite link copied." }
+                }
+                Action {
+                    objectName: "shareInviteQr"
+                    text: "Share QR code"
+                    Layout.columnSpan: inviteSheet.sideBySide ? 1 : 2
+                    Layout.fillWidth: true
+                    enabled: inviteSheet.invite.length > 0
+                    onClicked: {
+                        if (!invites.shareQrImage(inviteSheet.invite)) saveInviteQr.open()
                     }
-                    Action {
-                        visible: privateInvite.compatibleInvite.length > 0 && privateInvite.compatibleInvite !== privateInvite.invite
-                        text: "Copy link for older Nearline"
-                        onClicked: {
-                            notices.copyText(privateInvite.compatibleInvite)
-                            privateInvite.feedback = "Compatible invite copied."
-                        }
-                    }
-                    SmallText { Layout.fillWidth: true; visible: text.length > 0; text: privateInvite.feedback }
                 }
             }
         }

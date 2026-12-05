@@ -41,7 +41,7 @@ trap 'rm -rf -- "$private"' EXIT
 base64 -d > "$private/release.p12" <<< "$NEARLINE_ANDROID_KEYSTORE_B64"
 unset NEARLINE_ANDROID_KEYSTORE_B64
 aligned="$input"
-if ! "$build_tools/zipalign" -c 4 "$input" >/dev/null 2>&1; then
+if ! "$build_tools/zipalign" -c -P 16 4 "$input" >/dev/null 2>&1; then
     aligned="$private/aligned.apk"
     "$build_tools/zipalign" -f -P 16 4 "$input" "$aligned"
 fi
@@ -57,7 +57,7 @@ if [[ "${#signers[@]}" != 1 || "${signers[0],,}" != "$expected" ]] ||
     echo 'Signed APK did not match the one pinned release certificate.' >&2
     exit 1
 fi
-"$build_tools/zipalign" -c 4 "$private/signed.apk" >/dev/null
+"$build_tools/zipalign" -c -P 16 4 "$private/signed.apk" >/dev/null
 mkdir -p "$output"
 name="NearlineChat-$version-android-arm64.apk"
 cp "$private/signed.apk" "$output/$name"

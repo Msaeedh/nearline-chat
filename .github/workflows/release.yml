@@ -3,7 +3,7 @@ name: Package Nearline Chat
 on:
   push:
     branches: [master]
-    paths: ['packaging/release-version.txt']
+    paths: ['packaging/release-version.txt', 'packaging/release-channel.txt']
     tags: ['v*']
   workflow_dispatch:
     inputs:
@@ -42,21 +42,34 @@ jobs:
           release_event=false
           release_kind=none
           label="preview-${GITHUB_SHA:0:12}"
+          core="$(sed -nE 's/^project\(NearlineChat VERSION ([0-9]+\.[0-9]+\.[0-9]+).*$/\1/p' CMakeLists.txt)"
+          channel=preview
+          if [[ -f packaging/release-channel.txt ]]; then
+            channel="$(cat packaging/release-channel.txt)"
+          fi
+          case "$channel" in preview|stable) ;; *) echo "Invalid release channel" >&2; exit 2 ;; esac
           if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
             label="$GITHUB_REF_NAME"
             release_event=true
             release_kind=signed
-          elif [[ "$GITHUB_REF" == refs/heads/master ]] &&
-               [[ "$GITHUB_EVENT_NAME" == push || "$REQUEST_PUBLISH" == true ]]; then
+          elif [[ "$GITHUB_REF" == refs/heads/master ]] && [[ "$REQUEST_PUBLISH" == true ]]; then
             label="$(cat packaging/release-version.txt)"
             release_event=true
             release_kind=signed
-            if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-              release_kind=preview
-            fi
+          elif [[ "$GITHUB_REF" == refs/heads/master && "$GITHUB_EVENT_NAME" == push && "$channel" == preview ]]; then
+            label="$(cat packaging/release-version.txt)"
+            release_event=true
+            release_kind=preview
           elif [[ "$REQUEST_PUBLISH" == true ]]; then
             echo "Manual publication is allowed only from master." >&2
             exit 2
+          fi
+          if [[ "$channel" == stable && "$release_event" == false ]]; then
+            if [[ "v$core" != "$(cat packaging/release-version.txt)" ]]; then
+              echo "Stable candidate version does not match CMakeLists.txt." >&2
+              exit 2
+            fi
+            label="v$core-rc-${GITHUB_SHA:0:12}"
           fi
           if [[ "$release_event" == true ]]; then
             if ! [[ "$label" =~ ^v(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]]; then
@@ -246,9 +259,38 @@ jobs:
           if-no-files-found: error
           retention-days: 10
 
+  verify-signed-android:
+    if: needs.version.outputs.release_kind == 'signed'
+    needs: [version, sign-android]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          java-version: '17'
+          distribution: temurin
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: nearline-android-signed
+          path: signed
+      - name: Install and launch the exact official Android APK
+        shell: bash
+        env:
+          VERSION_LABEL: ${{ needs.version.outputs.label }}
+        run: |
+          set -euo pipefail
+          apk="NearlineChat-$VERSION_LABEL-android-arm64.apk"
+          (cd signed && sha256sum --strict --check "$apk.sha256")
+          bash tests/android_launch_smoke.sh "signed/$apk"
+
   publish:
     if: needs.version.outputs.release_kind == 'signed'
-    needs: [version, windows, sign-android]
+    needs: [version, windows, verify-signed-android]
     concurrency:
       group: nearline-publish
       cancel-in-progress: false
@@ -277,10 +319,17 @@ jobs:
           android="NearlineChat-$VERSION_LABEL-android-arm64.apk"
           sha256sum --strict --check "$windows.sha256" "$android.sha256"
           cat > notes.md <<'NOTES'
-          - **Windows x64:** unzip the whole folder and run NearlineChat.exe. The app is not code-signed.
-          - **Android arm64:** installable APK signed with the permanent Nearline release certificate. If upgrading a legacy debug-signed preview (v0.2.0 or earlier), Android requires a one-time uninstall, which clears local app settings. Later signed builds can update in place.
-          - Verify each download against its adjacent SHA-256 file. See the repository's packaging instructions and third-party notices for the build and dependency details.
+          ## Nearline Chat
+
+          Chat on the same trusted Wi-Fi without creating an account, host a local room on your device, or connect across networks using a compatible HTTPS relay. Nearline does not provide a public relay.
+
+          - **Windows x64:** extract the entire ZIP, then run `NearlineChat.exe`. The app is not Authenticode-signed.
+          - **Android ARM64 (Android 9 or later):** install the APK from this release. If an older preview has a different signing certificate, back up anything important before uninstalling it; uninstalling clears local app data. Future releases from the same key can update in place.
+          - **Verification:** Windows regression and portable startup checks, Android release certificate verification, and install-and-launch of the exact signed APK. SHA-256 files are attached.
           NOTES
+          if [[ "$VERSION_LABEL" == v1.0.0 ]]; then
+            printf '\n**First official release:** the full room invite QR code and share controls now fit without scrolling at normal window sizes.\n' >> notes.md
+          fi
           printf '\nBuild pipeline: %s/%s/actions/runs/%s\n' "$GITHUB_SERVER_URL" "$GH_REPO" "$GITHUB_RUN_ID" >> notes.md
           if draft="$(gh release view "$VERSION_LABEL" --json isDraft --jq .isDraft 2>/dev/null)"; then
             if [[ "$draft" == true ]]; then
@@ -322,7 +371,7 @@ jobs:
             fi
           fi
           gh release create "$VERSION_LABEL" "$windows" "$windows.sha256" "$android" "$android.sha256" \
-            --title "Nearline Chat $VERSION_LABEL" --notes-file notes.md "${options[@]}"
+            --title "Nearline Chat $VERSION_LABEL" --notes-file notes.md --latest "${options[@]}"
 
   publish-preview:
     if: ${{ !cancelled() && needs.version.outputs.release_kind == 'preview' && needs.android.result == 'success' && needs.windows.result == 'success' }}

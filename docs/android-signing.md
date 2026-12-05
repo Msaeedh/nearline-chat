@@ -1,6 +1,6 @@
 # Set up permanent Android release signing
 
-Android permits an in-place update when the new APK uses the same package ID and signing certificate, and a compatible version code. Nearline keeps package ID `com.saeed.nearlinechat` and increases the version code with each release. The v0.1.x and v0.2.0 APKs were signed with ephemeral CI debug keys. Those old keys are not available, so moving to the permanent signer needs **one last uninstall and reinstall**. That clears local settings. Later APKs signed with the same permanent key install over the existing app.
+Android permits an in-place update when the new APK uses the same package ID and signing certificate, and a compatible version code. Nearline keeps package ID `com.saeed.nearlinechat` and increases the version code with each release. The 0.x preview APKs use CI debug signing, not the release certificate. If Android refuses an upgrade because the signatures differ, switching from a preview requires uninstalling it once; that removes the local profile, chats, and app-managed files. Save important files outside the app first. Later APKs signed with the same permanent key install over the existing app.
 
 ## One-time setup for the repository owner
 
@@ -25,6 +25,6 @@ The workflow verifies the signed APK against that public fingerprint and won't p
 
 ## Publish the first signed release
 
-After the secrets are set, open [Actions → Package Nearline Chat](https://github.com/Msaeedh/nearline-chat/actions/workflows/release.yml), choose **Run workflow** from `master`, and enable **Publish**. Releases use the version in `packaging/release-version.txt`. A normal later version bump on `master` starts the release workflow automatically. A manual run without **Publish** only produces test artifacts and does not create a release.
+After the secrets are set, open [Actions → Package Nearline Chat](https://github.com/Msaeedh/nearline-chat/actions/workflows/release.yml), choose **Run workflow** from `master`, and enable **Publish**. Releases use the version in `packaging/release-version.txt`. In the stable channel, a version bump on `master` starts a candidate build and does not publish or create a release tag. An explicit **Publish** run from `master`, or a matching release tag push, starts the stable release. A manual run without **Publish** also only produces test artifacts. The publication job requires Windows testing and startup, the pinned Android certificate, and a successful emulator launch of the exact signed APK.
 
 Download the APK from [Releases](https://github.com/Msaeedh/nearline-chat/releases/latest), not from unsigned or debug workflow artifacts. If you already have the first permanently signed Nearline installed, open and install the new APK directly. Android may still ask you to confirm installation from outside the Play Store; it no longer needs the previous app removed for a routine upgrade.

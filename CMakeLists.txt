@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(NearlineChat VERSION 0.6.5 LANGUAGES CXX)
+project(NearlineChat VERSION 1.0.0 LANGUAGES CXX)
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network Multimedia QuickDialogs2)
 qt_standard_project_setup(REQUIRES 6.8)
@@ -119,6 +119,9 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
         tests/ChatHistoryScrollFixture.qml qml/ChatHistoryScroll.qml qml/NLButton.qml)
     add_test(NAME nearline-qml-chat-scroll COMMAND NearlineChatScrollTest)
     set_tests_properties(nearline-qml-chat-scroll PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 15)
+    add_test(NAME nearline-qml-invite-layout COMMAND NearlineChat --smoke --invite-preview)
+    set_tests_properties(nearline-qml-invite-layout PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 15)
     add_test(NAME nearline-qml-room-workspace COMMAND NearlineChat --smoke --room-preview)
     set_tests_properties(nearline-qml-room-workspace PROPERTIES

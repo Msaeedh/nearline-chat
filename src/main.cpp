@@ -165,6 +165,7 @@ int main(int argc, char **argv) {
     const bool smoke = args.contains(QStringLiteral("--smoke"));
     const bool profilePreview = capture && args.contains(QStringLiteral("--profile-preview"));
     const bool roomPreview = (capture || smoke) && args.contains(QStringLiteral("--room-preview"));
+    const bool invitePreview = (capture || smoke) && args.contains(QStringLiteral("--invite-preview"));
     QCoreApplication::setOrganizationName(QStringLiteral("SaeedSamples"));
     QCoreApplication::setApplicationName(capture || smoke
         ? QStringLiteral("NearlineChatPreview") : QStringLiteral("NearlineChat"));
@@ -238,7 +239,8 @@ int main(int argc, char **argv) {
     LocalTransfers localTransfers(&mesh, {}, !(capture || smoke));
     std::unique_ptr<PeerHub> previewPeer;
     if (capture || smoke) {
-        if ((capture && !profilePreview) || roomPreview) mesh.setDisplayName(QStringLiteral("Saeed"));
+        if (invitePreview) mesh.setDisplayName(QStringLiteral("Alex"));
+        else if ((capture && !profilePreview) || roomPreview) mesh.setDisplayName(QStringLiteral("Saeed"));
         previewPeer = std::make_unique<PeerHub>(companionOptions);
         previewPeer->setDisplayName(QStringLiteral("Mina"));
     }
@@ -476,6 +478,77 @@ int main(int argc, char **argv) {
     preferences.setPaletteName(args.contains(QStringLiteral("--ember-preview")) ? QStringLiteral("ember")
         : (args.contains(QStringLiteral("--iris-preview")) || (smoke && !hackerPreview)
             ? QStringLiteral("iris") : QStringLiteral("aurora")));
+    if (invitePreview) {
+        // Exercise the real popup using a synthetic local-only test target. Do
+        // not load or share saved settings/invitations from the user's profile.
+        const QUrl server(QStringLiteral("https://127.0.0.1:9"));
+        const QString testRoom(QStringLiteral("weekend-planning"));
+        const QString testKey(QStringLiteral("FixtureOnly_").repeated(6));
+        const auto expected = invites.makeInvite(server, testRoom, testKey);
+        const auto findVisual = [&](auto &&self, QQuickItem *parent, const QString &name) -> QQuickItem * {
+            if (parent->objectName() == name) return parent;
+            for (auto *child : parent->childItems()) if (auto *item = self(self, child, name)) return item;
+            return nullptr;
+        };
+        const auto control = [&](const QString &name) { return findVisual(findVisual, window->contentItem(), name); };
+        const auto sceneRect = [](const QQuickItem *item) {
+            return item && item->isVisible() ? item->mapRectToScene(item->boundingRect()) : QRectF{};
+        };
+        const QSize sizes[] = {{1160, 760}, {320, 480}, {720, 360}};
+        const int count = capture ? 1 : 3;
+        const int first = capture && narrow ? 1 : 0;
+        int step = 0;
+        QTimer scenario;
+        scenario.setInterval(180);
+        window->setMinimumSize(QSize(320, 300));
+        window->resize(sizes[first]);
+        if (expected.isEmpty() || !rooms.join(server, testRoom, testKey, QStringLiteral("Preview user"))
+            || !rooms.showInvite(QString{})) {
+            qCritical("Could not stage synthetic invite");
+            return 25;
+        }
+        QObject::connect(&scenario, &QTimer::timeout, &app, [&] {
+            auto *sheet = window->findChild<QObject *>(QStringLiteral("roomInviteSheet"));
+            const auto body = sceneRect(sheet ? sheet->property("contentItem").value<QQuickItem *>() : nullptr);
+            const auto *image = control(QStringLiteral("roomInviteQrImage"));
+            if (body.isEmpty() || !image || image->property("status").toInt() != 1) return;
+            const auto qr = sceneRect(image);
+            const auto key = sceneRect(control(QStringLiteral("copyInviteKey")));
+            const auto link = sceneRect(control(QStringLiteral("copyInviteLink")));
+            const auto share = sceneRect(control(QStringLiteral("shareInviteQr")));
+            const auto *details = control(QStringLiteral("roomInviteDetailsScroll"));
+            const auto *field = control(QStringLiteral("selectableInviteLink"));
+            if (qr.isEmpty() || key.isEmpty() || link.isEmpty() || share.isEmpty()
+                || !body.adjusted(-1, -1, 1, 1).contains(qr)
+                || !body.adjusted(-1, -1, 1, 1).contains(key)
+                || !body.adjusted(-1, -1, 1, 1).contains(link)
+                || !body.adjusted(-1, -1, 1, 1).contains(share)
+                || qr.intersects(key) || qr.intersects(link) || qr.intersects(share)
+                || !details || !field || field->property("text").toString() != expected
+                || (first + step == 0 && details->property("contentHeight").toDouble() > details->height() + 1)) {
+                qCritical("Invite layout did not fit visible QR and controls at %dx%d (step %d)",
+                          window->width(), window->height(), first + step);
+                app.exit(26); return;
+            }
+            const auto shot = window->grabWindow();
+            const auto pixels = shot.isNull() ? 1.0 : qreal(shot.width()) / window->width();
+            const auto rasterRect = QRectF(qr.x() * pixels, qr.y() * pixels,
+                                          qr.width() * pixels, qr.height() * pixels).toAlignedRect();
+            if (shot.isNull() || invites.decodeQrImage(shot.copy(rasterRect)) != expected
+                || (capture && !shot.save(path))) {
+                qCritical("Rendered invite QR did not scan at %dx%d", window->width(), window->height());
+                app.exit(27); return;
+            }
+            if (++step == count) { app.exit(0); return; }
+            window->resize(sizes[first + step]);
+        });
+        scenario.start();
+        QTimer::singleShot(6500, &app, [&] {
+            qCritical("Invite layout check timed out at step %d", step);
+            app.exit(28);
+        });
+        return app.exec();
+    }
     if (roomPreview) {
         window->resize(420, 820);
         RelayClient guest(true);

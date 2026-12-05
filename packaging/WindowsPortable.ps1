@@ -22,7 +22,7 @@ $testStderr = $env:QT_FORCE_STDERR_LOGGING
 try {
     $env:PATH = "$(Join-Path $qt 'bin');$testPath"
     $env:QT_FORCE_STDERR_LOGGING = '1'
-    & ctest --test-dir $build -C Release --output-on-failure -R '^nearline-(peer-exchange|peer-one-way-discovery|chat-history|device-protocol|device-host-reconnect|qml-reaction-picker|qml-chat-scroll|qml-room-workspace|qml-quit-session|desktop-activation)$'
+    & ctest --test-dir $build -C Release --output-on-failure -R '^nearline-(peer-exchange|peer-one-way-discovery|chat-history|device-protocol|device-host-reconnect|qml-reaction-picker|qml-chat-scroll|qml-room-workspace|qml-invite-layout|qml-quit-session|desktop-activation)$'
     if ($LASTEXITCODE) { throw 'Nearby messaging, room protocol, or history regression check failed' }
 } finally {
     $env:PATH = $testPath

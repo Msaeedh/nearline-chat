@@ -6,6 +6,18 @@
 
 On the same Wi-Fi, Nearline finds other people automatically. Nobody has to host, sign in, or look up an IP address. Host a room from your PC or phone on trusted Wi-Fi or a private VPN. For people on unrelated networks, use an HTTPS relay room. Nearline is a separate project inspired by [ChatRoom](https://github.com/Msaeedh/Sample-projects/tree/master/ChatRoom), which stays separate and unchanged.
 
+## Nearline 1.0
+
+Nearline connects people on the same trusted Wi-Fi without accounts, or across networks through a compatible HTTPS relay. Use **Nearby** for direct chat, files, and voice notes; use **Rooms** for group chats, voice calls, and QR invitations. Choose Light, Dark or Hacker Dark, and keep chat history on your device.
+
+The 1.0 release candidate adds a room Invite layout that keeps the complete QR code, invite link, and copy/share controls in view at normal window sizes. The official download is published only after both platform builds and the Android release-signing checks pass. The preview below remains available in the meantime.
+
+| Platform | 1.0 distribution |
+| --- | --- |
+| Windows x64 | Portable ZIP. Extract the entire folder before running `NearlineChat.exe`. No Windows code-signing certificate is included. |
+| Android ARM64, Android 9+ | APK from GitHub Releases. The official build uses the pinned release certificate; switching from a differently signed preview may require uninstalling it once, which clears local app data. |
+| iOS | Simulator preview only; no official iPhone binary. |
+
 ## Downloads and release history
 
 **Recommended: v0.6.5 preview.** Update both devices. This release adds the message menu, smoother chat scrolling, multiple local rooms, and Settings → Quit.
@@ -33,6 +45,13 @@ On the same Wi-Fi, Nearline finds other people automatically. Nobody has to host
 | [**v0.1.0**](https://github.com/Msaeedh/nearline-chat/releases/tag/v0.1.0) | First release: automatic LAN discovery, direct text chat, light and dark modes, and three palettes. |
 
 ## See it in action
+
+| Room invite on desktop | Room invite at phone width |
+| --- | --- |
+| <img src="docs/nearline-v100-invite.png" alt="The full QR code, private link, and copy and share buttons in the desktop Invite screen" width="510"> | <img src="docs/nearline-v100-invite-compact.png" alt="The Invite screen at phone width in Hacker Dark, with the QR and main buttons visible" width="180"> |
+
+Captured in the running Qt app with demo data; the displayed invite is not for a real room.
+
 
 | Nearby and Rooms on desktop | Room on a phone-width layout |
 | --- | --- |
