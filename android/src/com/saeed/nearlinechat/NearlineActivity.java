@@ -6,6 +6,7 @@ import android.content.pm.PackageManager;
 import android.provider.Settings;
 import android.content.Intent;
 import android.net.Uri;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
 import java.util.concurrent.atomic.AtomicReference;
@@ -14,6 +15,8 @@ import org.qtproject.qt.android.bindings.QtActivity;
 public final class NearlineActivity extends QtActivity {
     private static final AtomicReference<String> pendingInvite = new AtomicReference<>();
     private static volatile Context application;
+    private static volatile boolean nearbyMulticastRequested;
+    private WifiManager.MulticastLock nearbyMulticastLock;
     private static final int MICROPHONE_REQUEST_CODE = 0x4E73;
     private static final String MICROPHONE_PREFS = "nearline-permissions";
     private static final String MICROPHONE_ASKED = "microphone-asked";
@@ -51,17 +54,58 @@ public final class NearlineActivity extends QtActivity {
     public void onResume() {
         super.onResume();
         resumed.set(this);
+        updateNearbyMulticast();
+    }
+
+    // Only keep the Wi-Fi multicast receive filter open while this Activity
+    // is visible and the user has Nearby enabled; normal unicast is unchanged.
+    public static void setNearbyMulticastEnabled(boolean enabled) {
+        nearbyMulticastRequested = enabled;
+        final NearlineActivity activity = resumed.get();
+        if (activity != null) activity.runOnUiThread(activity::updateNearbyMulticast);
+    }
+
+    private void updateNearbyMulticast() {
+        if (!nearbyMulticastRequested || resumed.get() != this || isFinishing()) {
+            releaseNearbyMulticast();
+            return;
+        }
+        try {
+            if (nearbyMulticastLock == null) {
+                final WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                if (wifi == null) return;
+                nearbyMulticastLock = wifi.createMulticastLock("nearline:nearby");
+                nearbyMulticastLock.setReferenceCounted(false);
+            }
+            if (!nearbyMulticastLock.isHeld()) nearbyMulticastLock.acquire();
+        } catch (RuntimeException ignored) {
+            // Wi-Fi multicast is best effort; IPv4 broadcast and direct
+            // discovery remain available if the OS does not grant this lock.
+        }
+    }
+
+    private void releaseNearbyMulticast() {
+        if (nearbyMulticastLock == null) return;
+        try {
+            if (nearbyMulticastLock.isHeld()) nearbyMulticastLock.release();
+        } catch (RuntimeException ignored) {
+            // The OS may already have released a dying Activity's lock.
+        } finally {
+            nearbyMulticastLock = null;
+        }
     }
 
     @Override
     public void onPause() {
         resumed.compareAndSet(this, null);
+        releaseNearbyMulticast();
         super.onPause();
     }
 
     @Override
     public void onDestroy() {
         resumed.compareAndSet(this, null);
+        releaseNearbyMulticast();
         if (microphoneRequest != 0) {
             final long request = microphoneRequest;
             microphoneRequest = 0;

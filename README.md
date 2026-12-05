@@ -35,9 +35,9 @@ On the same Wi-Fi, Nearline finds other people automatically. Nobody has to host
 | --- | --- |
 | <img src="docs/nearline-v062-sidebar.png" alt="Nearby and Rooms together beside an open conversation" width="370"> | <img src="docs/nearline-v062-room.png" alt="A local room with compact chat, people and voice controls" width="220"> |
 
-| Hacker Dark | Shared Files in Light mode |
+| Shared Files in Hacker Dark | Shared Files in Light mode |
 | --- | --- |
-| <img src="docs/nearline-v061-hacker.png" alt="A real Nearby conversation using the Hacker Dark theme" width="370"> | <img src="docs/nearline-v061-shared-files-light.png" alt="Shared Files with two sample entries, using the Light theme" width="370"> |
+| <img src="docs/nearline-v063-shared-area.png" alt="Shared Area folder icon and two sample files in Hacker Dark" width="370"> | <img src="docs/nearline-v061-shared-files-light.png" alt="Shared Files with two sample entries, using the Light theme" width="370"> |
 
 | Room workspace | Light settings |
 | --- | --- |
@@ -96,6 +96,12 @@ Room creation and calls require the relay to be [updated and configured](docs/re
 - Light, Dark and Hacker themes, three palettes, themed settings and a configurable Enter-to-send preference. Chat history is stored locally.
 
 See the [feature brainstorm and scope decisions](docs/feature-notes.md).
+
+## v0.6.3: Nearby messaging and Shared Files
+
+- **Nearby discovery:** Nearline can confirm the direct connection when discovery packets arrive in only one direction. For the best results, update both devices. A network that blocks devices from reaching each other still cannot carry local messages.
+- **Typing on phones:** Send stays available while the keyboard is composing the message, without sending only the already-committed part.
+- **Shared Files:** the file-sharing screen and profile shortcuts now have a matching folder icon that follows the active palette.
 
 ## v0.6.2: Nearby and rooms side by side
 

@@ -113,6 +113,18 @@ Popup {
         spacing: 10
         RowLayout {
             Layout.fillWidth: true
+            spacing: 10
+            Rectangle {
+                objectName: "sharedAreaLogo"
+                visible: sheet.page === "own" || sheet.page === "remote"
+                Layout.preferredWidth: sheet.compact ? 38 : 44
+                Layout.preferredHeight: Layout.preferredWidth
+                radius: 11
+                color: sheet.appWindow.tone
+                border.color: sheet.appWindow.divider
+                Accessible.ignored: true
+                SharedAreaIcon { anchors.centerIn: parent; width: 27; height: width; ink: sheet.appWindow.accent }
+            }
             Caption {
                 font.pixelSize: sheet.compact ? 20 : 24
                 font.bold: true

@@ -13,6 +13,7 @@
 #include <QFile>
 #include <QGuiApplication>
 #include <QImage>
+#include <QInputMethodEvent>
 #include <QMetaEnum>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -31,6 +32,7 @@
 #endif
 #include <QUrl>
 
+#include <algorithm>
 #include <memory>
 
 namespace {
@@ -306,7 +308,21 @@ int main(int argc, char **argv) {
                 ++step;
             } else if (step == 2 && client->roomMessages().size() == 1) {
                 auto *roomInput = control(QStringLiteral("roomMessageInput"));
-                if (!roomInput || !roomInput->setProperty("text", answer)
+                if (!roomInput) { app.exit(9); return; }
+                if (smoke) {
+                    auto *send = control(QStringLiteral("sendRoomTextButton"));
+                    if (!send || !roomInput->isEnabled() || send->isEnabled()) { app.exit(9); return; }
+                    roomInput->forceActiveFocus();
+                    QInputMethodEvent preedit(answer, {});
+                    QCoreApplication::sendEvent(roomInput, &preedit);
+                    if (!send->isEnabled() || !roomInput->property("text").toString().isEmpty()
+                        || !click(QStringLiteral("sendRoomTextButton"))) { app.exit(9); return; }
+                    QTimer::singleShot(60, roomInput, [roomInput, answer] {
+                        QInputMethodEvent commit;
+                        commit.setCommitString(answer);
+                        QCoreApplication::sendEvent(roomInput, &commit);
+                    });
+                } else if (!roomInput->setProperty("text", answer)
                     || !click(QStringLiteral("sendRoomTextButton"))) { app.exit(9); return; }
                 ++step;
             } else if (step == 3 && guest.roomMessages().size() == 2 && client->roomTitle() == "Weekend crew") {
@@ -374,7 +390,31 @@ int main(int argc, char **argv) {
             return;
         }
         previewPeer->send(QStringLiteral("Hey Saeed, I just opened Nearline. Can you see me?"));
-        QTimer::singleShot(100, &app, [&] { mesh.send(QStringLiteral("Yep. You appeared as soon as I opened the app.")); });
+        QTimer::singleShot(100, &app, [&] {
+            const auto response = QStringLiteral("Yep. You appeared as soon as I opened the app.");
+            if (!smoke) { mesh.send(response); return; }
+            // Exercise the real composer when a mobile-style IME still owns the
+            // visible text. The offscreen input method can't commit on demand,
+            // so simulate an asynchronous platform commit after activating Send.
+            auto *input = window->findChild<QQuickItem *>(QStringLiteral("messageInput"));
+            auto *send = window->findChild<QQuickItem *>(QStringLiteral("sendButton"));
+            if (!input || !send || !input->isEnabled() || send->isEnabled()) { app.exit(19); return; }
+            input->forceActiveFocus();
+            QInputMethodEvent preedit(response, {});
+            QCoreApplication::sendEvent(input, &preedit);
+            if (!input->property("text").toString().isEmpty() || !send->isEnabled()) {
+                qCritical("Nearby Send was disabled while the IME composed text");
+                app.exit(19); return;
+            }
+            if (!QMetaObject::invokeMethod(send, "clicked") || !input->property("text").toString().isEmpty()) {
+                app.exit(19); return;
+            }
+            QTimer::singleShot(60, input, [input, response] {
+                QInputMethodEvent commit;
+                commit.setCommitString(response);
+                QCoreApplication::sendEvent(input, &commit);
+            });
+        });
         QTimer::singleShot(200, &app, [&] { previewPeer->send(QStringLiteral("That was easy. See you in the lab at 10?")); });
         QTimer::singleShot(300, &app, [&] { mesh.send(QStringLiteral("I’ll be there.")); });
     });
@@ -415,7 +455,13 @@ int main(int argc, char **argv) {
         const auto shot = window->grabWindow();
         const bool realConversation = discoveryPreview ? !firstOnlinePeer(mesh).isEmpty()
             : mesh.messages().size() == 4 && previewPeer->messages().size() == 4;
-        const bool good = !shot.isNull() && realConversation
+        const auto received = previewPeer->messages();
+        const bool sentFromComposer = !smoke || std::any_of(received.cbegin(), received.cend(), [](const auto &row) {
+            const auto entry = row.toMap();
+            return !entry.value("outgoing").toBool()
+                && entry.value("text") == QStringLiteral("Yep. You appeared as soon as I opened the app.");
+        });
+        const bool good = !shot.isNull() && realConversation && sentFromComposer
             && (!capture || shot.save(path));
         app.exit(good ? 0 : 1);
     });

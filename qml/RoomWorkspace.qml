@@ -15,6 +15,7 @@ Item {
     property bool showingPeople: false
     property bool refreshArmed: false
     property string sendNotice: ""
+    property string pendingRoomSend: ""
     property string voiceDraftRoom: ""
     readonly property bool canRecordRoomVoice: inRoom && relay.state === "online"
                                              && !!relay.roomVoiceNotes && !app.voiceBusy
@@ -37,6 +38,8 @@ Item {
     signal leaveRequested(string roomId, string roomName)
     signal profileRequested()
     onRoomIdChanged: {
+        pendingRoomSend = ""
+        roomCommitDeadline.stop()
         discardRoomVoice()
         if (input && visibleDraftId.length) roomDrafts[visibleDraftId] = input.text
         visibleDraftId = roomId
@@ -44,7 +47,11 @@ Item {
         showingPeople = false
         sendNotice = ""
     }
-    onVisibleChanged: if (!visible) discardRoomVoice()
+    onVisibleChanged: if (!visible) {
+        pendingRoomSend = ""
+        roomCommitDeadline.stop()
+        discardRoomVoice()
+    }
     function discardRoomVoice() {
         if (!voiceDraftRoom.length) return
         voiceDraftRoom = ""
@@ -59,7 +66,37 @@ Item {
         if (state === "rejected") return "Invite declined"
         return "Connecting"
     }
+    Timer {
+        id: roomCommitDeadline
+        interval: 1200
+        onTriggered: {
+            const destination = view.pendingRoomSend
+            view.pendingRoomSend = ""
+            if (destination.length && destination === view.roomId)
+                view.sendNotice = "Finish composing with your keyboard, then tap Send again."
+        }
+    }
     function sendText() {
+        if (!input.enabled || !inRoom || !visible) return
+        if (!input.preeditText.length) {
+            if (pendingRoomSend.length) finishPendingRoomSend()
+            else finishRoomSend(roomId)
+            return
+        }
+        pendingRoomSend = roomId
+        roomCommitDeadline.restart()
+        Qt.inputMethod.commit()
+        if (!input.preeditText.length) Qt.callLater(view.finishPendingRoomSend)
+    }
+    function finishPendingRoomSend() {
+        if (!pendingRoomSend.length || input.preeditText.length) return
+        const destination = pendingRoomSend
+        pendingRoomSend = ""
+        roomCommitDeadline.stop()
+        finishRoomSend(destination)
+    }
+    function finishRoomSend(destination) {
+        if (!input.enabled || !inRoom || !visible || destination !== roomId || input.preeditText.length) return
         const value = input.text.trim()
         if (!value.length) return
         if (!relay.sendRoomText(value)) {
@@ -490,9 +527,20 @@ Item {
                 color: view.app.ink
                 placeholderTextColor: view.app.hint
                 onAccepted: if (view.prefs.sendOnEnter) view.sendText()
+                onPreeditTextChanged: {
+                    if (view.pendingRoomSend.length && !preeditText.length)
+                        Qt.callLater(view.finishPendingRoomSend)
+                }
                 background: Rectangle { radius: 10; color: view.app.raised; border.color: input.activeFocus ? view.app.accent : view.app.divider }
             }
-            Pill { text: "Send"; emphatic: true; enabled: input.enabled && input.text.trim().length > 0; onClicked: view.sendText(); objectName: "sendRoomTextButton" }
+            Pill {
+                text: "Send"
+                emphatic: true
+                objectName: "sendRoomTextButton"
+                focusPolicy: view.app.handheld ? Qt.TabFocus : Qt.StrongFocus
+                enabled: input.enabled && (input.text.trim().length > 0 || input.preeditText.trim().length > 0)
+                onClicked: view.sendText()
+            }
         }
     }
 

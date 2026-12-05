@@ -11,6 +11,7 @@
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QUdpSocket>
+#include <QUuid>
 #include <iostream>
 #include <memory>
 
@@ -63,10 +64,12 @@ int main(int argc, char **argv) {
         aSettings.bindPort = aPort.localPort();
         bSettings.bindPort = bPort.localPort();
         aSettings.loopbackTargets = {bSettings.bindPort};
-        // B can reply and maintain a directed route, but its periodic
-        // broadcast-equivalent can be suppressed to model an asymmetric LAN.
+        // In asymmetric mode B drops every incoming UDP packet, including
+        // directed replies. It can only learn A through the challenge-checked
+        // return-path probe after A sees B's normal outbound beacon.
         CHECK(observer.bind(QHostAddress::LocalHost, 0, QUdpSocket::DontShareAddress));
-        bSettings.loopbackTargets = {oneWayBeacon ? quint16(0) : aSettings.bindPort, observer.localPort()};
+        bSettings.loopbackTargets = {aSettings.bindPort, observer.localPort()};
+        bSettings.dropLoopbackDiscovery = oneWayBeacon;
     }
     aSettings.heartbeatMs = bSettings.heartbeatMs = 90;
     aSettings.expiryMs = bSettings.expiryMs = 480;
@@ -129,6 +132,26 @@ int main(int argc, char **argv) {
         const auto beacon = QJsonDocument::fromJson(observer.receiveDatagram().data()).object();
         const auto bPort = beacon.value("port").toInt();
         CHECK(bPort > 0 && bPort <= 65535);
+        {
+            // Merely opening a same-link TCP socket does not authorize a new
+            // peer. A wrong advertised challenge returns no proof or data.
+            QTcpSocket incorrectProbe;
+            bool connected = false;
+            QByteArray reply;
+            QObject::connect(&incorrectProbe, &QTcpSocket::connected, &app, [&] {
+                connected = true;
+                const auto uuid = [] { return QUuid::createUuid().toString(QUuid::WithoutBraces); };
+                const auto probe = QJsonDocument(QJsonObject{{"protocol", "nearline/1"}, {"type", "nearby-probe"},
+                    {"id", uuid()}, {"to", bId}, {"name", "Unproved device"}, {"port", bPort},
+                    {"probeToken", uuid()}, {"messageId", uuid()}, {"targetToken", uuid()}})
+                    .toJson(QJsonDocument::Compact) + '\n';
+                incorrectProbe.write(probe);
+            });
+            QObject::connect(&incorrectProbe, &QTcpSocket::readyRead, &app, [&] { reply += incorrectProbe.readAll(); });
+            incorrectProbe.connectToHost(QHostAddress::LocalHost, quint16(bPort));
+            CHECK(until([&] { return connected && incorrectProbe.state() == QAbstractSocket::UnconnectedState; }));
+            CHECK(reply.isEmpty() && b->peers().size() == 1 && peerId(*b, "Unproved device").isEmpty());
+        }
         const auto id = message(a, 0).value("messageId").toString();
         QTcpSocket retry;
         QByteArray acknowledgment;

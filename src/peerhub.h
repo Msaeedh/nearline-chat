@@ -37,6 +37,9 @@ public:
         int expiryMs = 8500;
         bool savePreferences = true;
         bool saveHistory = true;
+        // Deterministic regression: emulate a Wi-Fi stack dropping every
+        // incoming discovery datagram while TCP on that link still works.
+        bool dropLoopbackDiscovery = false;
     };
 
     explicit PeerHub(QObject *parent = nullptr);
@@ -92,6 +95,14 @@ private:
         QSet<QHostAddress> sources;
         QHash<QHostAddress, quint16> routes;
         QHash<QHostAddress, quint16> discoveryRoutes;
+        QHash<QHostAddress, QHostAddress> localRoutes;
+        QString probeToken;
+        QHostAddress verifiedAddress;
+        qint64 lastProbeAt = -1;
+        qint64 routeObservedAt = -1;
+        qint64 proofAt = -1;
+        qsizetype probeRouteOffset = 0;
+        int probeFailures = 0;
         qsizetype routeOffset = 0;
         quint16 port = 0;
         qint64 seen = 0;
@@ -107,8 +118,16 @@ private:
         // history. An offline device is listed only if it has a conversation.
         bool listed() const { return online || !messages.isEmpty(); }
     };
+    QJsonObject discoveryAnnouncement() const;
     QByteArray discoveryStamp() const;
+    bool observePeer(const QJsonObject &announcement, const QHostAddress &sender,
+                     const QHostAddress &local, quint16 discoveryPort, bool trustedRoute);
+    void probeKnownPeers();
+    void probePeer(const QString &peerId, const QHostAddress &address, quint16 port,
+                   const QHostAddress &source, const QString &token);
+    bool routeReady(const Peer &peer) const;
     void broadcast();
+    void updateMulticastMemberships();
     void flushQueuedText();
     bool transmit(const QString &peerId, const QString &messageId, const QVariantMap &payload, bool attachment);
     void receiveDiscovery();
@@ -133,9 +152,14 @@ private:
     QTimer heartbeat_;
     QTcpServer server_;
     QUdpSocket discovery_;
+    QSet<int> multicastInterfaces_;
+    bool multicastDefault_ = false;
+    qint64 multicastCheckedAt_ = -1;
     QHash<QString, Peer> peers_;
     QHash<QString, QPointer<QTcpSocket>> textFlights_;
+    QHash<QString, QPointer<QTcpSocket>> probeFlights_;
     QString id_;
+    QString probeToken_;
     QString displayName_;
     QByteArray sharedAvatar_;
     QByteArray sharedAvatarHash_;

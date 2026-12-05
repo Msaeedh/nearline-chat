@@ -338,7 +338,20 @@ ApplicationWindow {
     function stash() {
         if (draftPeer && composer) drafts[draftPeer] = composer.text
     }
+    property string pendingComposerSend: ""
+    Timer {
+        id: composerCommitDeadline
+        interval: 1200
+        onTriggered: {
+            const destination = win.pendingComposerSend
+            win.pendingComposerSend = ""
+            if (destination.length && destination === win.conversationKey)
+                win.composerNotice = "Finish composing with your keyboard, then tap Send again."
+        }
+    }
     function restoreDraft() {
+        pendingComposerSend = ""
+        composerCommitDeadline.stop()
         stash()
         draftPeer = conversationKey
         composer.text = drafts[draftPeer] || ""
@@ -346,8 +359,30 @@ ApplicationWindow {
         Qt.callLater(chatList.positionViewAtEnd)
     }
     function sendCurrent() {
+        if (!canSendText) return
+        if (!composer.preeditText.length) {
+            if (pendingComposerSend.length) finishPendingComposer()
+            else finishSend(conversationKey)
+            return
+        }
+        // Some Android keyboards commit asynchronously. Wait for the end of
+        // preedit and never send just the already committed prefix.
+        pendingComposerSend = conversationKey
+        composerCommitDeadline.restart()
+        Qt.inputMethod.commit()
+        if (!composer.preeditText.length) Qt.callLater(win.finishPendingComposer)
+    }
+    function finishPendingComposer() {
+        if (!pendingComposerSend.length || composer.preeditText.length) return
+        const destination = pendingComposerSend
+        pendingComposerSend = ""
+        composerCommitDeadline.stop()
+        finishSend(destination)
+    }
+    function finishSend(destination) {
+        if (!canSendText || destination !== conversationKey || composer.preeditText.length) return
         const text = composer.text.trim()
-        if (!canSendText || !text.length) return
+        if (!text.length) return
         if (mesh.send(text)) {
             composer.clear()
             composerNotice = ""
@@ -1366,13 +1401,19 @@ ApplicationWindow {
                                                 border.width: composer.activeFocus ? 2 : 1
                                             }
                                             onAccepted: if (preferences.sendOnEnter) win.sendCurrent()
+                                            onPreeditTextChanged: {
+                                                if (win.pendingComposerSend.length && !preeditText.length)
+                                                    Qt.callLater(win.finishPendingComposer)
+                                            }
                                             onTextEdited: win.composerNotice = ""
                                         }
                                         AccentAction {
                                             objectName: "sendButton"
                                             text: "Send"
                                             Layout.preferredHeight: 48
-                                            enabled: win.canSendText && composer.text.trim().length > 0
+                                            focusPolicy: win.handheld ? Qt.TabFocus : Qt.StrongFocus
+                                            enabled: win.canSendText
+                                                     && (composer.text.trim().length > 0 || composer.preeditText.trim().length > 0)
                                             onClicked: win.sendCurrent()
                                         }
                                     }
@@ -1659,10 +1700,18 @@ ApplicationWindow {
             RowLayout {
                 Layout.fillWidth: true
                 Action {
+                    id: peerSharedFilesButton
                     text: "Shared files"
                     visible: peerProfileSheet.nearby && typeof win.openNearbySharedFiles === "function"
                     enabled: !!peerProfileSheet.peerDetails.online
                     Layout.fillWidth: true
+                    contentItem: SharedAreaLabel {
+                        text: peerSharedFilesButton.text
+                        font: peerSharedFilesButton.font
+                        ink: win.ink
+                        accent: win.accent
+                        opacity: peerSharedFilesButton.enabled ? 1 : 0.6
+                    }
                     onClicked: {
                         const person = peerProfileSheet.peerDetails
                         peerProfileSheet.close()

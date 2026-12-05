@@ -1036,10 +1036,17 @@ Popup {
                                 + (sheet.host && sheet.host.active ? (sheet.host.error ? " · Host offline" : " · Hosting a room") : "")
                         }
                         Action {
+                            id: profileSharedFilesButton
                             visible: typeof sheet.appWindow.openMySharedFiles === "function"
                             text: "Manage shared files"
                             objectName: "profileSharedFilesButton"
                             Layout.fillWidth: true
+                            contentItem: SharedAreaLabel {
+                                text: profileSharedFilesButton.text
+                                font: profileSharedFilesButton.font
+                                ink: sheet.titleInk
+                                accent: sheet.highlight
+                            }
                             onClicked: { sheet.close(); sheet.appWindow.openMySharedFiles() }
                         }
                     }
