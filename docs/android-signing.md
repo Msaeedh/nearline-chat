@@ -1,5 +1,7 @@
 # Set up permanent Android release signing
 
+> Permanent signing is not enabled for Nearline's current releases. The following steps are retained as a maintainer reference only; the active release workflow does not use these credentials.
+
 Android permits an in-place update when the new APK uses the same package ID and signing certificate, and a compatible version code. Nearline keeps package ID `com.saeed.nearlinechat` and increases the version code with each release. The 0.x preview APKs use CI debug signing, not the release certificate. If Android refuses an upgrade because the signatures differ, switching from a preview requires uninstalling it once; that removes the local profile, chats, and app-managed files. Save important files outside the app first. Later APKs signed with the same permanent key install over the existing app.
 
 ## One-time setup for the repository owner
@@ -23,8 +25,6 @@ The repository uses these [GitHub Actions settings](https://github.com/Msaeedh/n
 
 The workflow verifies the signed APK against that public fingerprint and won't publish a debug-signed fallback. Before trusting GitHub with a release key, keep write/workflow access limited to maintainers you trust.
 
-## Publish the first signed release
+## If permanent signing is enabled in the future
 
-After the secrets are set, open [Actions → Package Nearline Chat](https://github.com/Msaeedh/nearline-chat/actions/workflows/release.yml), choose **Run workflow** from `master`, and enable **Publish**. Releases use the version in `packaging/release-version.txt`. In the stable channel, a version bump on `master` starts a candidate build and does not publish or create a release tag. An explicit **Publish** run from `master`, or a matching release tag push, starts the stable release. A manual run without **Publish** also only produces test artifacts. The publication job requires Windows testing and startup, the pinned Android certificate, and a successful emulator launch of the exact signed APK.
-
-Download the APK from [Releases](https://github.com/Msaeedh/nearline-chat/releases/latest), not from unsigned or debug workflow artifacts. If you already have the first permanently signed Nearline installed, open and install the new APK directly. Android may still ask you to confirm installation from outside the Play Store; it no longer needs the previous app removed for a routine upgrade.
+Reintroduce a separate signed-package gate deliberately. Verify the pinned certificate and install and launch the exact signed APK before distribution. Do not mix debug and permanent APKs under the same advertised upgrade path.

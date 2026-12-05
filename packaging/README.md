@@ -1,16 +1,13 @@
 # Nearline Chat release packaging
 
-The **Package Nearline Chat** workflow builds both binaries on GitHub-hosted runners. For a test build, run it manually using **Actions → Package Nearline Chat → Run workflow** and leave **Publish** off. Preview artifacts are separate from releases.
+The **Package Nearline Chat** workflow builds both platforms. A manual run builds test artifacts without publishing. On the stable channel, a version bump on `master` also builds a candidate only.
 
-## Official release checklist
+## Publish a release from tested packages
 
-1. Set the same version in `CMakeLists.txt` and [release-version.txt](release-version.txt). Keep [release-channel.txt](release-channel.txt) set to `stable`: a version bump builds a candidate without publishing it.
-2. Run local tests and confirm Windows and Android candidate jobs pass. Check the Invite layout at desktop and small-phone sizes. Test Nearby messages in both directions and room joining on real devices whenever possible, and report any coverage gaps.
-3. Complete the [one-time owner signing setup](../docs/android-signing.md). Keep the original encrypted keystore and passphrase in separate secure backups. Do not copy either into issue reports, chat, source, artifacts or logs.
-4. On `master`, run **Actions → Package Nearline Chat → Run workflow → Publish**. The official job gates on Windows tests and portable startup, the pinned Android certificate, and install-and-launch of the exact signed APK. It publishes only after verifying both assets against their SHA-256 files.
-5. Download both files independently and check their SHA-256 sidecars. Confirm GitHub shows the release as **Latest**, then update the README and issue with exact downloads and the verified pipeline. Preserve existing tags and assets.
-
-A matching version tag also selects permanent signing. To publish a debug-signed GitHub prerelease intentionally, select the `preview` channel and bump the CMake and release version together. A candidate or prerelease must not silently take the place of an official build.
+1. Write the release notes by hand in `docs/releases/vX.Y.Z.md`: changes for that version, relevant install or upgrade notes, and known limitations. Publishing must use that text, not generated notes.
+2. Keep the same version in `CMakeLists.txt` and [release-version.txt](release-version.txt). Verify the Windows regression and portable startup checks and the exact Android APK install-and-launch check.
+3. Reuse those tested bytes when publishing a GitHub release at the verified build commit. Check both SHA-256 files, include exact download and pipeline links, and preserve older tags and assets. The Android package is debug-signed; do not describe it as permanently signed or promise in-place upgrades.
+4. To publish an explicitly prerelease build on push, select the [preview channel](release-channel.txt) and bump the CMake and release version together. The workflow requires the handwritten note and attaches it as written.
 
 ## Windows x64 portable ZIP
 
@@ -38,7 +35,7 @@ bash packaging/AndroidPreview.sh v1.0.0
 
 The command above makes a debug-signed test APK, not a release. It targets API 35 and requires an ARM64 Android device on API 28 or newer. The packaging script checks the package ID, ABI, launcher icon, permissions, Qt libraries, and bundled notices.
 
-Production builds are compiled as unsigned release candidates and then signed in a separate CI job. The same application ID, increasing version code, and pinned signing certificate allow in-place updates. If you have an older debug-signed preview, uninstall it once before installing the first permanently signed release; this deletes its local profile, chats, and app-managed files. Don't install preview artifacts over the release APK.
+The distribution uses debug signing. APKs signed with different certificates cannot update in place; save important files before uninstalling any existing app.
 
 ## Verify a download
 

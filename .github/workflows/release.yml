@@ -4,13 +4,7 @@ on:
   push:
     branches: [master]
     paths: ['packaging/release-version.txt', 'packaging/release-channel.txt']
-    tags: ['v*']
   workflow_dispatch:
-    inputs:
-      publish:
-        description: Publish the version in packaging/release-version.txt (master only)
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -34,8 +28,6 @@ jobs:
         with:
           persist-credentials: false
       - id: version
-        env:
-          REQUEST_PUBLISH: ${{ github.event_name == 'workflow_dispatch' && inputs.publish }}
         shell: bash
         run: |
           set -euo pipefail
@@ -48,21 +40,10 @@ jobs:
             channel="$(cat packaging/release-channel.txt)"
           fi
           case "$channel" in preview|stable) ;; *) echo "Invalid release channel" >&2; exit 2 ;; esac
-          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
-            label="$GITHUB_REF_NAME"
-            release_event=true
-            release_kind=signed
-          elif [[ "$GITHUB_REF" == refs/heads/master ]] && [[ "$REQUEST_PUBLISH" == true ]]; then
-            label="$(cat packaging/release-version.txt)"
-            release_event=true
-            release_kind=signed
-          elif [[ "$GITHUB_REF" == refs/heads/master && "$GITHUB_EVENT_NAME" == push && "$channel" == preview ]]; then
+          if [[ "$GITHUB_REF" == refs/heads/master && "$GITHUB_EVENT_NAME" == push && "$channel" == preview ]]; then
             label="$(cat packaging/release-version.txt)"
             release_event=true
             release_kind=preview
-          elif [[ "$REQUEST_PUBLISH" == true ]]; then
-            echo "Manual publication is allowed only from master." >&2
-            exit 2
           fi
           if [[ "$channel" == stable && "$release_event" == false ]]; then
             if [[ "v$core" != "$(cat packaging/release-version.txt)" ]]; then
@@ -80,6 +61,11 @@ jobs:
             core="${label#v}"
             if [[ "$core" != "$cmake_version" ]]; then
               echo "Release version $label does not match CMake project version $cmake_version" >&2
+              exit 2
+            fi
+            notes="docs/releases/$label.md"
+            if [[ ! -s "$notes" ]] || ! grep -q '[^[:space:]]' "$notes"; then
+              echo "Write version-specific release notes in $notes before publishing." >&2
               exit 2
             fi
           fi
@@ -193,12 +179,11 @@ jobs:
         shell: bash
         env:
           PACKAGE_VERSION: ${{ needs.version.outputs.label }}
-          NEARLINE_ANDROID_PACKAGE_KIND: ${{ needs.version.outputs.release_kind == 'signed' && 'unsigned' || 'preview' }}
+          NEARLINE_ANDROID_PACKAGE_KIND: preview
           QT_ANDROID_ROOT: ${{ steps.qt.outputs.qt-root-dir }}
           QT_HOST_PATH: ${{ steps.qt.outputs.qt-host-path }}
         run: bash packaging/AndroidPreview.sh "$PACKAGE_VERSION"
       - name: Install and launch the exact Android ARM64 preview
-        if: needs.version.outputs.release_kind != 'signed'
         shell: bash
         env:
           PACKAGE_VERSION: ${{ needs.version.outputs.label }}
@@ -210,169 +195,6 @@ jobs:
           if-no-files-found: error
           retention-days: 10
 
-  sign-android:
-    if: needs.version.outputs.release_kind == 'signed'
-    needs: [version, android]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
-        with:
-          java-version: '17'
-          distribution: temurin
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: nearline-android-candidate
-          path: candidate
-      - name: Ensure APK signing tools are installed
-        shell: bash
-        run: |
-          set -euo pipefail
-          : "${ANDROID_HOME:?Expected the hosted runner Android SDK}"
-          if [[ ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then
-            sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-            if [[ ! -x "$sdkmanager" ]]; then
-              sdkmanager="$(find -L "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print | sort -Vr | sed -n '1p')"
-            fi
-            "$sdkmanager" --sdk_root="$ANDROID_HOME" --install 'build-tools;35.0.0'
-          fi
-          printf 'ANDROID_SDK_ROOT=%s\n' "$ANDROID_HOME" >> "$GITHUB_ENV"
-      - name: Sign release APK and verify the pinned certificate
-        shell: bash
-        env:
-          VERSION_LABEL: ${{ needs.version.outputs.label }}
-          NEARLINE_ANDROID_KEYSTORE_B64: ${{ secrets.NEARLINE_ANDROID_KEYSTORE_B64 }}
-          NEARLINE_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.NEARLINE_ANDROID_KEYSTORE_PASSWORD }}
-          NEARLINE_ANDROID_CERT_SHA256: ${{ vars.NEARLINE_ANDROID_CERT_SHA256 }}
-        run: |
-          set -euo pipefail
-          candidate="NearlineChat-$VERSION_LABEL-android-arm64-unsigned.apk"
-          (cd candidate && sha256sum --strict --check "$candidate.sha256")
-          bash packaging/AndroidSign.sh "candidate/$candidate" "$VERSION_LABEL"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: nearline-android-signed
-          path: out/release/*
-          if-no-files-found: error
-          retention-days: 10
-
-  verify-signed-android:
-    if: needs.version.outputs.release_kind == 'signed'
-    needs: [version, sign-android]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 18
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
-        with:
-          java-version: '17'
-          distribution: temurin
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: nearline-android-signed
-          path: signed
-      - name: Install and launch the exact official Android APK
-        shell: bash
-        env:
-          VERSION_LABEL: ${{ needs.version.outputs.label }}
-        run: |
-          set -euo pipefail
-          apk="NearlineChat-$VERSION_LABEL-android-arm64.apk"
-          (cd signed && sha256sum --strict --check "$apk.sha256")
-          bash tests/android_launch_smoke.sh "signed/$apk"
-
-  publish:
-    if: needs.version.outputs.release_kind == 'signed'
-    needs: [version, windows, verify-signed-android]
-    concurrency:
-      group: nearline-publish
-      cancel-in-progress: false
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: nearline-windows
-          path: packages
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: nearline-android-signed
-          path: packages
-      - name: Verify all assets and create the release
-        shell: bash
-        working-directory: packages
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          VERSION_LABEL: ${{ needs.version.outputs.label }}
-        run: |
-          set -euo pipefail
-          windows="NearlineChat-$VERSION_LABEL-windows-x64.zip"
-          android="NearlineChat-$VERSION_LABEL-android-arm64.apk"
-          sha256sum --strict --check "$windows.sha256" "$android.sha256"
-          cat > notes.md <<'NOTES'
-          ## Nearline Chat
-
-          Chat on the same trusted Wi-Fi without creating an account, host a local room on your device, or connect across networks using a compatible HTTPS relay. Nearline does not provide a public relay.
-
-          - **Windows x64:** extract the entire ZIP, then run `NearlineChat.exe`. The app is not Authenticode-signed.
-          - **Android ARM64 (Android 9 or later):** install the APK from this release. If an older preview has a different signing certificate, back up anything important before uninstalling it; uninstalling clears local app data. Future releases from the same key can update in place.
-          - **Verification:** Windows regression and portable startup checks, Android release certificate verification, and install-and-launch of the exact signed APK. SHA-256 files are attached.
-          NOTES
-          if [[ "$VERSION_LABEL" == v1.0.0 ]]; then
-            printf '\n**First official release:** the full room invite QR code and share controls now fit without scrolling at normal window sizes.\n' >> notes.md
-          fi
-          printf '\nBuild pipeline: %s/%s/actions/runs/%s\n' "$GITHUB_SERVER_URL" "$GH_REPO" "$GITHUB_RUN_ID" >> notes.md
-          if draft="$(gh release view "$VERSION_LABEL" --json isDraft --jq .isDraft 2>/dev/null)"; then
-            if [[ "$draft" == true ]]; then
-              echo "A draft already exists for $VERSION_LABEL. Review it rather than replacing it automatically." >&2
-              exit 1
-            fi
-            echo "Release $VERSION_LABEL already exists; leaving it unchanged."
-            exit 0
-          fi
-          releases="$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.draft == false) | .tag_name')"
-          releases="$releases" python3 - "$VERSION_LABEL" <<'PY'
-          import os, re, sys
-          def version_code(label):
-              match = re.fullmatch(r"v(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})(?:-.*)?", label)
-              if match:
-                  major, minor, patch = map(int, match.groups())
-                  return major * 1_000_000 + minor * 1_000 + patch
-              return -1
-          new = version_code(sys.argv[1])
-          for old in os.environ["releases"].splitlines():
-              if version_code(old) >= new:
-                  sys.exit(f"Release version code must increase; found published {old}.")
-          PY
-          options=()
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            options+=(--verify-tag)
-          else
-            # An existing tag must never be repointed to a different commit.
-            ref_count="$(gh api "repos/$GH_REPO/git/matching-refs/tags/$VERSION_LABEL" --jq "[.[] | select(.ref == \"refs/tags/$VERSION_LABEL\")] | length")"
-            if [[ "$ref_count" == 1 ]]; then
-              tagged_sha="$(gh api "repos/$GH_REPO/commits/$VERSION_LABEL" --jq .sha)"
-              if [[ "$tagged_sha" != "$GITHUB_SHA" ]]; then
-                echo "Tag $VERSION_LABEL points to another commit." >&2
-                exit 1
-              fi
-              options+=(--verify-tag)
-            else
-              options+=(--target "$GITHUB_SHA")
-            fi
-          fi
-          gh release create "$VERSION_LABEL" "$windows" "$windows.sha256" "$android" "$android.sha256" \
-            --title "Nearline Chat $VERSION_LABEL" --notes-file notes.md --latest "${options[@]}"
-
   publish-preview:
     if: ${{ !cancelled() && needs.version.outputs.release_kind == 'preview' && needs.android.result == 'success' && needs.windows.result == 'success' }}
     needs: [version, android, windows]
@@ -383,6 +205,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: nearline-android-candidate
@@ -415,11 +240,7 @@ jobs:
             [[ "$tagged_sha" == "$GITHUB_SHA" ]] || { echo "Tag $VERSION_LABEL points elsewhere." >&2; exit 1; }
             options=(--verify-tag)
           fi
-          cat > notes.md <<'NOTES'
-          Android ARM64 preview with the custom Nearline launcher icon. The APK uses Android's debug signing, not a permanent production key. If upgrading a preview signed by a different debug key, uninstall the old preview first; this clears local settings.
-
-          Windows x64 passed the portable package startup check and Nearby messaging regression tests.
-          NOTES
-          printf '\nBuild pipeline: %s/%s/actions/runs/%s\n' "$GITHUB_SERVER_URL" "$GH_REPO" "$GITHUB_RUN_ID" >> notes.md
+          notes="$GITHUB_WORKSPACE/docs/releases/$VERSION_LABEL.md"
+          test -s "$notes"
           gh release create "$VERSION_LABEL" "${assets[@]}" "${options[@]}" --prerelease \
-            --title "Nearline Chat $VERSION_LABEL Preview" --notes-file notes.md
+            --title "Nearline Chat $VERSION_LABEL Preview" --notes-file "$notes"

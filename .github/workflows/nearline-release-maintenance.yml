@@ -1,0 +1,144 @@
+name: Nearline release maintenance
+
+on:
+  push:
+    branches: [master]
+    paths: ['.github/workflows/nearline-release-maintenance.yml']
+
+permissions: {}
+concurrency: nearline-release-maintenance
+
+jobs:
+  historical-notes:
+    if: github.repository == 'Msaeedh/nearline-chat'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Apply the reviewed notes to existing releases
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, subprocess
+          from pathlib import Path
+          import sys
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          assert repo == "Msaeedh/nearline-chat"
+
+          def api(path, body=None):
+              cmd = ["gh", "api", f"repos/{repo}/{path}"]
+              if body is not None:
+                  cmd += ["-X", "PATCH", "--input", "-"]
+              return json.loads(subprocess.check_output(cmd, input=None if body is None else json.dumps(body).encode()))
+
+          def identity(release):
+              assets = sorted((asset['id'], asset['name'], asset['size'], asset.get('digest')) for asset in release['assets'])
+              return (release['id'], release['tag_name'], release['name'], release['draft'], release['prerelease'], assets)
+
+          baseline = {
+              'v0.6.5': (470278903, 'b2da9bc007d256afffdf1115d5d8c7e17544e689c358c6ae82bdf398a191c341'),
+              'v0.6.4': (470221250, '2d2a56287654d1ab18220bf1136664c854d7c933dde7175620b8247bb3ea5636'),
+              'v0.6.3': (470200330, '5e7ec5b4e6c1a05a28509020c51ac9df9c88d7887d771e54b890e8abbed91b65'),
+              'v0.6.2': (470148486, '9206cabaa70a39bc9f0114323caefe8785b790c237b0a926419f1353e78c3aa3'),
+              'v0.6.1': (470108101, '92539bb7262fee2cd0c867487f2df4bd087f55004f62944285bf1330f0bacb07'),
+              'v0.6.0': (469843491, 'fc530a668ca7776fcb0c31d05172734b3f4021c79067cbc2a4f6a9224698a045'),
+              'v0.5.0': (469562415, '02b9f656d4d2ccf81486455aebf6b77213592abc8345844734ce7a0d512e919d'),
+              'v0.4.0': (469485200, '24c8d6e5629b628d80c4118fccbff373dd4e9ccbfd861bc296cb7f94cd92bc5e'),
+              'v0.3.1': (469395686, 'cae89a7e4a13ddb91020ba49ad6826888fb537cebc646549172293026dac17c9'),
+              'v0.3.0': (468458975, '2d00a34a3facbcc1f8e3992b2323fe2a63c683c181d8a24f262754523fe3ced8'),
+              'v0.2.0': (468439721, 'ee992fc8838a3e740f08ce2a7dae5dcce6267e7f792a6d12a6fd9741946a8d93'),
+              'v0.1.1': (468421810, 'ee992fc8838a3e740f08ce2a7dae5dcce6267e7f792a6d12a6fd9741946a8d93'),
+              'v0.1.0': (468390699, 'ee992fc8838a3e740f08ce2a7dae5dcce6267e7f792a6d12a6fd9741946a8d93'),
+          }
+          checked = []
+          for tag, (release_id, checksum) in baseline.items():
+              notes = Path(f"docs/releases/{tag}.md").read_text(encoding="utf-8")
+              current = api(f"releases/tags/{tag}")
+              if not notes.strip() or current["id"] != release_id or current["draft"]:
+                  sys.exit(f"Review the expected release and notes for {tag}. Nothing was edited.")
+              old_body = current["body"]
+              if old_body.rstrip() != notes.rstrip() and hashlib.sha256(old_body.encode()).hexdigest() != checksum:
+                  sys.exit(f"Release notes for {tag} changed since review; refusing to overwrite them.")
+              checked.append((tag, current, notes))
+          for tag, current, notes in checked:
+              if current["body"].rstrip() != notes.rstrip():
+                  updated = api(f"releases/{current['id']}", {"body": notes})
+                  if identity(updated) != identity(current) or updated["body"].rstrip() != notes.rstrip():
+                      sys.exit(f"Could not verify the note-only edit for {tag}.")
+              print(f"Verified notes for {tag}; assets and release flags unchanged.")
+          PY
+
+  publish-tested-v100:
+    if: github.repository == 'Msaeedh/nearline-chat'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: write
+    env:
+      CANDIDATE_RUN: '47518161001'
+      CANDIDATE_SHA: '1d9d5da7040d2abbac46dbf9bababe7e3c2609dc'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify the exact candidate and its platform gates
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE_RUN" |
+            jq -e --arg sha "$CANDIDATE_SHA" '.head_sha==$sha and .name=="Package Nearline Chat" and .conclusion=="success"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE_RUN/jobs" |
+            jq -e 'any(.jobs[]; .name=="windows" and .conclusion=="success") and any(.jobs[]; .name=="android" and .conclusion=="success" and any(.steps[]; .name=="Install and launch the exact Android ARM64 preview" and .conclusion=="success"))' >/dev/null
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: nearline-windows
+          path: candidate/windows
+          github-token: ${{ github.token }}
+          run-id: 47518161001
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: nearline-android-candidate
+          path: candidate/android
+          github-token: ${{ github.token }}
+          run-id: 47518161001
+      - name: Publish the already-tested bytes without rebuilding or re-signing
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          prefix="NearlineChat-v1.0.0-rc-${CANDIDATE_SHA:0:12}"
+          mkdir -p published
+          for pair in 'windows windows-x64.zip' 'android android-arm64-preview.apk'; do
+            read -r platform suffix <<< "$pair"
+            file="$prefix-$suffix"
+            final="NearlineChat-v1.0.0-$suffix"
+            (cd "candidate/$platform" && sha256sum --strict -c "$file.sha256")
+            cp -- "candidate/$platform/$file" "published/$final"
+            cmp -- "candidate/$platform/$file" "published/$final"
+            (cd published && sha256sum -- "$final" > "$final.sha256")
+          done
+          if gh release view v1.0.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "v1.0.0 already exists; not overwriting it."
+            exit 1
+          fi
+          refs="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v1.0.0" --jq '[.[] | select(.ref == "refs/tags/v1.0.0")] | length')"
+          options=(--target "$CANDIDATE_SHA")
+          if [[ "$refs" == 1 ]]; then
+            tagged="$(gh api "repos/$GITHUB_REPOSITORY/commits/v1.0.0" --jq .sha)"
+            [[ "$tagged" == "$CANDIDATE_SHA" ]] || { echo "Existing tag has different provenance."; exit 1; }
+            options=(--verify-tag)
+          fi
+          gh release create v1.0.0 published/NearlineChat-v1.0.0-* --repo "$GITHUB_REPOSITORY" \
+            --title "Nearline Chat v1.0.0" --notes-file docs/releases/v1.0.0.md --latest "${options[@]}"

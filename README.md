@@ -10,12 +10,12 @@ On the same Wi-Fi, Nearline finds other people automatically. Nobody has to host
 
 Nearline connects people on the same trusted Wi-Fi without accounts, or across networks through a compatible HTTPS relay. Use **Nearby** for direct chat, files, and voice notes; use **Rooms** for group chats, voice calls, and QR invitations. Choose Light, Dark or Hacker Dark, and keep chat history on your device.
 
-The 1.0 release candidate adds a room Invite layout that keeps the complete QR code, invite link, and copy/share controls in view at normal window sizes. The official download is published only after both platform builds and the Android release-signing checks pass. The preview below remains available in the meantime.
+The 1.0 release candidate adds a room Invite layout that keeps the complete QR code, invite link, and copy/share controls in view at normal window sizes. The official release reuses the tested Windows and Android build. The Android package uses debug signing, so it remains an Android preview even though the GitHub release is marked stable.
 
 | Platform | 1.0 distribution |
 | --- | --- |
 | Windows x64 | Portable ZIP. Extract the entire folder before running `NearlineChat.exe`. No Windows code-signing certificate is included. |
-| Android ARM64, Android 9+ | APK from GitHub Releases. The official build uses the pinned release certificate; switching from a differently signed preview may require uninstalling it once, which clears local app data. |
+| Android ARM64, Android 9+ | APK from GitHub Releases. Uses a debug signature. Switching from a differently signed APK may require uninstalling it, which clears local app data. |
 | iOS | Simulator preview only; no official iPhone binary. |
 
 ## Downloads and release history
