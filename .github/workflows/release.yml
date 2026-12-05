@@ -325,7 +325,7 @@ jobs:
             --title "Nearline Chat $VERSION_LABEL" --notes-file notes.md "${options[@]}"
 
   publish-preview:
-    if: ${{ !cancelled() && needs.version.outputs.release_kind == 'preview' && needs.android.result == 'success' }}
+    if: ${{ !cancelled() && needs.version.outputs.release_kind == 'preview' && needs.android.result == 'success' && needs.windows.result == 'success' }}
     needs: [version, android, windows]
     runs-on: ubuntu-24.04
     concurrency:
@@ -338,8 +338,7 @@ jobs:
         with:
           name: nearline-android-candidate
           path: packages
-      - if: needs.windows.result == 'success'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: nearline-windows
           path: packages
@@ -350,17 +349,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION_LABEL: ${{ needs.version.outputs.label }}
-          WINDOWS_RESULT: ${{ needs.windows.result }}
         run: |
           set -euo pipefail
           android="NearlineChat-$VERSION_LABEL-android-arm64-preview.apk"
           windows="NearlineChat-$VERSION_LABEL-windows-x64.zip"
-          sha256sum --strict --check "$android.sha256"
-          assets=("$android" "$android.sha256")
-          if [[ "$WINDOWS_RESULT" == success ]]; then
-            sha256sum --strict --check "$windows.sha256"
-            assets+=("$windows" "$windows.sha256")
-          fi
+          sha256sum --strict --check "$android.sha256" "$windows.sha256"
+          assets=("$android" "$android.sha256" "$windows" "$windows.sha256")
           if gh release view "$VERSION_LABEL" >/dev/null 2>&1; then
             echo "Release $VERSION_LABEL already exists; leaving it unchanged."
             exit 0
@@ -375,7 +369,7 @@ jobs:
           cat > notes.md <<'NOTES'
           Android ARM64 preview with the custom Nearline launcher icon. The APK uses Android's debug signing, not a permanent production key. If upgrading a preview signed by a different debug key, uninstall the old preview first; this clears local settings.
 
-          Windows x64 is included when its build and startup check pass.
+          Windows x64 passed the portable package startup check and Nearby messaging regression tests.
           NOTES
           printf '\nBuild pipeline: %s/%s/actions/runs/%s\n' "$GITHUB_SERVER_URL" "$GH_REPO" "$GITHUB_RUN_ID" >> notes.md
           gh release create "$VERSION_LABEL" "${assets[@]}" "${options[@]}" --prerelease \

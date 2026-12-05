@@ -10,13 +10,16 @@
 #include "voiceclient.h"
 
 #include <QCoreApplication>
+#include <QFile>
 #include <QGuiApplication>
 #include <QImage>
+#include <QMetaEnum>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <QSet>
 #ifdef Q_OS_WIN
@@ -229,11 +232,15 @@ int main(int argc, char **argv) {
     const bool narrow = args.contains(QStringLiteral("--phone-preview"));
     const bool discoveryPreview = args.contains(QStringLiteral("--discovery-preview"));
     const bool settingsPreview = args.contains(QStringLiteral("--settings-preview"));
+    const bool sharedFilesPreview = args.contains(QStringLiteral("--shared-files-preview"));
+    const bool hackerPreview = args.contains(QStringLiteral("--hacker-preview"));
     window->resize(narrow ? 420 : 1160, narrow ? 820 : 760);
-    preferences.setThemeMode(args.contains(QStringLiteral("--light-preview")) || smoke
-        ? QStringLiteral("light") : QStringLiteral("dark"));
+    preferences.setThemeMode(hackerPreview ? QStringLiteral("hacker")
+        : (args.contains(QStringLiteral("--light-preview")) || smoke
+            ? QStringLiteral("light") : QStringLiteral("dark")));
     preferences.setPaletteName(args.contains(QStringLiteral("--ember-preview")) ? QStringLiteral("ember")
-        : (args.contains(QStringLiteral("--iris-preview")) || smoke ? QStringLiteral("iris") : QStringLiteral("aurora")));
+        : (args.contains(QStringLiteral("--iris-preview")) || (smoke && !hackerPreview)
+            ? QStringLiteral("iris") : QStringLiteral("aurora")));
     if (roomPreview) {
         window->resize(420, 820);
         RelayClient guest(true);
@@ -319,8 +326,19 @@ int main(int argc, char **argv) {
             if (!input->setProperty("text", QStringLiteral("  Saeed  "))
                     || !QMetaObject::invokeMethod(save, "clicked")
                     || sheet->property("opened").toBool()
-                    || mesh.displayName() != QStringLiteral("Saeed") || !mesh.active())
+                    || mesh.displayName() != QStringLiteral("Saeed") || !mesh.active()) {
                 app.exit(6);
+                return;
+            }
+            auto *internet = window->findChild<QObject *>(QStringLiteral("chooseInternetNetwork"));
+            auto *local = window->findChild<QObject *>(QStringLiteral("chooseLocalNetwork"));
+            if (!internet || !local || !QMetaObject::invokeMethod(internet, "clicked")
+                || !window->property("internetMode").toBool() || !mesh.active()
+                || !window->setProperty("lanPaused", true) || mesh.active()
+                || !window->setProperty("lanPaused", false) || !mesh.active()
+                || !QMetaObject::invokeMethod(local, "clicked") || window->property("internetMode").toBool()
+                || !mesh.active())
+                app.exit(18);
         });
     }
     QTimer::singleShot(340, &app, [&] {
@@ -336,7 +354,35 @@ int main(int argc, char **argv) {
         QTimer::singleShot(200, &app, [&] { previewPeer->send(QStringLiteral("That was easy. See you in the lab at 10?")); });
         QTimer::singleShot(300, &app, [&] { mesh.send(QStringLiteral("I’ll be there.")); });
     });
+    const auto shareFixture = sharedFilesPreview ? std::make_unique<QTemporaryDir>() : nullptr;
     QTimer::singleShot(780, &app, [&] {
+        if (sharedFilesPreview) {
+            auto *sheet = window->findChild<QObject *>(QStringLiteral("localFilesSheet"));
+            auto *picker = window->findChild<QObject *>(QStringLiteral("sharedFilesPicker"));
+            if (!sheet || !picker || !shareFixture->isValid()
+                || !QMetaObject::invokeMethod(window, "openMySharedFiles")) {
+                app.exit(14); return;
+            }
+            const auto *meta = picker->metaObject();
+            const int modeIndex = meta->indexOfEnumerator("FileMode");
+            if (modeIndex < 0 || picker->property("fileMode").toInt() != meta->enumerator(modeIndex).keyToValue("OpenFiles")) {
+                app.exit(15); return;
+            }
+            const auto notes = shareFixture->filePath(QStringLiteral("Project notes.txt"));
+            QFile noteFile(notes);
+            if (!noteFile.open(QIODevice::WriteOnly) || noteFile.write("Nearline shared file preview\n") <= 0) {
+                app.exit(16); return;
+            }
+            noteFile.close();
+            const auto sketch = shareFixture->filePath(QStringLiteral("Layout sketch.png"));
+            QImage sketchImage(32, 32, QImage::Format_RGB32);
+            sketchImage.fill(Qt::darkGreen);
+            if (!sketchImage.save(sketch) || !localTransfers.addShares({QUrl::fromLocalFile(notes), QUrl::fromLocalFile(sketch)})
+                || localTransfers.shares().size() != 2) {
+                app.exit(17); return;
+            }
+            return;
+        }
         if (!settingsPreview) return;
         auto *button = window->findChild<QObject *>(QStringLiteral("settingsButton"));
         if (!button || !QMetaObject::invokeMethod(button, "clicked")) app.exit(5);

@@ -28,11 +28,13 @@ public:
     Q_INVOKABLE bool offer(const QString &peerId, const QUrl &file);
     Q_INVOKABLE bool browse(const QString &peerId);
     Q_INVOKABLE bool addShare(const QUrl &file);
+    Q_INVOKABLE bool addShares(const QList<QUrl> &files);
     Q_INVOKABLE void removeShare(const QString &id);
     Q_INVOKABLE bool download(const QString &peerId, const QString &shareId, bool confirmed);
     Q_INVOKABLE void accept(const QString &id);
     Q_INVOKABLE void decline(const QString &id);
     Q_INVOKABLE void cancel(const QString &id);
+    Q_INVOKABLE void cancelChatOffers(const QString &peerId);
     Q_INVOKABLE void removeDownload(const QString &id, bool removeFile);
     Q_INVOKABLE QUrl copyUrl(const QString &id) const;
     Q_INVOKABLE QUrl downloadsFolder() const;

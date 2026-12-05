@@ -26,6 +26,7 @@ ApplicationWindow {
             openRoomId = ""
     }
     property bool lanPaused: false
+    onLanPausedChanged: lanMesh.active = !lanPaused && !needsProfile
     readonly property var relay: rooms.active
     readonly property var mesh: internetMode ? relay : lanMesh
     readonly property var activeRoom: rooms.roomList.find(room => room.active) || null
@@ -54,22 +55,22 @@ ApplicationWindow {
     readonly property bool hacker: preferences.themeMode === "hacker"
     readonly property string choice: preferences.paletteName
     readonly property color accent: hacker
-        ? (choice === "ember" ? "#ffb46f" : choice === "iris" ? "#cbb0ff" : "#83fb98")
+        ? (choice === "ember" ? "#ffb46f" : choice === "iris" ? "#cbb0ff" : "#00ff00")
         : dark ? (choice === "ember" ? "#ffc298" : choice === "iris" ? "#d6c1ff" : "#a8e7c1")
                : (choice === "ember" ? "#8c431f" : choice === "iris" ? "#62439e" : "#206443")
-    readonly property color accentInk: hacker ? "#06150f"
+    readonly property color accentInk: hacker ? "#000000"
         : dark ? (choice === "ember" ? "#382016" : choice === "iris" ? "#261a39" : "#152c22")
                : "#ffffff"
     readonly property color tone: hacker
-        ? (choice === "ember" ? "#342318" : choice === "iris" ? "#24213c" : "#123423")
+        ? (choice === "ember" ? "#312213" : choice === "iris" ? "#252038" : "#0b280d")
         : dark ? (choice === "ember" ? "#382620" : choice === "iris" ? "#30263d" : "#21362d")
                : (choice === "ember" ? "#f5e1d5" : choice === "iris" ? "#eee4f9" : "#dcefe1")
-    readonly property color canvas: hacker ? "#060d11" : dark ? "#111917" : "#f7f5ee"
-    readonly property color sidebar: hacker ? "#0a141a" : dark ? "#18221e" : "#fbfaf5"
-    readonly property color raised: hacker ? "#111f27" : dark ? "#202d27" : "#ffffff"
-    readonly property color divider: hacker ? "#284638" : dark ? "#36453d" : "#d7dcd3"
-    readonly property color ink: hacker ? "#e4f8e9" : dark ? "#f0f3e9" : "#1d2b24"
-    readonly property color hint: hacker ? "#a5c1b6" : dark ? "#adbbb1" : "#536259"
+    readonly property color canvas: hacker ? "#000000" : dark ? "#111917" : "#f7f5ee"
+    readonly property color sidebar: hacker ? "#010f00" : dark ? "#18221e" : "#fbfaf5"
+    readonly property color raised: hacker ? "#091b0a" : dark ? "#202d27" : "#ffffff"
+    readonly property color divider: hacker ? "#28542b" : dark ? "#36453d" : "#d7dcd3"
+    readonly property color ink: hacker ? "#ebffeb" : dark ? "#f0f3e9" : "#1d2b24"
+    readonly property color hint: hacker ? "#9dc39f" : dark ? "#adbbb1" : "#536259"
     readonly property color offlineDot: dark ? "#9ba9a1" : "#697970"
     readonly property string activePeerId: mesh.selectedPeerId || ""
     readonly property bool selected: activePeerId.length > 0
@@ -96,6 +97,7 @@ ApplicationWindow {
     readonly property var activeAttachment: fileDraft ||
           ((attachments.voiceDraft && attachments.voiceDraft.kind) ? attachments.voiceDraft : null)
     readonly property bool canAttach: selected && selectedOnline
+    readonly property bool canSendText: selected && (!internetMode || selectedOnline)
     onKeyboardLiftChanged: {
         scrollAfterChange()
         ensureSettingVisible()
@@ -111,7 +113,11 @@ ApplicationWindow {
     }
     function updateConversationContext() {
         mobileConversation = activePeerId.length > 0
-        if (composer && draftPeer !== conversationKey) restoreDraft()
+        if (composer && draftPeer !== conversationKey) {
+            attachments.clearPlayback()
+            directAutoscroll.stop()
+            restoreDraft()
+        }
         if (attachmentOwner && attachmentOwner !== conversationKey) clearAttachment()
     }
     Component.onCompleted: {
@@ -154,12 +160,14 @@ ApplicationWindow {
         peerProfileSheet.open()
         if (peerProfileSheet.loading) lanMesh.requestProfilePhoto(peer.id)
     }
-    Timer {
-        interval: 10000
-        repeat: true
-        running: !win.needsProfile && !win.internetMode && !win.lanPaused
-                 && Qt.application.state === Qt.ApplicationActive
-        onTriggered: lanMesh.refresh()
+    // The networking heartbeat stays independent of the window and radar.
+    // Refresh immediately when returning from suspension or minimizing.
+    Connections {
+        target: Qt.application
+        function onStateChanged() {
+            if (Qt.application.state === Qt.ApplicationActive && !win.needsProfile && !win.lanPaused)
+                lanMesh.refresh()
+        }
     }
     Connections {
         target: lanMesh
@@ -194,7 +202,6 @@ ApplicationWindow {
         stash()
         clearAttachment()
         Qt.inputMethod.hide()
-        lanMesh.active = !useInternet && !lanPaused
         internetMode = useInternet
         internetDirect = false
         openRoomId = ""
@@ -292,7 +299,7 @@ ApplicationWindow {
     }
     function sendCurrent() {
         const text = composer.text.trim()
-        if (!selected || !selectedOnline || !text.length) return
+        if (!canSendText || !text.length) return
         if (mesh.send(text)) {
             composer.clear()
             composerNotice = ""
@@ -308,6 +315,7 @@ ApplicationWindow {
     function clearAttachment() {
         fileDraft = null
         attachmentOwner = ""
+        if (attachments.playbackKey === "@draft") attachments.clearPlayback()
         attachments.cancelRecording()
         attachments.clearVoiceDraft()
     }
@@ -392,6 +400,56 @@ ApplicationWindow {
         ink: win.accentInk
         filled: true
     }
+    component VoiceNoteControls: ColumnLayout {
+        id: audioControls
+        required property var note
+        required property string playbackId
+        readonly property bool current: attachments.playbackKey === playbackId
+        readonly property bool playing: current && attachments.playbackState === "playing"
+        readonly property bool paused: current && attachments.playbackState === "paused"
+        readonly property real elapsedMs: current ? attachments.playbackPosition : 0
+        readonly property real durationMs: current && attachments.playbackDuration > 0
+                                           ? attachments.playbackDuration : 1000 * (note ? note.duration || 0 : 0)
+        spacing: 3
+        RowLayout {
+            Layout.fillWidth: true
+            Action {
+                objectName: "playVoiceNoteButton"
+                text: audioControls.playing ? "Pause" : audioControls.paused ? "Resume" : "Play"
+                Accessible.name: text + " voice note"
+                onClicked: attachments.togglePlayback(audioControls.note, audioControls.playbackId)
+            }
+            Action {
+                text: "Stop"
+                enabled: audioControls.current && (audioControls.playing || audioControls.paused || audioControls.elapsedMs > 0)
+                Accessible.name: "Stop voice note"
+                onClicked: attachments.stopPlayback()
+            }
+            Item { Layout.fillWidth: true }
+        }
+        Slider {
+            id: audioSeek
+            Layout.fillWidth: true
+            from: 0
+            to: Math.max(1, audioControls.durationMs)
+            enabled: audioControls.current && attachments.playbackSeekable && audioControls.durationMs > 0
+            Accessible.name: "Voice note position"
+            onMoved: attachments.seekPlayback(Math.round(value))
+            Binding {
+                target: audioSeek
+                property: "value"
+                value: audioControls.elapsedMs
+                when: !audioSeek.pressed
+                restoreMode: Binding.RestoreNone
+            }
+        }
+        SmallText {
+            text: win.formattedDuration(Math.floor(audioSeek.value / 1000)) + " / "
+                  + (audioControls.durationMs > 0 ? win.formattedDuration(Math.floor(audioControls.durationMs / 1000)) : "–:––")
+            Layout.fillWidth: true
+        }
+    }
+
     component Avatar: Rectangle {
         id: avatar
         property string person: "?"
@@ -975,7 +1033,7 @@ ApplicationWindow {
                                     Action {
                                         id: conversationActions
                                         objectName: "conversationActions"
-                                        visible: win.selected && mesh.messages.length > 0
+                                        visible: win.selected && (!win.internetMode || mesh.messages.length > 0)
                                         text: "⋯"
                                         Accessible.name: "Conversation options"
                                         onClicked: conversationMenu.open()
@@ -1013,7 +1071,9 @@ ApplicationWindow {
                                     model: win.selected ? win.messageData : []
                                     clip: true
                                     boundsBehavior: Flickable.StopAtBounds
-                                    onCountChanged: win.scrollAfterChange()
+                                    onCountChanged: {
+                                        if (!directAutoscroll.scrolling && (atYEnd || count < 2)) win.scrollAfterChange()
+                                    }
                                     ScrollBar.vertical: ScrollBar {}
 
                                     delegate: Item {
@@ -1080,15 +1140,14 @@ ApplicationWindow {
                                                         Layout.fillWidth: true
                                                         text: messageRow.modelData.name || "Attachment"
                                                     }
+                                                    VoiceNoteControls {
+                                                        visible: messageRow.voice && messageRow.storedMedia
+                                                        Layout.fillWidth: true
+                                                        note: messageRow.modelData
+                                                        playbackId: "note:" + win.conversationKey + ":" + messageRow.modelData.messageId
+                                                    }
                                                     RowLayout {
                                                         Layout.fillWidth: true
-                                                        Action {
-                                                            visible: messageRow.voice && messageRow.storedMedia
-                                                            objectName: "playVoiceNoteButton"
-                                                            text: "Play"
-                                                            Accessible.name: "Play voice note"
-                                                            onClicked: attachments.play(messageRow.modelData)
-                                                        }
                                                         Action {
                                                             visible: messageRow.storedMedia
                                                             objectName: "saveAttachmentButton"
@@ -1115,6 +1174,14 @@ ApplicationWindow {
                                             }
                                         }
                                     }
+                                }
+
+                                ChatAutoscroll {
+                                    id: directAutoscroll
+                                    history: chatList
+                                    windowActive: win.active
+                                    accent: win.accent
+                                    surface: win.sidebar
                                 }
 
                                 ColumnLayout {
@@ -1158,7 +1225,9 @@ ApplicationWindow {
                                         font.pixelSize: 14
                                         wrapMode: Text.WordWrap
                                         text: win.selected
-                                              ? (win.selectedOnline ? "Your first message starts the conversation." : "You can write a draft while you wait for them to come back.")
+                                              ? (win.selectedOnline ? "Your first message starts the conversation."
+                                                 : win.internetMode ? "You can write a draft while you wait for them to come back."
+                                                 : "Messages will queue here and send when you and this person reconnect.")
                                               : (win.internetMode ? "Pick a person from the list to chat through your relay." : "Pick a person from the list to talk directly over your local network.")
                                     }
                                 }
@@ -1174,6 +1243,13 @@ ApplicationWindow {
                                 wrapMode: Text.WordWrap
                                 color: win.dark ? "#ffac98" : "#973627"
                                 text: win.composerNotice || attachments.statusText
+                            }
+                            Action {
+                                Layout.alignment: Qt.AlignRight
+                                visible: win.selected && !win.composerNotice.length && attachments.statusDismissible
+                                text: "Dismiss"
+                                Accessible.name: "Dismiss audio notice"
+                                onClicked: attachments.dismissStatus()
                             }
                             Action {
                                 Layout.alignment: Qt.AlignRight
@@ -1231,8 +1307,9 @@ ApplicationWindow {
                                         Item { Layout.fillWidth: true; visible: !win.activeAttachment }
                                         Action {
                                             visible: !!win.activeAttachment && win.activeAttachment.kind === "voice"
-                                            text: "Play"
-                                            Accessible.name: "Preview recorded voice note"
+                                            text: attachments.playbackKey === "@draft" && attachments.playbackState === "playing"
+                                                  ? "Pause" : "Play"
+                                            Accessible.name: text + " recorded voice note preview"
                                             onClicked: attachments.play(win.activeAttachment)
                                         }
                                         AccentAction {
@@ -1254,7 +1331,8 @@ ApplicationWindow {
                                             Layout.fillWidth: true
                                             implicitHeight: 48
                                             enabled: win.selected
-                                            placeholderText: win.selectedOnline ? "Write a message" : "Write a draft"
+                                            placeholderText: win.selectedOnline ? "Write a message"
+                                                             : win.internetMode ? "Write a draft" : "Write a message to queue"
                                             Accessible.name: "Message"
                                             color: win.ink
                                             placeholderTextColor: win.hint
@@ -1277,7 +1355,7 @@ ApplicationWindow {
                                             objectName: "sendButton"
                                             text: "Send"
                                             Layout.preferredHeight: 48
-                                            enabled: win.selectedOnline && composer.text.trim().length > 0
+                                            enabled: win.canSendText && composer.text.trim().length > 0
                                             onClicked: win.sendCurrent()
                                         }
                                     }
@@ -1328,7 +1406,7 @@ ApplicationWindow {
         nameSheet.close()
         Qt.inputMethod.hide()
         if (wasRequired) {
-            lanMesh.active = !win.internetMode && !win.lanPaused
+            lanMesh.active = !win.lanPaused
             Qt.callLater(win.checkPendingInvite)
         }
     }
@@ -1359,7 +1437,9 @@ ApplicationWindow {
             spacing: 10
             LabelText { text: "Delete this chat?"; font.pixelSize: 19; font.bold: true; Layout.fillWidth: true }
             SmallText {
-                text: "Messages and private attachment copies on this device will be removed. Other people's chats and files you downloaded separately will not be deleted."
+                text: win.internetMode
+                      ? "Clear messages and private attachments on this device. The other person’s copy and separately saved files are kept."
+                      : "Remove this conversation from your chat list, delete its local history and private attachments, and cancel queued messages. The other person’s copy and separately saved files are kept."
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true
             }
@@ -1372,7 +1452,18 @@ ApplicationWindow {
                     objectName: "confirmDeleteChatButton"
                     onClicked: {
                         if (deleteChatSheet.owner === win.mesh && deleteChatSheet.peerId === win.activePeerId) {
-                            if (!win.mesh.deleteSelectedChat()) win.composerNotice = "Could not delete the local chat."
+                            const deletedDraft = win.conversationKey
+                            if (!win.mesh.deleteSelectedChat()) {
+                                win.composerNotice = "Could not delete the local chat."
+                            } else {
+                                if (!win.internetMode) localTransfers.cancelChatOffers(deleteChatSheet.peerId)
+                                delete win.drafts[deletedDraft]
+                                composer.clear()
+                                win.draftPeer = ""
+                                win.clearAttachment()
+                                attachments.clearPlayback()
+                                win.leaveConversation()
+                            }
                         }
                         deleteChatSheet.close()
                     }
@@ -1456,7 +1547,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         spacing: 3
                         SmallText { text: "Photo · optional"; Layout.fillWidth: true; font.weight: Font.DemiBold }
-                        SmallText { text: "Only visible on this device."; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                        SmallText { text: "If added, it is visible to nearby peers and in joined rooms."; wrapMode: Text.WordWrap; Layout.fillWidth: true }
                     }
                     Action {
                         objectName: "chooseProfilePhoto"

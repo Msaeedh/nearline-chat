@@ -23,11 +23,11 @@ Popup {
     readonly property bool phone: Qt.platform.os === "android" || Qt.platform.os === "ios"
     readonly property bool light: prefs.themeMode === "light"
     readonly property bool hacker: prefs.themeMode === "hacker"
-    readonly property color surface: hacker ? "#0a141a" : light ? "#f5f4ed" : "#101814"
-    readonly property color panel: hacker ? "#111f27" : light ? "#ffffff" : "#18241f"
-    readonly property color line: hacker ? "#284638" : light ? "#cbd3c8" : "#34473e"
-    readonly property color titleInk: hacker ? "#e4f8e9" : light ? "#1d2b24" : "#f0f7f1"
-    readonly property color quietInk: hacker ? "#a5c1b6" : light ? "#4c5f54" : "#bacbc1"
+    readonly property color surface: hacker ? appWindow.sidebar : light ? "#f5f4ed" : "#101814"
+    readonly property color panel: hacker ? appWindow.raised : light ? "#ffffff" : "#18241f"
+    readonly property color line: hacker ? appWindow.divider : light ? "#cbd3c8" : "#34473e"
+    readonly property color titleInk: hacker ? appWindow.ink : light ? "#1d2b24" : "#f0f7f1"
+    readonly property color quietInk: hacker ? appWindow.hint : light ? "#4c5f54" : "#bacbc1"
     readonly property color red: light ? "#a62827" : "#ff9f9e"
     readonly property color highlight: appWindow.accent
     readonly property color highlightInk: appWindow.accentInk
@@ -39,7 +39,6 @@ Popup {
     property string profileNameError: ""
     property string profilePhotoError: ""
     property string profileFeedback: ""
-    property bool stagedPhotoShare: false
     readonly property var hostedMembership: host && host.active ? roomHub.roomList.find(function(room) {
         return room.address === sheet.host.address && room.room === sheet.host.room
     }) || null : null
@@ -82,7 +81,6 @@ Popup {
     function beginProfile() {
         settingsProfileName.text = localMesh.displayName
         prefs.beginProfileEdit()
-        stagedPhotoShare = prefs.profilePhotoShared
         profileNameError = ""
         profilePhotoError = ""
         profileFeedback = ""
@@ -95,7 +93,7 @@ Popup {
             settingsProfileName.forceActiveFocus()
             return
         }
-        if (!prefs.saveProfile(stagedPhotoShare)) {
+        if (!prefs.saveProfilePhoto()) {
             profilePhotoError = "Could not save your photo on this device."
             return
         }
@@ -482,7 +480,7 @@ Popup {
                         visible: sheet.category === 0
                         spacing: 10
                         Eyebrow { text: "APPEARANCE" }
-                        Helper { text: "Choose a theme and accent for Nearline and Settings. Hacker uses terminal-style text and high-contrast color." }
+                        Helper { text: "Choose a theme and palette. Hacker Dark uses a black background and terminal-style text. Aurora gives it electric-green highlights." }
                         CopyText { text: "Theme"; font.weight: Font.DemiBold }
                         RowLayout {
                             Layout.fillWidth: true
@@ -493,7 +491,7 @@ Popup {
                         CopyText { text: "Palette"; font.weight: Font.DemiBold }
                         RowLayout {
                             Layout.fillWidth: true
-                            PaletteChoice { key: "aurora"; text: "Aurora"; swatch: "#72b88d" }
+                            PaletteChoice { key: "aurora"; text: "Aurora"; swatch: sheet.hacker ? "#00ff00" : "#72b88d" }
                             PaletteChoice { key: "ember"; text: "Ember"; swatch: "#df9a72" }
                             PaletteChoice { key: "iris"; text: "Iris"; swatch: "#ae91dd" }
                         }
@@ -576,13 +574,10 @@ Popup {
                             checked: sheet.appWindow.lanPaused
                             onToggled: value => {
                                 sheet.appWindow.lanPaused = value
-                                if (!sheet.appWindow.internetMode) {
-                                    if (value) sheet.appWindow.leaveConversation()
-                                    sheet.localMesh.active = !value
-                                }
+                                if (value && !sheet.appWindow.internetMode) sheet.appWindow.leaveConversation()
                             }
                         }
-                        Helper { text: "Hide this device and stop listening for nearby chats for this session." }
+                        Helper { text: "Nearby stays available while you use Internet rooms. Pause it here to hide this device and stop listening for nearby chats for this session." }
                     }
 
                     ColumnLayout {
@@ -955,13 +950,8 @@ Popup {
                             }
                         }
                         ErrorLine { text: sheet.profilePhotoError }
-                        ToggleRow {
-                            text: "Share my profile photo"
-                            checked: sheet.stagedPhotoShare
-                            onToggled: value => { sheet.stagedPhotoShare = value; sheet.profileFeedback = "" }
-                        }
                         Helper {
-                            text: "Photos are private by default. If enabled, your photo is shared with nearby peers and in joined rooms. Only use Nearby on trusted Wi-Fi."
+                            text: "A photo is optional. When you save a photo, nearby peers and people in your joined rooms can see it. Remove the photo and save if you don't want it shown."
                         }
                         CopyText { text: "Display name"; font.weight: Font.DemiBold }
                         Input {

@@ -29,6 +29,10 @@ On the same Wi-Fi, Nearline finds other people automatically. Nobody has to host
 
 ## See it in action
 
+| Hacker Dark | Shared Files in Light mode |
+| --- | --- |
+| <img src="docs/nearline-v061-hacker.png" alt="A real Nearby conversation using the Hacker Dark theme" width="370"> | <img src="docs/nearline-v061-shared-files-light.png" alt="Shared Files with two sample entries, using the Light theme" width="370"> |
+
 | Room workspace | Light settings |
 | --- | --- |
 | <img src="docs/nearline-v060-room-chat.png" alt="Nearline room workspace with group chat, people and voice actions" width="275"> | <img src="docs/nearline-v060-settings-light.png" alt="Nearline settings matching the Light theme" width="275"> |
@@ -83,11 +87,19 @@ Room creation and calls require the relay to be [updated and configured](docs/re
 - Automatic discovery with an animated Nearby radar; device-hosted rooms on trusted Wi-Fi or a private VPN, and HTTPS relay rooms for the Internet.
 - Text, selected files and voice notes in either mode. Relay file transfers are limited to **50 MB**; Nearby clients running v0.6 stream larger files with explicit approval above **100 MB**. Voice notes stay at **5 MiB**. Incoming files are never opened automatically.
 - Desktop split view and phone layout with one pane at a time. The composer takes the on-screen keyboard into account.
-- Light/dark chat themes, three palettes, a darker categorized settings panel, a real radar motion toggle, and a configurable Enter-to-send preference. Chat history is stored locally; users can delete it from the conversation.
+- Light, Dark and Hacker themes, three palettes, themed settings and a configurable Enter-to-send preference. Chat history is stored locally.
 
 See the [feature brainstorm and scope decisions](docs/feature-notes.md).
 
-## v0.6 preview: what changed
+## v0.6.1: Nearby reliability and desktop controls
+
+- **Offline messages:** Nearby direct text stays on your device as **Queued** when your peer is unreachable. Nearline retries when both apps are reachable on the same trusted network. **Delivered** means the peer app acknowledged it, not that anyone read it.
+- **Presence:** Nearby discovery continues while you use Internet rooms or the window is out of focus, unless you explicitly pause it. Android and iOS may still suspend the app in the background. A device that is genuinely offline cannot receive direct messages until it returns.
+- **Chat history:** Middle-click the message area on desktop and move above or below the anchor to scroll. Move farther to scroll faster; click again or press Esc to stop. Use the chat menu to delete the local direct conversation, its cached attachments and pending texts. A new incoming message can start a new conversation.
+- **Voice and appearance:** Voice notes have play, pause, stop and a seek bar. Hacker Dark uses near-black backgrounds and electric-green accents. Shared Files follows the active theme and accepts multiple selections.
+- **Profile photos:** Photos remain optional. Saving a profile with a photo shares it with nearby peers and in joined rooms. Previously private photos stay private until you choose to save the profile under the new sharing behavior.
+
+## v0.6.0 preview: what changed
 
 - **Internet rooms:** open Internet to see joined rooms, their connection status and unread counts. Enter a room for group chat, calls, and its member list. Choose a person for a direct conversation.
 - **Invites:** scan or import a room QR code, paste an invite, or enter its details manually. Review the server and room before joining. Keep QR codes and links private: they contain the room key.
@@ -98,7 +110,7 @@ See the [feature brainstorm and scope decisions](docs/feature-notes.md).
 
 Use the v0.6 relay for room-wide chat and owner controls. Older relays remain usable for the direct conversations they already supported. See [relay options](docs/relay-options.md) before choosing an Internet relay. No public Nearline relay is included.
 
-The unsigned **Intel Mac iOS Simulator preview** passed its install and startup check. [Passing iOS pipeline and artifacts](https://github.com/Msaeedh/nearline-chat/actions/runs/47451668505#artifacts) (temporary download) · [iOS setup and real-device signing requirements](ios/README.md). This is not installable on a physical iPhone.
+The unsigned **v0.6.0 Intel Mac iOS Simulator preview** passed its install and startup check. [Passing v0.6.0 iOS pipeline and artifacts](https://github.com/Msaeedh/nearline-chat/actions/runs/47451668505#artifacts) (temporary download) · [iOS setup and real-device signing requirements](ios/README.md). This is not installable on a physical iPhone.
 
 ## Build from source
 

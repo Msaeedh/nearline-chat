@@ -164,16 +164,40 @@ bool LocalTransfers::download(const QString &peer, const QString &id, bool confi
     return false;
 }
 bool LocalTransfers::addShare(const QUrl &file) {
-    auto path = filePath(file);
-    const QFileInfo original(path);
-    if (original.isSymLink()) path = original.canonicalFilePath();
-    if (shares_.size() >= 48 || sizeOf(path) < 0) { notify(tr("Could not share this file.")); return false; }
-    for (const auto &entry : shares_)
-        if (entry.toMap().value("path").toString() == path) return true;
-    shares_.append(QVariantMap{{"id", identity()}, {"name", fileName(file, path)}, {"path", path}});
-    persist();
-    notify(tr("File added to your Nearby shares."));
-    return true;
+    return addShares({file});
+}
+bool LocalTransfers::addShares(const QList<QUrl> &files) {
+    if (files.isEmpty()) return false;
+    int added = 0, skipped = 0;
+    for (const auto &file : files) {
+        auto path = filePath(file);
+        const QFileInfo original(path);
+        if (original.isSymLink()) path = original.canonicalFilePath();
+        bool alreadyShared = false;
+        for (const auto &entry : shares_) {
+            if (entry.toMap().value("path").toString() == path) {
+                alreadyShared = true;
+                break;
+            }
+        }
+        if (alreadyShared) continue;
+        if (shares_.size() >= 48 || sizeOf(path) < 0) {
+            ++skipped;
+            continue;
+        }
+        shares_.append(QVariantMap{{"id", identity()}, {"name", fileName(file, path)}, {"path", path}});
+        ++added;
+    }
+    if (added) persist();
+    if (skipped)
+        notify(tr("Added %1; could not share %2. Shares must be readable, with up to 48 files in total.").arg(added).arg(skipped));
+    else if (added == 1)
+        notify(tr("Added 1 file to your Nearby shares."));
+    else if (added)
+        notify(tr("Added %1 files to your Nearby shares.").arg(added));
+    else
+        notify(tr("The selected files are already shared."));
+    return skipped == 0;
 }
 void LocalTransfers::removeShare(const QString &id) {
     for (qsizetype i = 0; i < shares_.size(); ++i)
@@ -334,6 +358,15 @@ void LocalTransfers::decline(const QString &id) {
     writeLine(job->socket, {{"status", "declined"}});
     finish(job, tr("Declined"));
 }
+void LocalTransfers::cancelChatOffers(const QString &peerId) {
+    if (peerId.isEmpty()) return;
+    QStringList offers;
+    for (const auto *job : jobs_) {
+        if (job->peer == peerId && job->operation == QStringLiteral("offer")) offers.append(job->id);
+    }
+    for (const auto &id : offers) cancel(id);
+}
+
 void LocalTransfers::cancel(const QString &id) {
     if (auto *job = lookup(id)) finish(job, tr("Canceled"), true);
 }

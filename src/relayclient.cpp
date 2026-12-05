@@ -177,6 +177,8 @@ void RelayClient::disconnectRelay() {
     selected_.clear();
     peers_.clear();
     outbox_.clear();
+    startedOutboxId_.clear();
+    droppedOutboxId_.clear();
     roomChatSupported_ = false;
     roomOwner_ = false;
     roomOwnerKey_.clear();
@@ -236,6 +238,7 @@ QVariantList RelayClient::peers() const {
     result.reserve(keys.size());
     for (const auto &id : keys) {
         const auto &peer = peers_[id];
+        if (!peer.online && peer.messages.isEmpty()) continue;
         result.push_back(QVariantMap{{"id", id}, {"name", peer.name}, {"online", peer.online}, {"photo", peer.avatar}});
     }
     return result;
@@ -397,10 +400,25 @@ void RelayClient::refresh() {
 }
 
 bool RelayClient::deleteSelectedChat() {
-    auto it = peers_.find(selected_);
-    if (it == peers_.end() || (!allowLoopbackHttp_ && !history_.clear(selected_))) return false;
+    const auto peerId = selected_;
+    auto it = peers_.find(peerId);
+    if (it == peers_.end() || (!allowLoopbackHttp_ && !history_.clear(peerId))) return false;
     it->messages.clear();
-    emit messagesChanged();
+    const auto previouslyStarted = startedOutboxId_;
+    for (auto item = outbox_.begin(); item != outbox_.end();) {
+        if (item->value("to").toString() != peerId) {
+            ++item;
+        } else if (item->value("id").toString() == previouslyStarted) {
+            // A request already handed to the network cannot be recalled.
+            // Prevent retries and any remaining chunks of that message.
+            droppedOutboxId_ = previouslyStarted;
+            ++item;
+        } else {
+            item = outbox_.erase(item);
+        }
+    }
+    selectPeer({});
+    emit peersChanged();
     return true;
 }
 
@@ -598,6 +616,10 @@ void RelayClient::receiveFilePart(const QString &sender, const QJsonObject &item
 
 void RelayClient::startSync() {
     if (reply_ || endpoint_.isEmpty() || state_ == QStringLiteral("rejected")) return;
+    if (!droppedOutboxId_.isEmpty()) {
+        const auto id = std::exchange(droppedOutboxId_, QString{});
+        completeSend(id, false);
+    }
     poll_.stop();
     QJsonArray batch;
     if (!outbox_.isEmpty()) {

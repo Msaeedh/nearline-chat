@@ -146,8 +146,10 @@ QVariantList ChatHistory::load(const QString &peerId) const {
         const auto id = row.value("messageId").toString();
         if (!isUuid(id)) continue;
         row["peerId"] = peerId;
+        const bool durableNearbyText = row.value("_nearbyQueued").toBool()
+            && row.value("outgoing").toBool() && row.value("kind").toString() == QStringLiteral("text");
         if (row.value("delivery") == QStringLiteral("sending") || row.value("delivery") == QStringLiteral("queued"))
-            row["delivery"] = QStringLiteral("failed");
+            row["delivery"] = durableNearbyText ? QStringLiteral("queued") : QStringLiteral("failed");
         if (row.value("archived").toBool()) {
             const auto path = archiveFile(directory, row);
             if (QFileInfo(path).isFile()) row["archivePath"] = path;

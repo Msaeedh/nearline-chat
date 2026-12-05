@@ -11,6 +11,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTimer>
+#include <QPointer>
 #include <QUrl>
 #include <QUdpSocket>
 #include <QVariantList>
@@ -85,6 +86,9 @@ private:
         QString name;
         QHostAddress address;
         QSet<QHostAddress> sources;
+        QHash<QHostAddress, quint16> routes;
+        QHash<QHostAddress, quint16> discoveryRoutes;
+        qsizetype routeOffset = 0;
         quint16 port = 0;
         qint64 seen = 0;
         bool online = false;
@@ -94,7 +98,11 @@ private:
         QByteArray avatarHash;
         QVariantList messages;
     };
+    QByteArray discoveryStamp() const;
     void broadcast();
+    void flushQueuedText();
+    bool transmit(const QString &peerId, const QString &messageId, const QVariantMap &payload, bool attachment);
+    void saveDeletedChats() const;
     void receiveDiscovery();
     void expirePeers();
     void receiveConnections();
@@ -114,6 +122,8 @@ private:
     QTcpServer server_;
     QUdpSocket discovery_;
     QHash<QString, Peer> peers_;
+    QHash<QString, QPointer<QTcpSocket>> textFlights_;
+    QSet<QString> hiddenChats_;
     QString id_;
     QString displayName_;
     QByteArray sharedAvatar_;

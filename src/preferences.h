@@ -19,7 +19,7 @@ class Preferences final : public QObject {
     Q_PROPERTY(bool showMessageTime READ showMessageTime WRITE setShowMessageTime NOTIFY showMessageTimeChanged FINAL)
     Q_PROPERTY(bool compactMessages READ compactMessages WRITE setCompactMessages NOTIFY compactMessagesChanged FINAL)
     Q_PROPERTY(int chatFontSize READ chatFontSize WRITE setChatFontSize NOTIFY chatFontSizeChanged FINAL)
-    Q_PROPERTY(bool profilePhotoShared READ profilePhotoShared WRITE setProfilePhotoShared NOTIFY profilePhotoSharedChanged FINAL)
+    Q_PROPERTY(bool profilePhotoShared READ profilePhotoShared NOTIFY profilePhotoSharedChanged FINAL)
 public:
     explicit Preferences(QObject *parent = nullptr) : QObject(parent) {
         const auto mode = settings_.value(QStringLiteral("appearance/theme")).toString();
@@ -88,13 +88,6 @@ public:
         emit chatFontSizeChanged();
     }
 
-    void setProfilePhotoShared(bool enabled) {
-        if (profilePhotoShared_ == enabled) return;
-        profilePhotoShared_ = enabled;
-        settings_.setValue(QStringLiteral("profile/sharePhoto"), enabled);
-        emit profilePhotoSharedChanged();
-    }
-
     void setSendOnEnter(bool enabled) {
         if (sendOnEnter_ == enabled) return;
         sendOnEnter_ = enabled;
@@ -120,14 +113,19 @@ public:
         return true;
     }
     Q_INVOKABLE void removeProfilePhoto() { setDraftPhoto({}); }
-    Q_INVOKABLE bool saveProfilePhoto() { return saveProfile(profilePhotoShared_); }
-    Q_INVOKABLE bool saveProfile(bool sharePhoto) {
+    Q_INVOKABLE bool saveProfilePhoto() {
         const bool changed = draftPhoto_ != savedPhoto_;
         if (changed && !NearlineProfilePhoto::save(draftPhoto_)) return false;
         savedPhoto_ = draftPhoto_;
-        // Publish only after both values are consistent. An opted-out photo
-        // replacement must never be published between the two changes.
-        setProfilePhotoShared(sharePhoto);
+        // A Save after the visibility notice publishes a selected photo by default.
+        // Retaining the previously saved flag ensures legacy private photos don't
+        // become public just because the user installed an update.
+        const bool shared = !savedPhoto_.isEmpty();
+        if (profilePhotoShared_ != shared) {
+            profilePhotoShared_ = shared;
+            settings_.setValue(QStringLiteral("profile/sharePhoto"), shared);
+            emit profilePhotoSharedChanged();
+        }
         if (changed) emit profilePhotoChanged();
         return true;
     }

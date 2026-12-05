@@ -113,5 +113,16 @@ int main(int argc, char **argv) {
     CHECK(!QFile::exists(saved.toLocalFile()) && QFile::exists(small.toLocalFile()));
     aFiles.removeShare(row.value("id").toString());
     CHECK(aFiles.shares().isEmpty() && QFile::exists(small.toLocalFile()));
+
+    // The multi-select picker adds original files in one operation, with
+    // duplicates ignored and readable files retained if another is missing.
+    const auto missing = QUrl::fromLocalFile(root.filePath("no-longer-present.txt"));
+    CHECK(!aFiles.addShares({small, bigUrl, small, missing}));
+    CHECK(aFiles.shares().size() == 2);
+    CHECK(aFiles.addShares({small, bigUrl}) && aFiles.shares().size() == 2);
+    for (const auto &share : aFiles.shares())
+        CHECK(!share.toMap().contains("path"));
+    CHECK(bFiles.browse(alice));
+    CHECK(until([&] { return bFiles.remoteShares().size() == 2; }));
     return 0;
 }

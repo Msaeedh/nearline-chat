@@ -145,6 +145,14 @@ int main(int argc, char **argv) {
                 return contains(right, QStringLiteral("file"), largeName, true, largeData)
                     && contains(left, QStringLiteral("file"), largeName, false, largeData);
             }, 70000)) return 19;
+        const auto previousPeer = left.selectedPeerId();
+        const auto unsent = QStringLiteral("Removed with chat before syncing");
+        if (!left.send(unsent) || !left.deleteSelectedChat() || !left.selectedPeerId().isEmpty()
+            || !left.messages().isEmpty()) return 22;
+        left.selectPeer(previousPeer);
+        if (!left.messages().isEmpty() || !left.send(QStringLiteral("A fresh chat"))
+            || !await([&] { return contains(right, QStringLiteral("text"), QStringLiteral("A fresh chat"), false); })
+            || contains(right, QStringLiteral("text"), unsent, false)) return 23;
         left.disconnectRelay();
         if (!left.peers().isEmpty() || !left.messages().isEmpty() || left.state() != QStringLiteral("disconnected"))
             return 17;

@@ -69,6 +69,8 @@ Attachments::Attachments(QObject *parent) : QObject(parent) {
             emit stateChanged();
         }
     });
+    noticeDeadline_.setSingleShot(true);
+    connect(&noticeDeadline_, &QTimer::timeout, this, [this] { notice({}); });
     startDeadline_.setSingleShot(true);
     connect(&startDeadline_, &QTimer::timeout, this, [this] {
         if (!starting_) return;
@@ -90,9 +92,15 @@ Attachments::~Attachments() {
     }
 }
 
-void Attachments::notice(const QString &message) {
+void Attachments::notice(const QString &message, int dismissAfterMs) {
+    noticeDeadline_.stop();
+    if (dismissAfterMs > 0) noticeDeadline_.start(dismissAfterMs);
     status_ = message;
     emit stateChanged();
+}
+
+void Attachments::dismissStatus() {
+    if (statusDismissible()) notice({});
 }
 
 QVariantMap Attachments::prepareFile(const QUrl &url) {
@@ -139,8 +147,9 @@ void Attachments::startRecording() {
 }
 
 void Attachments::recordAuthorized() {
-    if (QMediaDevices::defaultAudioInput().isNull()) {
-        notice(tr("No microphone was found."));
+    const auto microphone = QMediaDevices::defaultAudioInput();
+    if (microphone.isNull()) {
+        notice(tr("No microphone was found. Connect a microphone and try again."), 4500);
         return;
     }
     if (!recorder_) {
@@ -169,6 +178,7 @@ void Attachments::recordAuthorized() {
             notice(tr("The microphone could not record a voice note."));
         });
     }
+    input_->setDevice(microphone);
     QMediaFormat format(QMediaFormat::Mpeg4Audio);
     format.setAudioCodec(QMediaFormat::AudioCodec::AAC);
     recordingName_ = QStringLiteral("Voice note.m4a");
@@ -242,6 +252,56 @@ void Attachments::clearVoiceDraft() {
 }
 
 void Attachments::play(const QVariantMap &payload) {
+    togglePlayback(payload, QStringLiteral("@draft"));
+}
+
+QString Attachments::playbackState() const {
+    if (!player_) return QStringLiteral("stopped");
+    switch (player_->playbackState()) {
+    case QMediaPlayer::PlayingState: return QStringLiteral("playing");
+    case QMediaPlayer::PausedState: return QStringLiteral("paused");
+    default: return QStringLiteral("stopped");
+    }
+}
+
+qint64 Attachments::playbackPosition() const { return player_ ? player_->position() : 0; }
+qint64 Attachments::playbackDuration() const { return player_ ? player_->duration() : 0; }
+bool Attachments::playbackSeekable() const { return player_ && player_->isSeekable(); }
+
+void Attachments::togglePlayback(const QVariantMap &payload, const QString &key) {
+    if (key.isEmpty()) return;
+    if (player_ && playbackKey_ == key) {
+        if (player_->playbackState() == QMediaPlayer::PlayingState) player_->pause();
+        else {
+            if (player_->mediaStatus() == QMediaPlayer::EndOfMedia) player_->setPosition(0);
+            player_->play();
+        }
+        return;
+    }
+    playAs(payload, key);
+}
+
+void Attachments::stopPlayback() {
+    if (!player_) return;
+    player_->stop();
+    player_->setPosition(0);
+}
+
+void Attachments::seekPlayback(qint64 milliseconds) {
+    if (playbackSeekable())
+        player_->setPosition(std::clamp(milliseconds, qint64(0), player_->duration()));
+}
+
+void Attachments::clearPlayback() {
+    if (!player_) return;
+    playbackKey_.clear();
+    player_->stop();
+    player_->setSource({});
+    playbackFile_.reset();
+    emit playbackChanged();
+}
+
+void Attachments::playAs(const QVariantMap &payload, const QString &key) {
     const auto name = payload.value("name").toString();
     if (payload.value("kind").toString() != "voice" || !NearlineAttachment::validVoiceName(name)) {
         notice(tr("This is not a supported voice note."));
@@ -261,12 +321,17 @@ void Attachments::play(const QVariantMap &payload) {
         output_ = new QAudioOutput(this);
         player_ = new QMediaPlayer(this);
         player_->setAudioOutput(output_);
+        connect(player_, &QMediaPlayer::positionChanged, this, &Attachments::playbackChanged);
+        connect(player_, &QMediaPlayer::durationChanged, this, &Attachments::playbackChanged);
+        connect(player_, &QMediaPlayer::playbackStateChanged, this, &Attachments::playbackChanged);
+        connect(player_, &QMediaPlayer::seekableChanged, this, &Attachments::playbackChanged);
         connect(player_, &QMediaPlayer::errorOccurred, this, [this](QMediaPlayer::Error, const QString &) {
-            notice(tr("This voice note could not be played."));
+            playbackKey_.clear();
+            emit playbackChanged();
+            notice(tr("This voice note could not be played."), 4500);
         });
     }
-    player_->stop();
-    player_->setSource({});
+    clearPlayback();
     const auto suffix = name.endsWith(".wav", Qt::CaseInsensitive) ? ".wav" : ".m4a";
     playbackFile_ = std::make_unique<QTemporaryFile>(QDir::temp().filePath(QStringLiteral("nearline-XXXXXX") + suffix));
     if (!playbackFile_->open() || playbackFile_->write(bytes) != bytes.size() || !playbackFile_->flush()) {
@@ -277,8 +342,10 @@ void Attachments::play(const QVariantMap &payload) {
     const auto url = QUrl::fromLocalFile(playbackFile_->fileName());
     playbackFile_->close();
     notice({});
+    playbackKey_ = key;
+    emit playbackChanged();
     player_->setSource(url);
-    player_->play();
+    if (playbackKey_ == key) player_->play();
 }
 
 bool Attachments::save(const QVariantMap &payload, const QUrl &url) {

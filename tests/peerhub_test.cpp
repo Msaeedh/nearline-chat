@@ -4,6 +4,9 @@
 
 #include <QCoreApplication>
 #include <QEventLoop>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QNetworkDatagram>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QThread>
@@ -48,7 +51,9 @@ int main(int argc, char **argv) {
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, preferences.path());
 
     PeerHub::DiscoveryOptions aSettings, bSettings;
+    QUdpSocket observer;
     const bool runBroadcast = app.arguments().contains("--broadcast");
+    const bool oneWayBeacon = !runBroadcast && app.arguments().contains("--one-way-beacon");
     if (!runBroadcast) {
         QUdpSocket aPort, bPort;
         CHECK(aPort.bind(QHostAddress::LocalHost, 0, QUdpSocket::DontShareAddress));
@@ -56,7 +61,10 @@ int main(int argc, char **argv) {
         aSettings.bindPort = aPort.localPort();
         bSettings.bindPort = bPort.localPort();
         aSettings.loopbackTargets = {bSettings.bindPort};
-        bSettings.loopbackTargets = {aSettings.bindPort};
+        // B can reply and maintain a directed route, but its periodic
+        // broadcast-equivalent can be suppressed to model an asymmetric LAN.
+        CHECK(observer.bind(QHostAddress::LocalHost, 0, QUdpSocket::DontShareAddress));
+        bSettings.loopbackTargets = {oneWayBeacon ? quint16(0) : aSettings.bindPort, observer.localPort()};
     }
     aSettings.heartbeatMs = bSettings.heartbeatMs = 90;
     aSettings.expiryMs = bSettings.expiryMs = 480;
@@ -71,6 +79,14 @@ int main(int argc, char **argv) {
     CHECK(QSettings().value("discovery/displayName").toString() == "Alice");
     CHECK(until([&] { return !peerId(a, "بهرام").isEmpty() && !peerId(*b, "Alice").isEmpty(); }));
     CHECK(a.peers().size() == 1 && b->peers().size() == 1);
+    if (oneWayBeacon) {
+        QElapsedTimer stable;
+        stable.start();
+        CHECK(until([&] {
+            return stable.elapsed() > 3 * aSettings.expiryMs;
+        }, 2000));
+        CHECK(!peerId(a, "بهرام").isEmpty() && !peerId(*b, "Alice").isEmpty());
+    }
 
     const QString aId = peerId(*b, "Alice");
     const QString bId = peerId(a, "بهرام");
@@ -104,6 +120,29 @@ int main(int argc, char **argv) {
         && message(*b, 0).value("text").toString() == "Hello from Alice 🖐"; }));
     CHECK(message(a, 0).value("outgoing").toBool());
     CHECK(!message(*b, 0).value("outgoing").toBool());
+    if (!runBroadcast) {
+        // Simulate a sender retrying an already accepted message after losing
+        // its acknowledgement: return a fresh ACK without adding another row.
+        CHECK(until([&] { return observer.hasPendingDatagrams(); }));
+        const auto beacon = QJsonDocument::fromJson(observer.receiveDatagram().data()).object();
+        const auto bPort = beacon.value("port").toInt();
+        CHECK(bPort > 0 && bPort <= 65535);
+        const auto id = message(a, 0).value("messageId").toString();
+        QTcpSocket retry;
+        QByteArray acknowledgment;
+        QObject::connect(&retry, &QTcpSocket::connected, &app, [&] {
+            auto packet = QJsonDocument(QJsonObject{{"protocol", "nearline/1"}, {"type", "message"},
+                {"from", aId}, {"to", bId}, {"messageId", id},
+                {"text", "Hello from Alice 🖐"}}).toJson(QJsonDocument::Compact) + '\n';
+            retry.write(packet);
+        });
+        QObject::connect(&retry, &QTcpSocket::readyRead, &app, [&] { acknowledgment += retry.readAll(); });
+        retry.connectToHost(QHostAddress::LocalHost, quint16(bPort));
+        CHECK(until([&] { return acknowledgment.endsWith('\n'); }));
+        const auto ack = QJsonDocument::fromJson(acknowledgment).object();
+        CHECK(ack.value("type") == "ack" && ack.value("messageId") == id);
+        CHECK(b->messages().size() == 1);
+    }
     CHECK(b->send("سلام، دریافت شد.\nخط دوم"));
     CHECK(until([&] { return message(*b, 1).value("delivery").toString() == "sent"
         && message(a, 1).value("text").toString() == "سلام، دریافت شد.\nخط دوم"; }));
@@ -145,8 +184,9 @@ int main(int argc, char **argv) {
     CHECK(a.messages().size() == 4);
     b.reset();
     CHECK(until([&] { return a.statusText().contains("offline"); }));
-    CHECK(!a.send("Offline test"));
-    CHECK(a.messages().size() == 4 && a.peers().size() == 1);
+    CHECK(a.send("Offline test"));
+    CHECK(a.messages().size() == 5 && a.peers().size() == 1);
+    CHECK(message(a, 4).value("delivery") == "queued");
     std::cout << (runBroadcast ? "Default IPv4 LAN broadcast" : "Deterministic loopback UDP")
               << ", peer naming, bidirectional delivery, maximum-size attachment, LAN privacy toggle, bounds and offline pruning passed\n";
     return 0;

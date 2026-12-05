@@ -22,6 +22,12 @@ class Attachments final : public QObject {
     Q_PROPERTY(int recordingSeconds READ recordingSeconds NOTIFY stateChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY stateChanged)
     Q_PROPERTY(QVariantMap voiceDraft READ voiceDraft NOTIFY stateChanged)
+    Q_PROPERTY(bool statusDismissible READ statusDismissible NOTIFY stateChanged)
+    Q_PROPERTY(QString playbackKey READ playbackKey NOTIFY playbackChanged)
+    Q_PROPERTY(QString playbackState READ playbackState NOTIFY playbackChanged)
+    Q_PROPERTY(qint64 playbackPosition READ playbackPosition NOTIFY playbackChanged)
+    Q_PROPERTY(qint64 playbackDuration READ playbackDuration NOTIFY playbackChanged)
+    Q_PROPERTY(bool playbackSeekable READ playbackSeekable NOTIFY playbackChanged)
 public:
     explicit Attachments(QObject *parent = nullptr);
     ~Attachments() override;
@@ -29,6 +35,12 @@ public:
     int recordingSeconds() const { return elapsed_.isValid() && recording_ ? int(elapsed_.elapsed() / 1000) : 0; }
     QString statusText() const { return status_; }
     QVariantMap voiceDraft() const { return voiceDraft_; }
+    bool statusDismissible() const { return noticeDeadline_.isActive(); }
+    QString playbackKey() const { return playbackKey_; }
+    QString playbackState() const;
+    qint64 playbackPosition() const;
+    qint64 playbackDuration() const;
+    bool playbackSeekable() const;
 
     Q_INVOKABLE QVariantMap prepareFile(const QUrl &url);
     bool microphoneNeedsSettings() const { return microphoneNeedsSettings_; }
@@ -38,11 +50,18 @@ public:
     Q_INVOKABLE void cancelRecording();
     Q_INVOKABLE void clearVoiceDraft();
     Q_INVOKABLE void play(const QVariantMap &payload);
+    Q_INVOKABLE void togglePlayback(const QVariantMap &payload, const QString &key);
+    Q_INVOKABLE void stopPlayback();
+    Q_INVOKABLE void seekPlayback(qint64 milliseconds);
+    Q_INVOKABLE void clearPlayback();
+    Q_INVOKABLE void dismissStatus();
     Q_INVOKABLE bool save(const QVariantMap &payload, const QUrl &url);
 signals:
     void stateChanged();
+    void playbackChanged();
 private:
-    void notice(const QString &message);
+    void notice(const QString &message, int dismissAfterMs = 0);
+    void playAs(const QVariantMap &payload, const QString &key);
     void recordAuthorized();
     void completeRecording();
     QString status_;
@@ -56,6 +75,8 @@ private:
     QElapsedTimer elapsed_;
     QTimer tick_;
     QTimer startDeadline_;
+    QTimer noticeDeadline_;
+    QString playbackKey_;
     QString recordingName_;
     std::unique_ptr<QTemporaryDir> recordingDir_;
     std::unique_ptr<QTemporaryFile> playbackFile_;

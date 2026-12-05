@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -13,6 +14,20 @@ Popup {
     property var confirmDownload: null
     property var confirmDelete: null
     readonly property bool compact: width < 500
+    objectName: "localFilesSheet"
+    font.family: appWindow.font.family
+    palette.window: appWindow.sidebar
+    palette.windowText: appWindow.ink
+    palette.base: appWindow.canvas
+    palette.text: appWindow.ink
+    palette.button: appWindow.raised
+    palette.buttonText: appWindow.ink
+    palette.dark: appWindow.accent
+    palette.mid: appWindow.divider
+    palette.midlight: appWindow.divider
+    palette.brightText: appWindow.accentInk
+    palette.highlight: appWindow.accent
+    palette.highlightedText: appWindow.accentInk
     function openNearby(id, name) {
         peerId = id
         peerName = name
@@ -34,10 +49,11 @@ Popup {
     width: Math.min(Math.max(288, appWindow.width - 22), 590)
     height: Math.min(Math.max(280, appWindow.height - 70), 650)
     modal: true
+    focus: true
     padding: 14
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     background: Rectangle {
-        color: sheet.appWindow.canvas
+        color: sheet.appWindow.sidebar
         border.color: sheet.appWindow.divider
         radius: 16
     }
@@ -51,6 +67,46 @@ Popup {
         color: sheet.appWindow.ink
         wrapMode: Text.Wrap
         font.pixelSize: 13
+        font.family: sheet.appWindow.font.family
+    }
+    component FileAction: Button {
+        id: action
+        leftPadding: 12
+        rightPadding: 12
+        topPadding: 6
+        bottomPadding: 6
+        font.pixelSize: 13
+        font.weight: Font.DemiBold
+        background: Rectangle {
+            implicitWidth: 48
+            implicitHeight: 34
+            radius: 8
+            color: action.checked || action.down ? sheet.appWindow.tone : sheet.appWindow.raised
+            border.color: action.checked || action.hovered || action.visualFocus
+                          ? sheet.appWindow.accent : sheet.appWindow.divider
+        }
+        contentItem: Text {
+            text: action.text
+            textFormat: Text.PlainText
+            font: action.font
+            color: action.checked ? sheet.appWindow.accent : sheet.appWindow.ink
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+        }
+    }
+    component FileConfirmation: Dialog {
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(sheet.width - 22, 360)
+        contentWidth: width - leftPadding - rightPadding
+        modal: true
+        palette: sheet.palette
+        font.family: sheet.appWindow.font.family
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        background: Rectangle {
+            radius: 10
+            color: sheet.appWindow.sidebar
+            border.color: sheet.appWindow.divider
+        }
     }
     ColumnLayout {
         anchors.fill: parent
@@ -64,28 +120,30 @@ Popup {
                     : sheet.page === "own" ? "My shared files"
                     : sheet.page === "downloads" ? "Downloads" : "Transfers"
             }
-            Button { text: "Done"; onClicked: sheet.close() }
+            FileAction { text: "Done"; onClicked: sheet.close() }
         }
         Flow {
             Layout.fillWidth: true
             Layout.preferredHeight: childrenRect.height
             spacing: 5
-            Button { text: "Transfers"; checked: sheet.page === "transfers"; onClicked: sheet.page = "transfers" }
-            Button { text: "Downloads"; checked: sheet.page === "downloads"; onClicked: sheet.page = "downloads" }
-            Button { text: "My shares"; checked: sheet.page === "own"; onClicked: sheet.page = "own" }
+            FileAction { text: "Transfers"; checked: sheet.page === "transfers"; onClicked: sheet.page = "transfers" }
+            FileAction { text: "Downloads"; checked: sheet.page === "downloads"; onClicked: sheet.page = "downloads" }
+            FileAction { text: "My shares"; checked: sheet.page === "own"; onClicked: sheet.page = "own" }
         }
         Caption {
+            color: sheet.appWindow.hint
             text: sheet.page === "remote" ? "Download from this device on trusted Wi-Fi. Files over 100 MB ask you to confirm."
-                : sheet.page === "own" ? "Select files individually. Nearline lists the originals without copying them. Anyone running Nearline on this trusted network can browse and download your selection."
+                : sheet.page === "own" ? "Choose one or more files. Nearline lists the originals without copying them. Nearby peers on this trusted network can browse and download your selection."
                 : sheet.page === "downloads" ? "Manage saved copies and download history separately."
                 : "Nearby transfers and approval requests. Pending sends can be canceled here."
         }
-        Button {
-            text: sheet.page === "own" ? "Add a file" : "Reload shared list"
+        FileAction {
+            objectName: "addSharedFiles"
+            text: sheet.page === "own" ? "Add files" : "Reload shared list"
             visible: sheet.page === "own" || sheet.page === "remote"
             onClicked: if (sheet.page === "own") picker.open(); else sheet.transferStore.browse(sheet.peerId)
         }
-        Button {
+        FileAction {
             text: "Open downloads folder"
             visible: sheet.page === "downloads" && Qt.platform.os !== "android" && Qt.platform.os !== "ios"
             onClicked: Qt.openUrlExternally(sheet.transferStore.downloadsFolder())
@@ -109,10 +167,11 @@ Popup {
                  : sheet.page === "own" ? sheet.transferStore.shares
                  : sheet.page === "downloads" ? sheet.transferStore.downloads : sheet.transferStore.tasks
             delegate: Rectangle {
+                id: fileRow
                 required property var modelData
                 width: ListView.view.width
                 height: rowBody.implicitHeight + 20
-                color: "transparent"
+                color: sheet.appWindow.canvas
                 border.color: sheet.appWindow.divider
                 radius: 10
                 ColumnLayout {
@@ -121,68 +180,74 @@ Popup {
                     anchors.right: parent.right
                     anchors.top: parent.top
                     anchors.margins: 10
-                    Caption { text: modelData.name; font.bold: true }
+                    Caption { text: fileRow.modelData.name; font.bold: true }
                     Caption {
-                        text: sheet.readable(modelData.size) + (modelData.status ? " · " + modelData.status : "")
+                        color: sheet.appWindow.hint
+                        text: sheet.readable(fileRow.modelData.size)
+                              + (fileRow.modelData.status ? " · " + fileRow.modelData.status : "")
                     }
                     ProgressBar {
                         Layout.fillWidth: true
-                        visible: sheet.page === "transfers" && !!modelData.active && modelData.moved > 0
+                        visible: sheet.page === "transfers" && !!fileRow.modelData.active && fileRow.modelData.moved > 0
                         from: 0
-                        to: Math.max(1, modelData.size || 0)
-                        value: modelData.moved || 0
+                        to: Math.max(1, fileRow.modelData.size || 0)
+                        value: fileRow.modelData.moved || 0
                     }
                     Flow {
                         Layout.fillWidth: true
                         Layout.preferredHeight: childrenRect.height
                         spacing: 5
-                        Button {
+                        FileAction {
                             visible: sheet.page === "remote"
                             text: "Download"
                             onClicked: {
-                                if (modelData.size > 100000000) {
-                                    sheet.confirmDownload = {"peer": sheet.peerId, "id": modelData.id, "name": modelData.name}
+                                const file = fileRow.modelData
+                                if (file.size > 100000000) {
+                                    sheet.confirmDownload = {"peer": sheet.peerId, "id": file.id, "name": file.name}
                                     approveDownload.open()
-                                } else sheet.transferStore.download(sheet.peerId, modelData.id, false)
+                                } else sheet.transferStore.download(sheet.peerId, file.id, false)
                             }
                         }
-                        Button {
+                        FileAction {
                             visible: sheet.page === "own"
                             text: "Stop sharing"
-                            onClicked: sheet.transferStore.removeShare(modelData.id)
+                            onClicked: sheet.transferStore.removeShare(fileRow.modelData.id)
                         }
-                        Button {
+                        FileAction {
                             visible: sheet.page === "downloads"
                             text: "Open"
                             onClicked: {
-                                const url = sheet.transferStore.copyUrl(modelData.id)
+                                const url = sheet.transferStore.copyUrl(fileRow.modelData.id)
                                 if (url.toString()) Qt.openUrlExternally(url)
                             }
                         }
-                        Button {
+                        FileAction {
                             visible: sheet.page === "downloads"
                             text: "Delete file"
-                            onClicked: { sheet.confirmDelete = {"id":modelData.id, "name":modelData.name}; deleteFile.open() }
+                            onClicked: {
+                                sheet.confirmDelete = {"id": fileRow.modelData.id, "name": fileRow.modelData.name}
+                                deleteFile.open()
+                            }
                         }
-                        Button {
+                        FileAction {
                             visible: sheet.page === "downloads"
                             text: "Clear entry"
-                            onClicked: sheet.transferStore.removeDownload(modelData.id, false)
+                            onClicked: sheet.transferStore.removeDownload(fileRow.modelData.id, false)
                         }
-                        Button {
-                            visible: sheet.page === "transfers" && !!modelData.approve
+                        FileAction {
+                            visible: sheet.page === "transfers" && !!fileRow.modelData.approve
                             text: "Accept"
-                            onClicked: sheet.transferStore.accept(modelData.id)
+                            onClicked: sheet.transferStore.accept(fileRow.modelData.id)
                         }
-                        Button {
-                            visible: sheet.page === "transfers" && !!modelData.approve
+                        FileAction {
+                            visible: sheet.page === "transfers" && !!fileRow.modelData.approve
                             text: "Decline"
-                            onClicked: sheet.transferStore.decline(modelData.id)
+                            onClicked: sheet.transferStore.decline(fileRow.modelData.id)
                         }
-                        Button {
-                            visible: sheet.page === "transfers" && !!modelData.active && !modelData.approve
+                        FileAction {
+                            visible: sheet.page === "transfers" && !!fileRow.modelData.active && !fileRow.modelData.approve
                             text: "Cancel"
-                            onClicked: sheet.transferStore.cancel(modelData.id)
+                            onClicked: sheet.transferStore.cancel(fileRow.modelData.id)
                         }
                     }
                 }
@@ -191,18 +256,15 @@ Popup {
     }
     FileDialog {
         id: picker
-        title: "Choose an original to share"
-        fileMode: FileDialog.OpenFile
-        onAccepted: sheet.transferStore.addShare(selectedFile)
+        objectName: "sharedFilesPicker"
+        title: "Choose files to share"
+        fileMode: FileDialog.OpenFiles
+        onAccepted: sheet.transferStore.addShares(selectedFiles)
     }
-    Dialog {
+    FileConfirmation {
         id: approveDownload
-        anchors.centerIn: parent
         title: "Confirm large download"
-        modal: true
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        Label {
-            width: Math.min(sheet.width - 60, 300)
+        contentItem: Label {
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             text: "Download " + (sheet.confirmDownload ? sheet.confirmDownload.name : "this file") + "? It is over 100 MB."
@@ -212,14 +274,10 @@ Popup {
             if (sheet.transferStore.download(item.peer, item.id, true)) sheet.page = "transfers"
         }
     }
-    Dialog {
+    FileConfirmation {
         id: deleteFile
-        anchors.centerIn: parent
         title: "Delete downloaded copy?"
-        modal: true
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        Label {
-            width: Math.min(sheet.width - 60, 300)
+        contentItem: Label {
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             text: "Delete " + (sheet.confirmDelete ? sheet.confirmDelete.name : "this local file") + " from this device?"

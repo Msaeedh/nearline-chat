@@ -306,7 +306,7 @@ Item {
                 spacing: 7
                 boundsBehavior: Flickable.StopAtBounds
                 onCountChanged: {
-                    if (atYEnd || count < 2) Qt.callLater(positionViewAtEnd)
+                    if (!roomAutoscroll.scrolling && (atYEnd || count < 2)) Qt.callLater(positionViewAtEnd)
                 }
                 ScrollBar.vertical: ScrollBar {}
                 delegate: Item {
@@ -342,6 +342,13 @@ Item {
                         }
                     }
                 }
+            }
+            ChatAutoscroll {
+                id: roomAutoscroll
+                history: timeline
+                windowActive: view.app.active
+                accent: view.app.accent
+                surface: view.app.sidebar
             }
         }
 

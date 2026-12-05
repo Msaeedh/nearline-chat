@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(NearlineChat VERSION 0.6.0 LANGUAGES CXX)
+project(NearlineChat VERSION 0.6.1 LANGUAGES CXX)
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network Multimedia QuickDialogs2)
 qt_standard_project_setup(REQUIRES 6.8)
@@ -95,6 +95,7 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
         target_compile_options(NearlinePeerTest PRIVATE /utf-8)
     endif()
     add_test(NAME nearline-peer-exchange COMMAND NearlinePeerTest)
+    add_test(NAME nearline-peer-one-way-discovery COMMAND NearlinePeerTest --one-way-beacon)
     add_test(NAME nearline-qml-window COMMAND NearlineChat --smoke)
     add_test(NAME nearline-qml-room-workspace COMMAND NearlineChat --smoke --room-preview)
     set_tests_properties(nearline-qml-room-workspace PROPERTIES
@@ -102,7 +103,7 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
         RESOURCE_LOCK nearline-device-host-port)
     set_tests_properties(nearline-qml-window PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 15)
-    set_tests_properties(nearline-peer-exchange PROPERTIES TIMEOUT 20)
+    set_tests_properties(nearline-peer-exchange nearline-peer-one-way-discovery PROPERTIES TIMEOUT 35)
     add_executable(NearlineInvitesTest tests/invites_test.cpp src/invites.h src/invites.cpp
         src/thirdparty/qrcodegen/qrcodegen.cpp)
     target_include_directories(NearlineInvitesTest PRIVATE src)

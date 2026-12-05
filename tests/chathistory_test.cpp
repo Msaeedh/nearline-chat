@@ -103,14 +103,45 @@ int main(int argc, char **argv) {
     CHECK(file.open(QIODevice::ReadOnly) && file.readAll() == attachment);
     file.close();
     CHECK(await([&] { return onlinePeer(*a, "Bob") == bobId && onlinePeer(*b, "Alice") == aliceId; }));
-    const auto separateCopy = QDir(preferences.path()).filePath("download.txt");
-    CHECK(QFile::copy(archived, separateCopy));
-    CHECK(a->deleteSelectedChat());
-    CHECK(a->messages().isEmpty() && !QFile::exists(archived) && QFile::exists(separateCopy));
+    // Queue while the recipient is unavailable, including across sender
+    // restart, and deliver both in order against the same peer identity.
+    b->setActive(false);
+    CHECK(await([&] { return onlinePeer(*a, "Bob").isEmpty(); }));
+    CHECK(a->send("Queued first"));
+    CHECK(a->send("Queued second"));
+    const auto queued = a->messages().mid(2);
+    CHECK(queued.size() == 2 && queued.first().toMap().value("delivery") == "queued");
+    const auto firstId = queued.first().toMap().value("messageId");
+    CHECK(b->messages().size() == 2);
     a.reset();
     a = std::make_unique<PeerHub>(aOpts);
     a->selectPeer(bobId);
-    CHECK(a->messages().isEmpty());
+    CHECK(a->messages().size() == 4);
+    CHECK(a->messages().at(2).toMap().value("delivery") == "queued");
+    CHECK(a->messages().at(2).toMap().value("messageId") == firstId);
+    b->setActive(true);
+    CHECK(await([&] {
+        return b->messages().size() == 4
+            && a->messages().last().toMap().value("delivery") == "sent";
+    }));
+    CHECK(b->messages().at(2).toMap().value("messageId") == firstId);
+    CHECK(b->messages().at(2).toMap().value("text") == "Queued first");
+    CHECK(b->messages().at(3).toMap().value("text") == "Queued second");
+    const auto separateCopy = QDir(preferences.path()).filePath("download.txt");
+    CHECK(QFile::copy(archived, separateCopy));
+    CHECK(a->deleteSelectedChat());
+    CHECK(a->selectedPeerId().isEmpty() && a->messages().isEmpty() && a->peers().isEmpty()
+        && !QFile::exists(archived) && QFile::exists(separateCopy));
+    a.reset();
+    a = std::make_unique<PeerHub>(aOpts);
+    CHECK(await([&] { return onlinePeer(*b, "Alice") == aliceId; }));
+    CHECK(a->peers().isEmpty());
+    a->selectPeer(bobId);
+    CHECK(a->selectedPeerId().isEmpty() && a->messages().isEmpty());
+    CHECK(b->send("A new conversation"));
+    CHECK(await([&] { return onlinePeer(*a, "Bob") == bobId; }));
+    a->selectPeer(bobId);
+    CHECK(a->messages().size() == 1 && a->messages().first().toMap().value("text") == "A new conversation");
     a.reset();
     const auto aStore = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     b.reset();

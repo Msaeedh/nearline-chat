@@ -133,6 +133,7 @@ private:
     QString notice_;
     QHash<QString, Peer> peers_;
     QList<QJsonObject> outbox_;
+    QString droppedOutboxId_;
     bool roomChatSupported_ = false, roomOwner_ = false;
     QString roomOwnerKey_, roomTitle_, roomDescription_;
     QVariantList roomMessages_;

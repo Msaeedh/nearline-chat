@@ -13,10 +13,18 @@ $build = Join-Path $root 'build-windows'
 $stage = Join-Path $root 'build-windows/portable/NearlineChat'
 if (Test-Path $stage) { throw 'Use a fresh build directory or remove the previous portable stage.' }
 
-& cmake -S $root -B $build -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_PREFIX_PATH=$qt" -DBUILD_TESTING=OFF
+& cmake -S $root -B $build -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_PREFIX_PATH=$qt" -DBUILD_TESTING=ON
 if ($LASTEXITCODE) { throw 'Configure failed' }
-& cmake --build $build --config Release --target NearlineChat --parallel
+& cmake --build $build --config Release --target NearlineChat NearlinePeerTest NearlineChatHistoryTest --parallel
 if ($LASTEXITCODE) { throw 'Build failed' }
+$testPath = $env:PATH
+try {
+    $env:PATH = "$(Join-Path $qt 'bin');$testPath"
+    & ctest --test-dir $build -C Release --output-on-failure -R '^nearline-(peer-exchange|peer-one-way-discovery|chat-history)$'
+    if ($LASTEXITCODE) { throw 'Nearby messaging and history regression check failed' }
+} finally {
+    $env:PATH = $testPath
+}
 $binaries = @(Get-ChildItem -Path $build -Filter NearlineChat.exe -File -Recurse)
 if ($binaries.Count -ne 1) { throw "Expected one NearlineChat.exe, found $($binaries.Count)" }
 New-Item -ItemType Directory -Force -Path $stage, $OutputDirectory | Out-Null

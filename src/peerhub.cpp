@@ -6,6 +6,7 @@
 #include "attachmentpayload.h"
 
 #include <QDateTime>
+#include <QLoggingCategory>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -30,6 +31,9 @@ constexpr int kMaxTextBytes = 3072;
 constexpr int kMaxName = 40;
 constexpr int kMaxPeers = 48;
 constexpr int kMaxHistory = 120;
+constexpr int kMaxQueuedPerChat = 48;
+constexpr int kMaxHiddenChats = 256;
+Q_LOGGING_CATEGORY(nearbyDelivery, "nearline.nearby.delivery")
 constexpr int kMaxSocketsPerDirection = 16;
 constexpr int kSocketTimeoutMs = 5000;
 constexpr auto kProtocol = "nearline/1";
@@ -123,9 +127,16 @@ PeerHub::PeerHub(DiscoveryOptions options, QObject *parent)
     displayName_ = options_.savePreferences
         ? normalizedDisplayName(QSettings().value("discovery/displayName").toString())
         : QString();
+    if (options_.savePreferences && options_.saveHistory) {
+        const auto hidden = QSettings().value("discovery/deletedChats").toStringList().mid(0, kMaxHiddenChats);
+        for (const auto &id : hidden) {
+            if (isId(id)) hiddenChats_.insert(id);
+        }
+    }
     const auto savedPeers = history_.savedPeers(kMaxPeers);
     for (auto it = savedPeers.cbegin(); it != savedPeers.cend(); ++it) {
         auto &peer = peers_[it.key()];
+        hiddenChats_.remove(it.key());
         peer.name = cleanName(it.value());
         peer.messages = history_.load(it.key());
     }
@@ -133,8 +144,10 @@ PeerHub::PeerHub(DiscoveryOptions options, QObject *parent)
     connect(&server_, &QTcpServer::newConnection, this, &PeerHub::receiveConnections);
     connect(&discovery_, &QUdpSocket::readyRead, this, &PeerHub::receiveDiscovery);
     connect(&heartbeat_, &QTimer::timeout, this, [this] {
+        if (!listen()) return;
         expirePeers();
         broadcast();
+        flushQueuedText();
     });
     heartbeat_.start(options_.heartbeatMs);
     QTimer::singleShot(0, this, &PeerHub::refresh);
@@ -155,6 +168,7 @@ void PeerHub::setActive(bool active) {
             if (socket) socket->deleteLater();
         }
         discovery_.close();
+        textFlights_.clear();
         const auto sockets = findChildren<QTcpSocket *>(QString(), Qt::FindDirectChildrenOnly);
         for (auto *socket : sockets) {
             socket->abort();
@@ -163,6 +177,9 @@ void PeerHub::setActive(bool active) {
         for (auto &peer : peers_) {
             peer.online = false;
             peer.sources.clear();
+            peer.routes.clear();
+            peer.discoveryRoutes.clear();
+            peer.routeOffset = 0;
         }
         emit peersChanged();
         emit statusTextChanged();
@@ -242,7 +259,10 @@ void PeerHub::recordStreamedFile(const QString &peerId, const QString &transferI
 }
 
 QVariantList PeerHub::peers() const {
-    QStringList ids = peers_.keys();
+    QStringList ids;
+    for (auto it = peers_.cbegin(); it != peers_.cend(); ++it) {
+        if (!hiddenChats_.contains(it.key())) ids.push_back(it.key());
+    }
     std::sort(ids.begin(), ids.end(), [&](const QString &a, const QString &b) {
         const auto &left = peers_[a], &right = peers_[b];
         if (left.online != right.online) return left.online > right.online;
@@ -264,12 +284,26 @@ QVariantList PeerHub::messages() const {
 }
 
 bool PeerHub::deleteSelectedChat() {
-    auto it = peers_.find(selected_);
-    if (it == peers_.end() || (options_.savePreferences && options_.saveHistory && !history_.clear(selected_))) return false;
+    const auto peerId = selected_;
+    auto it = peers_.find(peerId);
+    if (it == peers_.end() || (options_.savePreferences && options_.saveHistory && !history_.clear(peerId))) return false;
     for (const auto &row : std::as_const(it->messages)) removeAttachmentBytes(row);
     it->messages.clear();
-    emit messagesChanged();
+    if (hiddenChats_.size() >= kMaxHiddenChats) hiddenChats_.erase(hiddenChats_.begin());
+    hiddenChats_.insert(peerId);
+    saveDeletedChats();
+    if (auto socket = textFlights_.take(peerId)) {
+        socket->abort();
+        socket->deleteLater();
+    }
+    selectPeer({});
+    emit peersChanged();
     return true;
+}
+
+void PeerHub::saveDeletedChats() const {
+    if (options_.savePreferences && options_.saveHistory)
+        QSettings().setValue("discovery/deletedChats", QStringList(hiddenChats_.begin(), hiddenChats_.end()));
 }
 
 QString PeerHub::selectedPeerName() const {
@@ -298,7 +332,7 @@ void PeerHub::setNotice(const QString &notice) {
 }
 
 void PeerHub::selectPeer(const QString &id) {
-    if ((!id.isEmpty() && !peers_.contains(id)) || id == selected_) return;
+    if ((!id.isEmpty() && (!peers_.contains(id) || hiddenChats_.contains(id))) || id == selected_) return;
     selected_ = id;
     notice_.clear();
     emit selectedPeerChanged();
@@ -306,12 +340,26 @@ void PeerHub::selectPeer(const QString &id) {
     emit statusTextChanged();
 }
 
+QByteArray PeerHub::discoveryStamp() const {
+    return QJsonDocument(QJsonObject{{"protocol", kProtocol}, {"id", id_},
+        {"name", displayName_}, {"port", server_.serverPort()}, {"attachments", true},
+        {"largeFiles", true}, {"fileStreamPort", localTransferPort_},
+        {"avatarVersion", QString::fromLatin1(sharedAvatarHash_)}}).toJson(QJsonDocument::Compact);
+}
+
 void PeerHub::broadcast() {
     if (!active_ || displayName_.isEmpty()) return;
     if (!server_.isListening() || discovery_.state() != QAbstractSocket::BoundState) return;
-    const auto stamp = QJsonDocument(QJsonObject{{"protocol", kProtocol}, {"id", id_},
-                        {"name", displayName_}, {"port", server_.serverPort()}, {"attachments", true}, {"largeFiles", true}, {"fileStreamPort", localTransferPort_}, {"avatarVersion", QString::fromLatin1(sharedAvatarHash_)}}).toJson(QJsonDocument::Compact);
+    const auto stamp = discoveryStamp();
     if (stamp.size() > kMaxDiscovery) return;
+    // Once discovered, refresh the preferred route directly as well as over
+    // broadcast. Directed heartbeats remain useful after one-way broadcast.
+    for (const auto &peer : std::as_const(peers_)) {
+        const auto discoveryPort = peer.discoveryRoutes.value(peer.address);
+        if (peer.online && discoveryPort && localAddress(peer.address)
+            && (options_.loopbackTargets.isEmpty() || !options_.loopbackTargets.contains(discoveryPort)))
+            discovery_.writeDatagram(stamp, peer.address, discoveryPort);
+    }
     if (!options_.loopbackTargets.isEmpty()) {
         for (quint16 port : options_.loopbackTargets) {
             if (port) discovery_.writeDatagram(stamp, QHostAddress::LocalHost, port);
@@ -357,12 +405,17 @@ void PeerHub::receiveDiscovery() {
         const int port = json.value("port").toInt();
         const auto name = cleanName(json.value("name").toString());
         if (!isId(candidate) || candidate == id_ || port <= 0 || port > 65535) continue;
+        const bool replyNeeded = !peers_.contains(candidate) || !peers_.value(candidate).online
+            || !peers_.value(candidate).sources.contains(packet.senderAddress());
         auto found = peers_.find(candidate);
         if (found == peers_.end()) {
             if (peers_.size() >= kMaxPeers) {
                 auto oldest = peers_.end();
                 for (auto it = peers_.begin(); it != peers_.end(); ++it) {
-                    if (!it->online && it.key() != selected_
+                    const bool outbox = std::any_of(it->messages.cbegin(), it->messages.cend(), [](const QVariant &entry) {
+                        return entry.toMap().value("_nearbyQueued").toBool();
+                    });
+                    if (!it->online && !outbox && it.key() != selected_
                         && (oldest == peers_.end() || it->seen < oldest->seen)) oldest = it;
                 }
                 if (oldest == peers_.end()) continue;
@@ -371,13 +424,23 @@ void PeerHub::receiveDiscovery() {
             }
             found = peers_.insert(candidate, Peer{});
             found->messages = history_.load(candidate);
-        } else if (found->online && found->address != packet.senderAddress()
-                   && clock_.elapsed() - found->seen < options_.heartbeatMs) {
-            // Keep a stable outgoing route, while accepting announced alternate routes.
-            if (found->sources.size() < 8) found->sources.insert(packet.senderAddress());
-            continue;
         }
         const bool becameOnline = !found->online;
+        const auto sender = packet.senderAddress();
+        if (found->sources.contains(sender) || found->sources.size() < 8) {
+            found->sources.insert(sender);
+            found->routes.insert(sender, quint16(port));
+            if (packet.senderPort() > 0) found->discoveryRoutes.insert(sender, quint16(packet.senderPort()));
+        }
+        // Some networks deliver broadcast only in one direction. Answer a newly
+        // observed route directly so both peers establish a return path before
+        // the next text attempt. Known routes don't exchange reply packets.
+        if (replyNeeded && !displayName_.isEmpty() && packet.senderPort() > 0) {
+            const auto response = discoveryStamp();
+            if (response.size() <= kMaxDiscovery)
+                discovery_.writeDatagram(response, sender, quint16(packet.senderPort()));
+        }
+        const bool preferSender = becameOnline || found->address.isNull() || found->address == sender;
         const int advertised = json.value("fileStreamPort").toInt();
         const quint16 transferPort = advertised > 0 && advertised <= 65535 ? quint16(advertised) : 0;
         const auto avatarVersion = json.value("avatarVersion").toString().toLatin1();
@@ -388,11 +451,11 @@ void PeerHub::receiveDiscovery() {
             changed = true;
             if (candidate == selected_) selectionChanged = true;
         }
-        if (!found->online) found->sources.clear();
-        if (found->sources.size() < 8) found->sources.insert(packet.senderAddress());
         found->name = name;
-        found->address = packet.senderAddress();
-        found->port = quint16(port);
+        if (preferSender) {
+            found->address = sender;
+            found->port = quint16(port);
+        }
         found->online = true;
         found->canAttach = json.value("attachments").toBool();
         found->largeFiles = json.value("largeFiles").toBool();
@@ -406,6 +469,7 @@ void PeerHub::receiveDiscovery() {
         emit statusTextChanged();
     }
     if (selectionChanged) emit selectedPeerChanged();
+    if (changed) QTimer::singleShot(0, this, &PeerHub::flushQueuedText);
     if (discovery_.hasPendingDatagrams()) QTimer::singleShot(0, this, &PeerHub::receiveDiscovery);
 }
 
@@ -414,6 +478,9 @@ void PeerHub::expirePeers() {
     for (auto &peer : peers_) {
         if (peer.online && clock_.elapsed() - peer.seen >= options_.expiryMs) {
             peer.online = false;
+            peer.routes.clear();
+            peer.discoveryRoutes.clear();
+            peer.routeOffset = 0;
             changed = true;
             emit peerPresenceChanged(peer.name, false);
         }
@@ -462,9 +529,16 @@ bool PeerHub::recordMessage(const QString &peerId, const QString &messageId, con
         if (message.value("messageId").toString() == messageId
             && message.value("outgoing").toBool() == outgoing) return true;
     }
-    if (it->messages.size() >= kMaxHistory) {
-        removeAttachmentBytes(it->messages.front());
-        it->messages.removeFirst();
+    QVariantList next = it->messages;
+    QVariant displaced;
+    if (next.size() >= kMaxHistory) {
+        const auto old = std::find_if(next.cbegin(), next.cend(), [](const QVariant &entry) {
+            return !entry.toMap().value("_nearbyQueued").toBool();
+        });
+        if (old == next.cend()) return false;
+        const auto offset = std::distance(next.cbegin(), old);
+        displaced = next.at(offset);
+        next.removeAt(offset);
     }
     auto row = payload;
     row["outgoing"] = outgoing;
@@ -473,11 +547,21 @@ bool PeerHub::recordMessage(const QString &peerId, const QString &messageId, con
     row["delivery"] = delivery;
     row["time"] = QDateTime::currentDateTime().toString("HH:mm");
     row["_sequence"] = ++sequence_;
-    attachmentHistoryBytes_ += row.value("data").toString().size();
     history_.archive(peerId, row);
-    it->messages.push_back(row);
-    history_.save(peerId, it->name, it->messages);
-    if (!outgoing) emit incomingMessage(it->name, payload.value("kind").toString());
+    next.push_back(row);
+    const bool saved = history_.save(peerId, it->name, next);
+    if (options_.savePreferences && options_.saveHistory && row.value("kind") == QStringLiteral("text") && !saved)
+        return false;
+    if (displaced.isValid()) removeAttachmentBytes(displaced);
+    attachmentHistoryBytes_ += row.value("data").toString().size();
+    it->messages = std::move(next);
+    if (!outgoing) {
+        if (hiddenChats_.remove(peerId)) {
+            saveDeletedChats();
+            emit peersChanged();
+        }
+        emit incomingMessage(it->name, payload.value("kind").toString());
+    }
     pruneAttachments();
     if (selected_ == peerId) emit messagesChanged();
     return true;
@@ -490,6 +574,7 @@ void PeerHub::updateDelivery(const QString &peerId, const QString &messageId, co
         auto row = entry.toMap();
         if (row.value("outgoing").toBool() && row.value("messageId").toString() == messageId) {
             row["delivery"] = delivery;
+            if (delivery == QStringLiteral("sent")) row.remove("_nearbyQueued");
             entry = row;
             history_.save(peerId, it->name, it->messages);
             if (delivery == QStringLiteral("failed")) emit deliveryFailed(it->name);
@@ -581,11 +666,13 @@ void PeerHub::receiveConnections() {
             const auto peerId = json.value("from").toString();
             const auto messageId = json.value("messageId").toString();
             const auto type = json.value("type").toString();
-            const auto peer = peers_.constFind(peerId);
+            const auto peer = peers_.find(peerId);
+            const bool validRecentlyDiscovered = peer != peers_.end()
+                && (peer->online || (peer->seen > 0 && clock_.elapsed() - peer->seen < options_.expiryMs * 3LL));
             const bool envelopeValid = json.value("protocol").toString() == kProtocol
                 && json.value("to").toString() == id_ && isId(messageId)
-                && peer != peers_.cend() && peer->online && peer->sources.contains(socket->peerAddress());
-            if (envelopeValid && type == "avatar-request") {
+                && validRecentlyDiscovered && peer->sources.contains(socket->peerAddress());
+            if (envelopeValid && type == "avatar-request" && peer->online) {
                 socket->write(frame(QJsonObject{{"protocol", kProtocol}, {"type", "avatar-response"},
                     {"from", id_}, {"to", peerId}, {"messageId", messageId},
                     {"image", QString::fromLatin1(sharedAvatar_.toBase64())}}));
@@ -605,6 +692,17 @@ void PeerHub::receiveConnections() {
                 socket->deleteLater();
                 return;
             }
+            const auto live = peers_.find(peerId);
+            if (live != peers_.end()) {
+                const bool changed = !live->online;
+                live->online = true;
+                live->seen = clock_.elapsed();
+                if (changed) {
+                    emit peerPresenceChanged(live->name, true);
+                    emit peersChanged();
+                    emit statusTextChanged();
+                }
+            }
             socket->write(frame(QJsonObject{{"protocol", kProtocol}, {"type","ack"},
                            {"from", id_}, {"to", peerId}, {"messageId", messageId}}));
             socket->disconnectFromHost();
@@ -621,7 +719,27 @@ bool PeerHub::send(const QString &message) {
         setNotice(tr("Enter a non-empty plain-text message under 3 KB."));
         return false;
     }
-    return sendPacket({{"kind", "text"}, {"text",text}});
+    if (!active_ || selected_.isEmpty() || !peers_.contains(selected_) || hiddenChats_.contains(selected_)) {
+        setNotice(tr("Select a Nearby chat to send a message."));
+        return false;
+    }
+    const auto peerId = selected_;
+    const auto &messages = peers_.constFind(peerId)->messages;
+    const auto count = std::count_if(messages.cbegin(), messages.cend(), [](const QVariant &entry) {
+        return entry.toMap().value("_nearbyQueued").toBool();
+    });
+    if (count >= kMaxQueuedPerChat) {
+        setNotice(tr("This chat’s outbox is full. Wait for some queued messages to deliver."));
+        return false;
+    }
+    if (!recordMessage(peerId, newId(),
+            {{"kind", "text"}, {"text", text}, {"_nearbyQueued", true}}, true, "queued")) {
+        setNotice(tr("Could not save this message in the local outbox."));
+        return false;
+    }
+    setNotice({});
+    flushQueuedText();
+    return true;
 }
 
 bool PeerHub::sendPayload(const QVariantMap &payload) {
@@ -658,6 +776,34 @@ bool PeerHub::sendPacket(const QVariantMap &payload) {
     }
 
     const QString messageId = newId();
+    setNotice({});
+    if (!recordMessage(peerId, messageId, payload, true, "sending")) return false;
+    if (!transmit(peerId, messageId, payload, true)) updateDelivery(peerId, messageId, "failed");
+    return true;
+}
+
+void PeerHub::flushQueuedText() {
+    if (!active_) return;
+    const auto ids = peers_.keys();
+    for (const auto &peerId : ids) {
+        if (activeOutbound_ >= kMaxSocketsPerDirection) return;
+        const auto peer = peers_.constFind(peerId);
+        if (peer == peers_.cend() || !peer->online || textFlights_.value(peerId)
+            || hiddenChats_.contains(peerId)) continue;
+        for (const auto &entry : peer->messages) {
+            const auto row = entry.toMap();
+            if (!row.value("_nearbyQueued").toBool() || row.value("delivery") != QStringLiteral("queued")) continue;
+            const auto text = row.value("text").toString();
+            const auto id = row.value("messageId").toString();
+            if (validText(text) && isId(id)) transmit(peerId, id, {{"kind", "text"}, {"text", text}}, false);
+            break;
+        }
+    }
+}
+
+bool PeerHub::transmit(const QString &peerId, const QString &messageId, const QVariantMap &payload, bool attachment) {
+    auto peer = peers_.find(peerId);
+    if (!active_ || peer == peers_.end() || !peer->online || !peer->port) return false;
     auto envelope = QJsonObject::fromVariantMap(payload);
     envelope["protocol"] = kProtocol;
     envelope["type"] = attachment ? "attachment" : "message";
@@ -665,16 +811,26 @@ bool PeerHub::sendPacket(const QVariantMap &payload) {
     envelope["to"] = peerId;
     envelope["messageId"] = messageId;
     const auto bytes = frame(envelope);
-    if (bytes.size() > (attachment ? kMaxFrame : kMaxTextFrame) + 1) {
-        setNotice(tr("The message is too long to send."));
-        return false;
+    if (bytes.size() > (attachment ? kMaxFrame : kMaxTextFrame) + 1) return false;
+    auto address = peer->address;
+    auto port = peer->port;
+    if (!attachment) {
+        auto alternatives = peer->routes.keys();
+        alternatives.removeAll(address);
+        std::sort(alternatives.begin(), alternatives.end(), [](const auto &a, const auto &b) {
+            return a.toIPv4Address() < b.toIPv4Address();
+        });
+        const auto offset = peer->routeOffset % (alternatives.size() + 1);
+        peer->routeOffset = (offset + 1) % (alternatives.size() + 1);
+        if (offset > 0) {
+            address = alternatives.at(offset - 1);
+            port = peer->routes.value(address);
+        }
     }
-    const auto address = peer->address;
-    const auto port = peer->port;
-    setNotice(QString{});
-    if (!recordMessage(peerId, messageId, payload, true, "sending")) return false;
+    if (!localAddress(address) || !port) return false;
 
     auto *socket = new QTcpSocket(this);
+    if (!attachment) textFlights_.insert(peerId, socket);
     socket->setReadBufferSize(kMaxTextFrame + 2);
     ++activeOutbound_;
     if (attachment) ++activeAttachments_;
@@ -683,29 +839,58 @@ bool PeerHub::sendPacket(const QVariantMap &payload) {
         if (attachment) --activeAttachments_;
     });
     const auto completed = std::make_shared<bool>(false);
-    const auto finish = [this, socket, completed, peerId, messageId](bool accepted) {
+    const auto finish = [this, socket, completed, peerId, messageId, attachment, address, port](bool accepted) {
         if (*completed) return;
         *completed = true;
-        updateDelivery(peerId, messageId, accepted ? "sent" : "failed");
-        if (!accepted && active_ && selected_ == peerId)
-            setNotice(tr("A message could not reach the other app. Check that it is still open."));
+        if (attachment) {
+            updateDelivery(peerId, messageId, accepted ? "sent" : "failed");
+            if (!accepted && active_ && selected_ == peerId)
+                setNotice(tr("The attachment could not reach the other device."));
+        } else if (textFlights_.value(peerId) == socket) {
+            textFlights_.remove(peerId);
+            if (accepted) {
+                auto peer = peers_.find(peerId);
+                if (peer != peers_.end()) {
+                    if (peer->routes.value(address) == port) {
+                        peer->address = address;
+                        peer->port = port;
+                    }
+                    peer->routeOffset = 0;
+                    peer->seen = clock_.elapsed();
+                }
+                updateDelivery(peerId, messageId, "sent");
+                QTimer::singleShot(0, this, &PeerHub::flushQueuedText);
+            } else if (active_) {
+                qCDebug(nearbyDelivery) << "Nearby text remains queued; connection closed or timed out before acknowledgement."
+                                       << socket->error();
+            }
+        }
         socket->abort();
         socket->deleteLater();
     };
     connect(socket, &QTcpSocket::connected, this, [socket, bytes, finish] {
         if (socket->write(bytes) != bytes.size()) finish(false);
     });
-    connect(socket, &QTcpSocket::readyRead, this,
-            [this, socket, pending = QByteArray{}, peerId, messageId, finish]() mutable {
-        const auto result = readFrame(socket, pending, kMaxTextFrame);
+    const auto pending = std::make_shared<QByteArray>();
+    const auto consumeAck = [this, socket, pending, peerId, messageId, finish] {
+        const auto result = readFrame(socket, *pending, kMaxTextFrame);
         if (result == FrameStatus::Pending) return;
-        const auto ack = result == FrameStatus::Ready ? decode(pending.chopped(1)) : QJsonObject{};
+        const auto ack = result == FrameStatus::Ready ? decode(pending->chopped(1)) : QJsonObject{};
         finish(ack.value("protocol").toString() == kProtocol && ack.value("type").toString() == "ack"
                && ack.value("from").toString() == peerId && ack.value("to").toString() == id_
                && ack.value("messageId").toString() == messageId);
+    };
+    connect(socket, &QTcpSocket::readyRead, this, consumeAck);
+    // Qt may report RemoteHostClosedError before disconnected. Drain an ACK
+    // already buffered at shutdown before treating the close as delivery loss.
+    const auto closed = [socket, consumeAck, finish] {
+        if (socket->bytesAvailable()) consumeAck();
+        finish(false);
+    };
+    connect(socket, &QTcpSocket::disconnected, this, closed);
+    connect(socket, &QTcpSocket::errorOccurred, this, [closed](QAbstractSocket::SocketError error) {
+        if (error != QAbstractSocket::RemoteHostClosedError) closed();
     });
-    connect(socket, &QTcpSocket::disconnected, this, [finish] { finish(false); });
-    connect(socket, &QTcpSocket::errorOccurred, this, [finish](QAbstractSocket::SocketError) { finish(false); });
     QTimer::singleShot(attachment ? kAttachmentTimeoutMs : kSocketTimeoutMs, socket, [finish] { finish(false); });
     socket->connectToHost(address, port);
     return true;
