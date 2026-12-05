@@ -6,6 +6,9 @@
 #include <QMouseEvent>
 #include <QPointingDevice>
 #include <QQmlApplicationEngine>
+#include <QQmlComponent>
+#include <QQmlContext>
+#include <memory>
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
@@ -25,17 +28,27 @@ bool await(const std::function<bool()> &condition) {
     }
     return condition();
 }
+void settleLayout() {
+    // Popup visibility can change synchronously; its anchored children are
+    // laid out during polish on the next render pass.
+    QElapsedTimer clock;
+    clock.start();
+    while (clock.elapsed() < 45) {
+        QCoreApplication::processEvents();
+        QThread::msleep(3);
+    }
+}
 QQuickItem *findVisible(QQuickItem *parent, const QString &name) {
     if (parent->isVisible() && parent->objectName() == name) return parent;
     for (auto *child : parent->childItems())
         if (auto *match = findVisible(child, name)) return match;
     return nullptr;
 }
-void mouseClick(QQuickWindow *window, const QPointF &pos) {
+void mouseClick(QQuickWindow *window, const QPointF &pos, Qt::MouseButton button = Qt::LeftButton) {
     const auto global = window->mapToGlobal(pos.toPoint());
-    QMouseEvent down(QEvent::MouseButtonPress, pos, global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent down(QEvent::MouseButtonPress, pos, global, button, button, Qt::NoModifier);
     QCoreApplication::sendEvent(window, &down);
-    QMouseEvent up(QEvent::MouseButtonRelease, pos, global, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QMouseEvent up(QEvent::MouseButtonRelease, pos, global, button, Qt::NoButton, Qt::NoModifier);
     QCoreApplication::sendEvent(window, &up);
 }
 class TouchSequence : public QTest::QTouchEventSequence {
@@ -54,7 +67,31 @@ void touchTap(QQuickWindow *window, const QPointF &pos, QPointingDevice *device)
 int main(int argc, char **argv) {
     QGuiApplication app(argc, argv);
     QQuickStyle::setStyle(QStringLiteral("Basic"));
+    std::unique_ptr<QObject> playback;
     QQmlApplicationEngine engine;
+    QQmlComponent playbackComponent(&engine);
+    playbackComponent.setData(R"(
+        import QtQuick
+        QtObject {
+            property string playbackKey: ""
+            property string playbackState: "idle"
+            property real playbackPosition: 0
+            property real playbackDuration: 12000
+            property bool playbackSeekable: true
+            function togglePlayback(note, key) {
+                playbackKey = key
+                playbackState = playbackState === "playing" ? "paused" : "playing"
+            }
+            function stopPlayback() {
+                playbackState = "idle"
+                playbackPosition = 0
+            }
+            function seekPlayback(position) { playbackPosition = position }
+        }
+    )", QUrl());
+    playback.reset(playbackComponent.create());
+    CHECK(playback);
+    engine.rootContext()->setContextProperty("attachments", playback.get());
     engine.load(QUrl(QStringLiteral("qrc:/nearline/tests/ReactionPickerFixture.qml")));
     CHECK(!engine.rootObjects().isEmpty());
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
@@ -66,18 +103,31 @@ int main(int argc, char **argv) {
     auto opened = [&] { return picker->property("opened").toBool(); };
     auto count = [&] { return window->property("attempts").toInt(); };
     auto click = [&](const char *name) {
+        settleLayout();
         auto *item = control(name);
         if (!item || !item->isEnabled()) return false;
         mouseClick(window, center(item));
         return true;
     };
-    CHECK(await([&] { const auto *button = control("reactToMessage_a"); return window->isExposed() && button && button->height() >= 44 && button->width() >= 48; }));
-    CHECK(click("reactToMessage_a") && await(opened));
+    auto openMenu = [&](const char *name) {
+        auto *item = control(name);
+        if (!item) return false;
+        mouseClick(window, center(item), Qt::RightButton);
+        return await(opened);
+    };
+    CHECK(await([&] { return window->isExposed() && control("messageMenuTarget_a"); }));
+    CHECK(openMenu("messageMenuTarget_a"));
+    CHECK(control("messageMenuCopy") && !control("messageMenuSave") && !control("messageMenuSeen"));
+    CHECK(click("messageMenuCopy") && await([&] { return !opened(); }));
+    CHECK(window->property("copiedText").toString() == "Hello");
+
+    CHECK(openMenu("messageMenuTarget_a"));
     const auto generation = window->property("delegateGeneration").toInt();
     window->setProperty("rows", QVariantList{QVariantMap{{"messageId", "a"}, {"outgoing", false}, {"text", "Hello"}},
                                             QVariantMap{{"messageId", "b"}, {"text", "Second message"}}});
-    CHECK(await([&] { return window->property("delegateGeneration").toInt() > generation && control("reactionChoice_0"); }));
+    CHECK(await([&] { return window->property("delegateGeneration").toInt() > generation && control("messageMenuReact"); }));
     CHECK(opened() && picker->property("targetId").toString() == "a");
+    CHECK(click("messageMenuReact") && await([&] { return control("reactionChoice_0"); }));
     window->setProperty("reason", "Reconnect to the room to react.");
     CHECK(await([&] { return !control("reactionChoice_0")->isEnabled(); }) && opened() && count() == 0);
     window->setProperty("reason", "");
@@ -89,20 +139,66 @@ int main(int argc, char **argv) {
     CHECK(count() == 2 && window->property("submittedId").toString() == "a"
           && window->property("submittedEmoji").toString() == QString::fromUtf8("👍"));
 
-    // Use real touch events for the next picker entry and confirmation.
+    // Long touch opens the menu. A swipe should move the list rather than menu.
     auto *touchscreen = QTest::createTouchDevice();
     window->setProperty("conversation", "room:two");
-    window->setProperty("rows", QVariantList{QVariantMap{{"messageId", "b"}, {"text", "Room message"},
-                                                        {"myReaction", QString::fromUtf8("👍")}}});
-    CHECK(await([&] { return control("reactToMessage_b"); }));
-    touchTap(window, center(control("reactToMessage_b")), touchscreen);
+    QVariantList roomMessages{QVariantMap{{"messageId", "b"}, {"text", "Room message"},
+        {"myReaction", QString::fromUtf8("👍")}}};
+    for (int i = 0; i < 12; ++i)
+        roomMessages.append(QVariantMap{{"messageId", QString::number(i)}, {"text", "Other message"}});
+    window->setProperty("rows", roomMessages);
+    CHECK(await([&] { return control("messageMenuTarget_b"); }));
+    const auto first = center(control("messageMenuTarget_b"));
+    auto *timeline = window->findChild<QObject *>(QStringLiteral("mockTimeline"));
+    CHECK(timeline);
+    const auto before = timeline->property("contentY").toReal();
+    TouchSequence swipe(window, touchscreen);
+    const QPoint start = first.toPoint() + QPoint(0, 100);
+    swipe.press(0, start, window).commit();
+    swipe.move(0, start - QPoint(0, 35), window).commit();
+    swipe.move(0, start - QPoint(0, 90), window).commit();
+    swipe.release(0, start - QPoint(0, 90), window).commit();
+    CHECK(await([&] { return timeline->property("contentY").toReal() > before + 10; }) && !opened());
+    CHECK(QMetaObject::invokeMethod(timeline, "positionViewAtBeginning"));
+    CHECK(await([&] { return control("messageMenuTarget_b") && center(control("messageMenuTarget_b")).y() > 0; }));
+    const auto touch = center(control("messageMenuTarget_b")).toPoint();
+    TouchSequence hold(window, touchscreen);
+    hold.press(0, touch, window).commit();
     CHECK(await(opened) && picker->property("targetId").toString() == "b");
+    hold.release(0, touch, window).commit();
+    CHECK(opened() && control("messageMenuReact"));
+    settleLayout();
+    touchTap(window, center(control("messageMenuReact")), touchscreen);
+    CHECK(await([&] { return control("reactionChoice_0"); }));
+    settleLayout();
     touchTap(window, center(control("reactionChoice_0")), touchscreen);
     CHECK(await([&] { return !opened(); }) && count() == 3
           && window->property("submittedId").toString() == "b"
           && window->property("submittedEmoji").toString().isEmpty());
 
-    CHECK(click("reactToMessage_b") && await(opened));
+    window->setProperty("rows", QVariantList{QVariantMap{{"messageId", "voice"}, {"kind", "voice"},
+        {"outgoing", true}, {"delivery", "accepted"}, {"name", "clip.wav"}, {"archivePath", "local clip"},
+        {"seenBy", QVariantList{QVariantMap{{"id", "reader"}, {"name", "<Alice>"}}}}}});
+    CHECK(await([&] { return control("messageMenuTarget_voice"); }));
+    CHECK(await([&] { return control("playVoiceNoteButton") && control("voiceNoteMessageMenu"); }));
+    CHECK(control("playVoiceNoteButton")->property("symbol").toString() == "play");
+    CHECK(click("playVoiceNoteButton") && await([&] { return playback->property("playbackState") == "playing"; }));
+    CHECK(control("playVoiceNoteButton")->property("symbol").toString() == "pause");
+    CHECK(click("playVoiceNoteButton") && await([&] { return playback->property("playbackState") == "paused"; }));
+    playback->setProperty("playbackPosition", 3520);
+    CHECK(click("stopVoiceNoteButton") && await([&] { return playback->property("playbackState") == "idle"; }));
+    CHECK(playback->property("playbackPosition").toReal() == 0);
+    CHECK(click("voiceNoteMessageMenu") && await(opened));
+    CHECK(!control("messageMenuCopy") && control("messageMenuSave") && control("messageMenuSeen"));
+    CHECK(click("messageMenuSeen") && await([&] { return control("messageMenuReaders"); }));
+    CHECK(control("messageMenuReaders")->property("text").toString() == "<Alice>");
+    CHECK(click("closeReactionPicker") && await([&] { return !opened(); }));
+    CHECK(openMenu("messageMenuTarget_voice"));
+    CHECK(await([&] { return control("messageMenuSave") && control("messageMenuSave")->isEnabled(); }));
+    CHECK(click("messageMenuSave"));
+    CHECK(await([&] { return !opened(); }));
+    CHECK(window->property("savedName").toString() == "clip.wav");
+    CHECK(openMenu("messageMenuTarget_voice"));
     window->setProperty("conversation", "room:another");
     CHECK(await([&] { return !opened(); }) && count() == 3);
     return 0;

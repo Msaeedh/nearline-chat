@@ -74,7 +74,8 @@ public:
     Q_INVOKABLE bool sendPayload(const QVariantMap &payload);
     Q_INVOKABLE void refresh();
     Q_INVOKABLE bool deleteSelectedChat();
-    Q_INVOKABLE bool deleteRoomChat();
+    Q_INVOKABLE bool clearSelectedChat();
+    Q_INVOKABLE bool clearRoomChat();
     Q_INVOKABLE bool cancelQueuedAttachment(const QString &messageId);
     bool messageActivitySupported() const { return messageActivitySupported_; }
     Q_INVOKABLE bool markMessageSeen(const QString &messageId, bool roomWide);
@@ -104,6 +105,8 @@ private:
         QString avatarEncoded;
         QUrl avatar;
         QVariantList messages;
+        QStringList discardedIncoming;
+        bool retainedChat = false;
     };
 
     struct IncomingFile {
@@ -113,6 +116,8 @@ private:
         QElapsedTimer age;
     };
 
+    bool removeSelectedChat(bool keepConversation);
+    void cancelChatOutbox(const QString &recipient);
     bool enqueue(QJsonObject message);
     QJsonObject nextWireItem() const;
     void receiveFilePart(const QString &sender, const QJsonObject &item);
@@ -157,6 +162,7 @@ private:
     bool roomVoiceNotes_ = false, roomGroupCalls_ = true;
     QString roomOwnerKey_, roomTitle_, roomDescription_;
     QVariantList roomMessages_;
+    QStringList discardedRoomMessages_;
     qint64 roomDiscardBefore_ = 0;
     QJsonObject roomOptions_, sentRoomOptions_;
     IncomingFile incomingFile_;

@@ -51,7 +51,7 @@ Relay operators can enable self-service room creation. It is off by default, sin
    ```
 
    Restart with `sudo systemctl restart nearline-relay`. If you only want self-service rooms, `rooms.json` may contain an empty object (`{}`) with this option.
-3. In the app, open **Rooms → Join / new → Create Internet room**, enter the relay’s HTTPS address, and choose **Create room**. Share the generated room ID and key only with people you want to invite, along with the relay address. Other people enter those three values and select **Join room**.
+3. In the app, open **Rooms → Join / Create → Internet rooms → Create Internet room**, enter the relay’s HTTPS address, and choose **Create room**. Share the generated room ID and key only with people you want to invite, along with the relay address. Other people enter those three values and select **Join room**.
 
 Created rooms are temporary: the relay holds at most eight, separate from configured rooms. A temporary room expires after two hours without a client sync, after 24 hours at most, or when the relay restarts. Relay creation is limited to six requests per minute globally and four per actual socket source. A default loopback proxy shares the latter limit across all visitors; a forwarded IP header does not override it. Use a configured room for a long-lived invite, and enable self-service only on a relay you are prepared to operate.
 

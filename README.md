@@ -72,17 +72,17 @@ If nobody appears, check that Nearline is open on both devices, that they're on 
 
 ## Host a room from your phone or PC
 
-Open **Rooms → Join / new → Host local room**, choose a trusted Wi-Fi or private VPN address, name the room, and tap **Create room**. Share the private link or QR code instead of asking anyone to type the address and invite key. Android can keep *hosting* while you use other apps; Windows can keep hosting in the tray. Your device still needs power and network access. Other members see **Host offline** if the room becomes unreachable, and can opt into a return alert while Nearline is running. See [device hosting and its network limits](docs/device-hosting.md).
+Open **Rooms → Join / Create → Local rooms → Host local room**, choose a trusted Wi-Fi or private VPN address, name the room, and tap **Create room**. Share the private link or QR code instead of asking anyone to type the address and invite key. Android can keep *hosting* while you use other apps; Windows can keep hosting in the tray. Your device still needs power and network access. Other members see **Host offline** if the room becomes unreachable, and can opt into a return alert while Nearline is running. See [device hosting and its network limits](docs/device-hosting.md).
 
 ## Chat across different networks
 
-Open **Rooms → Join / new → Join Internet room** and use the same HTTPS relay address, room, and private room key on both devices. A friend can join from another Wi-Fi network or mobile data. An administrator sets up the relay once; chat participants don't configure addresses, port forwarding, or firewalls.
+Open **Rooms → Join / Create → Internet rooms → Join Internet room** and use the same HTTPS relay address, room, and private room key on both devices. A friend can join from another Wi-Fi network or mobile data. An administrator sets up the relay once; chat participants don't configure addresses, port forwarding, or firewalls.
 
 The client reconnects with backoff. A relay acceptance means the server has accepted the message, not that the recipient has read it. This is not a permanent mailbox: relay messages are kept temporarily in memory. See [server setup and troubleshooting](docs/relay.md). This repository includes the relay software; it does not operate a public relay.
 
 ### Rooms, calls, and invites
 
-- **Create a room:** In **Rooms → Join / new → Create Internet room**, enter an updated relay's HTTPS address and choose **Create room**. Everyone can create invite-only rooms once the relay operator enables self-service. The relay does not list private rooms publicly.
+- **Create a room:** In **Rooms → Join / Create → Internet rooms → Create Internet room**, enter an updated relay's HTTPS address and choose **Create room**. Everyone can create invite-only rooms once the relay operator enables self-service. The relay does not list private rooms publicly.
 - **Join and switch:** Join with the server, room ID, and key, or paste a private invite. Nearline remembers up to **six** joined rooms on this device and reconnects when it opens. Use **Rooms** to switch, share, or leave. A room still needs its host or relay to be reachable.
 - **Share:** Open the selected room's invite to show its QR code or copy the invite link. If your phone's camera opens Nearline, review the relay and tap **Join room**. If it only shows the text, copy it into the invite field. The QR contains the key, so share it privately. See [QR invite tips](docs/invites.md).
 - **Call:** Inside a room, call an online member or join **Group voice** (up to **four** participants) if enabled. Only one live call can run at a time. Calls use the microphone after you choose to join or accept and grant permission. On Android, the microphone is not kept active when the app is hidden. Headphones are recommended.
@@ -98,6 +98,14 @@ Room creation and calls require the relay to be [updated and configured](docs/re
 - Light, Dark and Hacker themes, three palettes, themed settings and a configurable Enter-to-send preference. Chat history is stored locally.
 
 See the [feature brainstorm and scope decisions](docs/feature-notes.md).
+
+## v0.6.5: Chat controls and room setup
+
+- **Message actions:** Long-press on mobile or right-click on desktop for Copy, Save file, reactions, and your message’s read receipts. A single check means sent; a double check means seen. Voice notes have compact play/pause and stop/reset controls, plus a ⋮ menu.
+- **Reading chats:** Chats keep your position when messages or receipts arrive. When you’re already at the bottom, new messages stay in view. Use ↓ to jump to the latest message.
+- **Rooms:** Join or create from themed Connection cards for Local and Internet rooms. You can host multiple local rooms on the same adapter; each has a separate invite and room settings. Local invites are checked with the host before a new room appears in your room list.
+- **History:** Clear chat removes local history without removing the conversation or leaving the room, or affecting anyone else’s copy.
+- **App lifecycle:** Reopening Nearline on Windows brings the existing window forward. Settings → Quit stops hosting and background activity.
 
 ## v0.6.4: Local rooms, reactions and Nearby delivery
 

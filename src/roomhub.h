@@ -10,6 +10,8 @@ class RoomHub final : public QObject {
     Q_OBJECT
     Q_PROPERTY(RelayClient* active READ active NOTIFY activeChanged)
     Q_PROPERTY(QVariantList roomList READ roomList NOTIFY roomListChanged)
+    Q_PROPERTY(bool joining READ joining NOTIFY joiningChanged)
+    Q_PROPERTY(int roomCapacity READ roomCapacity CONSTANT)
     Q_PROPERTY(bool creating READ creating NOTIFY creatingChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY statusTextChanged)
     Q_PROPERTY(QString inviteAddress READ inviteAddress NOTIFY inviteChanged)
@@ -24,6 +26,8 @@ public:
 
     RelayClient *active() const;
     QVariantList roomList() const;
+    int roomCapacity() const;
+    bool joining() const { return !pendingJoinId_.isEmpty(); }
     bool creating() const { return createReply_ != nullptr; }
     QString statusText() const { return statusText_; }
     QString inviteAddress() const { return inviteAddress_; }
@@ -33,6 +37,9 @@ public:
 
     Q_INVOKABLE bool join(const QUrl &url, const QString &room, const QString &token,
                           const QString &name);
+    Q_INVOKABLE bool joinLocalVerified(const QUrl &url, const QString &room, const QString &token,
+                                       const QString &name);
+    Q_INVOKABLE void cancelJoin();
     Q_INVOKABLE bool create(const QUrl &url, const QString &name);
     Q_INVOKABLE bool activate(const QString &roomId);
     Q_INVOKABLE void refreshRooms();
@@ -49,6 +56,8 @@ signals:
     void activeChanged();
     void roomListChanged();
     void creatingChanged();
+    void joiningChanged();
+    void joinFinished(bool joined);
     void statusTextChanged();
     void inviteChanged();
     void incomingMessage(const QString &roomId, const QString &roomName, const QString &senderName,
@@ -68,11 +77,13 @@ private:
         RelayClient *client;
         int unread = 0;
         QString lastTitle;
+        bool verified = true;
     };
 
     QUrl normalizedBase(const QUrl &input) const;
     bool joinRemembering(const QUrl &url, const QString &room, const QString &token,
-                         const QString &name, const QString &storedId, const QString &title);
+                         const QString &name, const QString &storedId, const QString &title, bool verify = false);
+    void finishJoin(bool accepted, const QString &reason = {});
     void saveRooms() const;
     QString roomFor(const RelayClient *client) const;
     bool showInviteFor(const Room &room);
@@ -93,6 +104,7 @@ private:
     bool responseOversize_ = false;
     QByteArray sharedAvatar_;
     QString statusText_;
+    QString pendingJoinId_;
     QString inviteAddress_;
     QString inviteRoom_;
     QString inviteTitle_;

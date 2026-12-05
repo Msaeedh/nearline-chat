@@ -9,10 +9,15 @@
 #include "roomhub.h"
 #include "voiceclient.h"
 
+#include <QAction>
 #include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QElapsedTimer>
 #include <QDebug>
 #include <QDir>
 #include <QLockFile>
+#include <QLocalServer>
+#include <QLocalSocket>
 #include <QStandardPaths>
 #include <QFile>
 #include <QGuiApplication>
@@ -25,8 +30,12 @@
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QTimer>
 #include <QSet>
+#ifdef Q_OS_ANDROID
+#include <QJniObject>
+#endif
 #ifdef Q_OS_WIN
 #include <QApplication>
 #include <QIcon>
@@ -34,6 +43,7 @@
 #include <QMessageBox>
 #include <QPainter>
 #include <QSystemTrayIcon>
+#include <qt_windows.h>
 #endif
 #include <QUrl>
 
@@ -41,6 +51,95 @@
 #include <memory>
 
 namespace {
+#if !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
+// This endpoint accepts only a fixed-size, argument-free request to activate the
+// existing window. In particular it cannot open URLs, files or room invites.
+constexpr char activationRequest = 'A';
+constexpr char activationReply = 'K';
+
+QString activationEndpoint(const QString &profilePath) {
+    auto absolutePath = QDir(profilePath).canonicalPath();
+    if (absolutePath.isEmpty()) absolutePath = QDir(profilePath).absolutePath();
+#ifdef Q_OS_WIN
+    absolutePath = absolutePath.toCaseFolded();
+#endif
+    // Stay below Unix socket path limits and separate accounts/profiles.
+    const auto hash = QCryptographicHash::hash(absolutePath.toUtf8(), QCryptographicHash::Sha256);
+    return QStringLiteral("nearline-activate-") + QString::fromLatin1(hash.toHex().left(40));
+}
+
+bool requestActivation(const QString &endpoint, const QLockFile &owner) {
+    QLocalSocket socket;
+    socket.connectToServer(endpoint);
+    if (!socket.waitForConnected(120)) return false;
+#ifdef Q_OS_WIN
+    // Windows normally lets the process launched by the user transfer its
+    // foreground permission. Never grant it to every process on the desktop.
+    qint64 pid = 0;
+    QString hostname, application;
+    if (owner.getLockInfo(&pid, &hostname, &application) && pid > 0)
+        ::AllowSetForegroundWindow(static_cast<DWORD>(pid));
+#else
+    Q_UNUSED(owner);
+#endif
+    if (socket.write(&activationRequest, 1) != 1) return false;
+    socket.flush();
+    if (socket.bytesAvailable() == 0 && !socket.waitForReadyRead(500)) return false;
+    return socket.read(1) == QByteArray(1, activationReply);
+}
+
+void showExistingWindow(QQuickWindow *window) {
+    if (window->windowStates().testFlag(Qt::WindowMinimized))
+        window->setWindowStates(window->windowStates() & ~Qt::WindowMinimized);
+    if (!window->isVisible()) window->show();
+    window->raise();
+    window->requestActivate();
+}
+
+void startActivationServer(QLocalServer &server, const QString &endpoint, QQuickWindow *window) {
+    server.setSocketOptions(QLocalServer::UserAccessOption);
+    server.setMaxPendingConnections(4);
+    // Only the profile lock owner can start (or clean up) the endpoint. Unix
+    // socket files sometimes survive a crash; a restart must recover them.
+    if (!server.listen(endpoint)) {
+#ifdef Q_OS_UNIX
+        if (server.serverError() == QAbstractSocket::AddressInUseError) {
+            QLocalSocket probe;
+            probe.connectToServer(endpoint);
+            if (!probe.waitForConnected(100) && probe.error() == QLocalSocket::ConnectionRefusedError) {
+                QLocalServer::removeServer(endpoint);
+                server.listen(endpoint);
+            }
+        }
+#endif
+        if (!server.isListening()) {
+            qWarning().noquote() << "Nearline window activation unavailable:" << server.errorString();
+            return;
+        }
+    }
+    QObject::connect(&server, &QLocalServer::newConnection, window, [&server, window] {
+        while (server.hasPendingConnections()) {
+            auto *socket = server.nextPendingConnection();
+            if (!socket) continue;
+            socket->setReadBufferSize(2);
+            QObject::connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
+            QTimer::singleShot(750, socket, [socket] { socket->abort(); socket->deleteLater(); });
+            const auto activate = [window, socket] {
+                if (socket->readAll() != QByteArray(1, activationRequest)) {
+                    socket->abort();
+                    return;
+                }
+                showExistingWindow(window);
+                socket->write(&activationReply, 1);
+                socket->flush();
+                socket->disconnectFromServer();
+            };
+            QObject::connect(socket, &QLocalSocket::readyRead, window, activate);
+            if (socket->bytesAvailable()) activate();
+        }
+    });
+}
+#endif
 QString firstOnlinePeer(const PeerHub &hub) {
     for (const auto &row : hub.peers()) {
         const auto peer = row.toMap();
@@ -74,19 +173,45 @@ int main(int argc, char **argv) {
     // All portable copies under one OS user share the persisted Nearby
     // identity and chat files, so only one live desktop owner is safe.
     std::unique_ptr<QLockFile> profileOwner;
-    if (!(capture || smoke)) {
-        const auto dataPath = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    QLocalServer activationServer; // Destroyed before releasing the profile lock.
+    QString activationName;
+    const int activationPreviewArg = smoke ? args.indexOf(QStringLiteral("--desktop-activation-preview")) : -1;
+    const bool activationPreview = activationPreviewArg >= 0;
+    const QString previewDirectory = activationPreview ? args.value(activationPreviewArg + 1) : QString();
+    const QString previewVisibility = activationPreview ? args.value(activationPreviewArg + 2) : QString();
+    if (activationPreview && (!QDir::isAbsolutePath(previewDirectory) || !QDir(previewDirectory).exists()
+        || (previewVisibility != QStringLiteral("hidden") && previewVisibility != QStringLiteral("minimized"))))
+        return 22;
+    if (!(capture || smoke) || activationPreview) {
+        const auto dataPath = activationPreview ? previewDirectory
+            : QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
         if (!dataPath.isEmpty() && QDir().mkpath(dataPath)) {
             profileOwner = std::make_unique<QLockFile>(QDir(dataPath).filePath(QStringLiteral("nearline-desktop.lock")));
             profileOwner->setStaleLockTime(0);
+            activationName = activationEndpoint(dataPath);
         }
-        if (!profileOwner || !profileOwner->tryLock(0)) {
+        bool acquired = profileOwner && profileOwner->tryLock(0);
+        if (!acquired && profileOwner && profileOwner->error() == QLockFile::LockFailedError) {
+            QElapsedTimer retry;
+            retry.start();
+            do {
+                if (requestActivation(activationName, *profileOwner)) return 0;
+                // The old instance can quit while we're waiting, or a fresh
+                // owner can still be loading its QML window. Don't start a
+                // second live owner in either case.
+                acquired = profileOwner->tryLock(0);
+                if (acquired || profileOwner->error() != QLockFile::LockFailedError) break;
+                QThread::msleep(40);
+            } while (retry.elapsed() < 2500);
+        }
+        if (!acquired) {
             const bool busy = profileOwner && profileOwner->error() == QLockFile::LockFailedError;
             const auto reason = busy
-                ? QObject::tr("Nearline is already open for this user. Use that window, or quit Nearline from the system tray before opening another copy.")
+                ? QObject::tr("Nearline is already open for this user, but the window could not be activated. Check the taskbar or choose Open Nearline in the system tray.")
                 : QObject::tr("Nearline could not open the local profile for safe writing.");
 #ifdef Q_OS_WIN
-            QMessageBox::information(nullptr, QObject::tr("Nearline Chat"), reason);
+            if (!activationPreview) QMessageBox::information(nullptr, QObject::tr("Nearline Chat"), reason);
+            else qWarning().noquote() << reason;
 #else
             qWarning().noquote() << reason;
 #endif
@@ -132,8 +257,11 @@ int main(int argc, char **argv) {
     if (!(capture || smoke)) updateAvatar();
     DeviceHost deviceHost(roomPreview);
     QObject::connect(&deviceHost, &DeviceHost::started, &rooms, [&] {
-        if (rooms.join(QUrl(deviceHost.address()), deviceHost.room(), deviceHost.key(), mesh.displayName()))
+        const auto room = deviceHost.room();
+        if (rooms.join(QUrl(deviceHost.address()), room, deviceHost.key(), mesh.displayName()))
             rooms.active()->setRoomOwnerKey(deviceHost.ownerKey());
+        else
+            deviceHost.abortNewRoom(room, rooms.statusText());
     });
     VoiceClient voice;
     Invites invites;
@@ -202,7 +330,30 @@ int main(int argc, char **argv) {
         lastVoiceState = state;
         lastVoiceNotice = note;
     });
+    QAction quitNearlineAction;
+    bool quitting = false;
+    const auto quitNearline = [&] {
+        if (quitting) return;
+        quitting = true;
+        // Don't erase preferences or joined rooms. Only stop this session.
+        voice.suspend();
+        attachments.cancelRecording();
+        attachments.stopPlayback();
+        mesh.setActive(false);
+        deviceHost.stop();
+        notices.setBackgroundDelivery(false);
+        notices.clearIncomingCallAlert();
+#ifdef Q_OS_ANDROID
+        QJniObject::callStaticMethod<void>("com/saeed/nearlinechat/NearlineActivity",
+                                          "finishNearline", "()V");
+#endif
+        // Explicit Quit is not a window-close request: normal close/back can
+        // instead hide the UI (tray hosting) or navigate within Android.
+        app.exit(0);
+    };
+    QObject::connect(&quitNearlineAction, &QAction::triggered, &app, quitNearline);
     QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty(QStringLiteral("quitNearlineAction"), &quitNearlineAction);
     engine.rootContext()->setContextProperty(QStringLiteral("lanMesh"), &mesh);
     engine.rootContext()->setContextProperty(QStringLiteral("localTransfers"), &localTransfers);
     engine.rootContext()->setContextProperty(QStringLiteral("rooms"), &rooms);
@@ -259,20 +410,48 @@ int main(int argc, char **argv) {
         paint.end();
         tray.setIcon(QIcon(pix));
         tray.setContextMenu(&trayMenu);
-        const auto open = [window] { window->showNormal(); window->raise(); window->requestActivate(); };
+        const auto open = [window] { showExistingWindow(window); };
         trayMenu.addAction(QObject::tr("Open Nearline"), window, open);
-        trayMenu.addAction(QObject::tr("Stop hosting"), &deviceHost, [&] { open(); deviceHost.stop(); });
+        trayMenu.addAction(QObject::tr("Stop hosting all local rooms"), &deviceHost, [&] { open(); deviceHost.stop(); });
         trayMenu.addSeparator();
-        trayMenu.addAction(QObject::tr("Quit Nearline"), &app, [&] { deviceHost.stop(); app.quit(); });
+        trayMenu.addAction(QObject::tr("Quit Nearline"), &app, quitNearline);
         QObject::connect(&tray, &QSystemTrayIcon::activated, window, [&](QSystemTrayIcon::ActivationReason why) {
             if (why == QSystemTrayIcon::Trigger || why == QSystemTrayIcon::DoubleClick) open();
         });
         QObject::connect(&deviceHost, &DeviceHost::changed, &tray, [&] {
-            tray.setToolTip(QObject::tr("Nearline · Hosting %1").arg(deviceHost.room()));
+            const auto count = deviceHost.roomNames().size();
+            tray.setToolTip(count > 1 ? QObject::tr("Nearline · Hosting %n local room(s)", nullptr, int(count))
+                                      : QObject::tr("Nearline · Hosting %1").arg(deviceHost.room()));
             tray.setVisible(deviceHost.active());
-            if (!deviceHost.active() && !window->isVisible()) open();
+            if (!quitting && !deviceHost.active() && !window->isVisible()) open();
         });
-        if (!(capture || smoke)) return app.exec();
+    }
+#endif
+#if !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
+    if (profileOwner) startActivationServer(activationServer, activationName, window);
+    if (activationPreview) {
+        if (!activationServer.isListening()) return 23;
+        if (previewVisibility == QStringLiteral("hidden")) window->hide();
+        else window->showMinimized();
+        const auto windowRestored = [window] {
+            return window->isVisible() && !window->windowStates().testFlag(Qt::WindowMinimized);
+        };
+        if (windowRestored()) return 24;
+        const auto writeMarker = [&](const QString &name) {
+            QFile file(QDir(previewDirectory).filePath(name));
+            return file.open(QIODevice::WriteOnly);
+        };
+        if (!writeMarker(QStringLiteral("ready"))) return 25;
+        QTimer poll;
+        poll.setInterval(30);
+        QObject::connect(&poll, &QTimer::timeout, &app, [&] {
+            if (!windowRestored()) return;
+            if (!writeMarker(QStringLiteral("restored"))) app.exit(26);
+            poll.stop();
+        });
+        poll.start();
+        QTimer::singleShot(20000, &app, [&] { app.exit(27); });
+        return app.exec();
     }
 #endif
     if (!(capture || smoke)) return app.exec();
@@ -363,8 +542,51 @@ int main(int argc, char **argv) {
                 }
                 ++step;
             } else if (step == 4) {
-                const auto shot = window->grabWindow();
-                app.exit(!shot.isNull() && (!capture || shot.save(path)) ? 0 : 12);
+                if (smoke && !capture && !args.contains(QStringLiteral("--room-list-preview"))) {
+                    if (!click(QStringLiteral("roomOptionsButton"))) {
+                        qCritical("Could not open room options");
+                        app.exit(12); return;
+                    }
+                    ++step;
+                } else {
+                    const auto shot = window->grabWindow();
+                    app.exit(!shot.isNull() && (!capture || shot.save(path)) ? 0 : 12);
+                }
+            } else if (step == 5) {
+                auto *notes = control(QStringLiteral("roomVoiceNotesCheck"));
+                auto *calls = control(QStringLiteral("roomGroupCallsCheck"));
+                if (!notes || !calls || !notes->isVisible() || !calls->isVisible()) return;
+                const auto indicator = [](const QObject *box) {
+                    return box->property("indicator").value<QObject *>();
+                };
+                auto *mark = indicator(calls);
+                if (!mark || !indicator(notes) || !calls->property("checked").toBool()) {
+                    qCritical("Room options lack visible voice permission indicators");
+                    app.exit(12); return;
+                }
+                const auto checkedColor = mark->property("color").value<QColor>();
+                calls->setProperty("checked", false);
+                if (!checkedColor.isValid() || checkedColor == mark->property("color").value<QColor>()
+                    || !click(QStringLiteral("closeRoomOptions"))
+                    || !click(QStringLiteral("roomDirectoryBack"))) {
+                    qCritical("Room options did not distinguish a checked voice permission");
+                    app.exit(12); return;
+                }
+                ++step;
+            } else if (step == 6) {
+                if (!click(QStringLiteral("roomWorkspaceInviteOrJoin"))) return;
+                ++step;
+            } else if (step == 7) {
+                auto *host = control(QStringLiteral("settingsHostLocalRoom"));
+                auto *create = control(QStringLiteral("settingsCreateInternetRoom"));
+                if (!host || !create || !host->isVisible() || !create->isVisible()) return;
+                if (!click(QStringLiteral("settingsHostLocalRoom"))
+                    || !control(QStringLiteral("createHostedRoomButton"))
+                    || !control(QStringLiteral("createHostedRoomButton"))->isVisible()) {
+                    qCritical("Connection cards did not open the corresponding host form");
+                    app.exit(12); return;
+                }
+                app.exit(window->grabWindow().isNull() ? 12 : 0);
             }
         });
         scenario.start();
@@ -372,6 +594,32 @@ int main(int argc, char **argv) {
             qCritical("Room workspace smoke timed out at step %d", step);
             app.exit(13);
         });
+        return app.exec();
+    }
+    if (smoke && args.contains(QStringLiteral("--quit-preview"))) {
+        QTimer::singleShot(0, &app, [&] {
+            auto *name = window->findChild<QObject *>(QStringLiteral("displayNameInput"));
+            auto *save = window->findChild<QObject *>(QStringLiteral("saveDisplayName"));
+            auto *settings = window->findChild<QObject *>(QStringLiteral("settingsButton"));
+            auto *settingsSheet = window->findChild<QObject *>(QStringLiteral("settingsSheet"));
+            auto *quit = window->findChild<QObject *>(QStringLiteral("quitNearlineSettings"));
+            auto *prompt = window->findChild<QObject *>(QStringLiteral("quitNearlineConfirm"));
+            auto *confirm = window->findChild<QObject *>(QStringLiteral("confirmQuitNearline"));
+            if (!name || !save || !settings || !settingsSheet || !quit || !prompt || !confirm
+                || !name->setProperty("text", QStringLiteral("Preview user"))
+                || !QMetaObject::invokeMethod(save, "clicked")
+                || !mesh.active()
+                || !QMetaObject::invokeMethod(settings, "clicked")
+                || !settingsSheet->property("visible").toBool()
+                || !QMetaObject::invokeMethod(quit, "clicked")
+                || !prompt->property("visible").toBool()
+                || !QMetaObject::invokeMethod(confirm, "clicked")
+                || !quitting || mesh.active()) {
+                qCritical("Settings confirmation did not quit the Nearline session");
+                app.exit(20);
+            }
+        });
+        QTimer::singleShot(4000, &app, [&] { app.exit(21); });
         return app.exec();
     }
     if (profilePreview) {

@@ -1,0 +1,112 @@
+#include <cmath>
+#include <functional>
+#include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QGuiApplication>
+#include <QMouseEvent>
+#include <QQmlApplicationEngine>
+#include <QQuickItem>
+#include <QQuickWindow>
+#include <QThread>
+#include <QVariantList>
+#include <QVariantMap>
+
+namespace {
+bool await(const std::function<bool()> &condition) {
+    QElapsedTimer clock;
+    clock.start();
+    while (clock.elapsed() < 1500) {
+        QCoreApplication::processEvents();
+        if (condition()) return true;
+        QThread::msleep(8);
+    }
+    return condition();
+}
+QVariantList rows(const QString &prefix, int count) {
+    QVariantList list;
+    for (int i = 0; i < count; ++i)
+        list << QVariantMap{{"messageId", prefix + QString::number(i)}, {"height", 24 + i % 5 * 9}};
+    return list;
+}
+void mouseClick(QQuickWindow *window, const QPointF &position) {
+    const auto global = window->mapToGlobal(position.toPoint());
+    QMouseEvent down(QEvent::MouseButtonPress, position, global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(window, &down);
+    QMouseEvent up(QEvent::MouseButtonRelease, position, global, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(window, &up);
+}
+}
+#define CHECK(condition) do { if (!(condition)) { qCritical("Chat history scroll failed at line %d", __LINE__); return 1; } } while (false)
+
+int main(int argc, char **argv) {
+    QGuiApplication app(argc, argv);
+    QQmlApplicationEngine engine;
+    engine.load(QUrl(QStringLiteral("qrc:/nearline/tests/ChatHistoryScrollFixture.qml")));
+    CHECK(!engine.rootObjects().isEmpty());
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    CHECK(window && window->contentItem());
+    auto *list = window->findChild<QQuickItem *>("history");
+    auto *scroll = window->findChild<QQuickItem *>("scroll");
+    CHECK(list && scroll);
+    auto bottom = [&] { return list->property("atYEnd").toBool(); };
+    auto count = [&] { return list->property("count").toInt(); };
+    auto seek = [&](int index, int offset) {
+        return QMetaObject::invokeMethod(window, "seek", Q_ARG(QVariant, index), Q_ARG(QVariant, offset));
+    };
+    auto anchored = [&](const QString &id, int offset) {
+        QVariant visibleId, visibleOffset;
+        QMetaObject::invokeMethod(window, "visibleId", Q_RETURN_ARG(QVariant, visibleId));
+        QMetaObject::invokeMethod(window, "visibleOffset", Q_RETURN_ARG(QVariant, visibleOffset));
+        return visibleId.toString() == id && std::abs(visibleOffset.toDouble() - offset) <= 1;
+    };
+
+    auto first = rows("a", 48);
+    window->setProperty("rows", first);
+    CHECK(await([&] { return count() == 48 && bottom() && scroll->isVisible(); }));
+    first.append(rows("fresh", 1));
+    window->setProperty("rows", first);
+    CHECK(await([&] { return count() == 49 && bottom(); }));
+
+    CHECK(seek(18, -12) && await([&] { return anchored("a18", -12); }));
+    auto updated = first.at(2).toMap();
+    updated.insert("height", 130);
+    updated.insert("delivery", "read");
+    first[2] = updated;
+    auto receiptApplied = [&] {
+        return scroll->property("displayedRows").toList()[2].toMap().value("delivery").toString() == "read";
+    };
+    window->setProperty("rows", first);
+    CHECK(await(receiptApplied) && anchored("a18", -12));
+    first << QVariantMap{{"messageId", "new-not-at-bottom"}, {"height", 76}};
+    window->setProperty("rows", first);
+    CHECK(await([&] { return count() == 50 && anchored("a18", -12); }));
+
+    const auto second = rows("b", 34);
+    window->setProperty("conversation", "two");
+    window->setProperty("rows", second);
+    CHECK(await([&] { return count() == 34 && bottom(); }));
+    CHECK(seek(5, -4) && await([&] { return anchored("b5", -4); }));
+    window->setProperty("conversation", "one");
+    window->setProperty("rows", first);
+    CHECK(await([&] { return count() == 50 && anchored("a18", -12); }));
+    window->setProperty("rows", second);
+    window->setProperty("conversation", "two");
+    CHECK(await([&] { return count() == 34 && anchored("b5", -4); }));
+    window->setProperty("conversation", "");
+    CHECK(await([&] { return count() == 0 && !scroll->isVisible(); }));
+    window->setProperty("conversation", "two");
+    CHECK(await([&] { return count() == 34 && anchored("b5", -4); }));
+
+    CHECK(scroll->width() >= 44 && scroll->height() >= 44);
+    const auto center = scroll->mapToScene(QPointF(scroll->width() / 2, scroll->height() / 2));
+    mouseClick(window, center);
+    CHECK(await(bottom) && window->property("jumps").toInt() == 1);
+    window->setHeight(270); // E.g. a mobile keyboard shrinks the timeline.
+    CHECK(await([&] { return list->height() == 240 && bottom(); }));
+    CHECK(seek(5, -4) && await([&] { return anchored("b5", -4); }));
+    auto removed = second;
+    removed.removeAt(5);
+    window->setProperty("rows", removed);
+    CHECK(await([&] { return count() == 33 && bottom(); }));
+    return 0;
+}

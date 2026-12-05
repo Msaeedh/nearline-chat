@@ -110,14 +110,8 @@ ApplicationWindow {
         && !helpAbout.opened && !nameSheet.opened && !leaveRoomSheet.opened && !deleteChatSheet.opened
         && !roomQrScanner.opened
     readonly property bool canSendText: selected && (!internetMode || relayReady)
-    onKeyboardLiftChanged: {
-        scrollAfterChange()
-        ensureSettingVisible()
-    }
-    onHeightChanged: if (typingOnPhone) {
-        scrollAfterChange()
-        ensureSettingVisible()
-    }
+    onKeyboardLiftChanged: ensureSettingVisible()
+    onHeightChanged: if (typingOnPhone) ensureSettingVisible()
     onActivePeerIdChanged: scheduleConversationContext()
     onInternetModeChanged: scheduleConversationContext()
     function scheduleConversationContext() {
@@ -308,9 +302,14 @@ ApplicationWindow {
     function joinSettingsRoom(address, room, key) {
         if (!canNavigateCall()) return false
         stash()
-        if (!rooms.join(address, room, key, lanMesh.displayName)) return false
-        clearAttachment()
-        return chooseNetwork(true)
+        return invites.validDeviceHostAddress(address)
+            ? rooms.joinLocalVerified(address, room, key, lanMesh.displayName)
+            : rooms.join(address, room, key, lanMesh.displayName)
+    }
+    function finishSettingsJoin() {
+        if (!chooseNetwork(true)) return false
+        const destination = rooms.roomList.find(room => room.active)
+        return destination ? switchRoom(destination.id) : true
     }
     function showSettings(page) {
         settings.openCategory(page === 0 ? -1 : page)
@@ -356,7 +355,6 @@ ApplicationWindow {
         draftPeer = conversationKey
         composer.text = drafts[draftPeer] || ""
         composerNotice = ""
-        Qt.callLater(chatList.positionViewAtEnd)
     }
     function sendCurrent() {
         if (!canSendText) return
@@ -387,7 +385,6 @@ ApplicationWindow {
             composer.clear()
             composerNotice = ""
             stash()
-            Qt.callLater(chatList.positionViewAtEnd)
         } else {
             composerNotice = mesh.statusText || "This message could not be sent."
         }
@@ -428,7 +425,6 @@ ApplicationWindow {
             if (streamed) localFiles.openTransfers()
             clearAttachment()
             composerNotice = ""
-            scrollAfterChange()
         } else {
             composerNotice = streamed ? localTransfers.message : (mesh.statusText || "This attachment could not be sent.")
         }
@@ -440,23 +436,18 @@ ApplicationWindow {
     function formattedDuration(seconds) {
         return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0")
     }
-    function formattedDelivery(state) {
-        if (state === "read") return ""
-        if (state === "sent") return win.internetMode ? "Sent to relay" : "Delivered"
+    function formattedDelivery(row, accessible) {
+        const state = row.delivery || ""
+        if (state === "read" || (row.seenBy || []).length || row.seenCount > 0)
+            return accessible ? "Seen" : "✓✓"
+        if (state === "sent" || state === "accepted") return accessible ? "Sent" : "✓"
         if (state === "queued") return "Queued"
-        if (state === "accepted") return "Sent to relay"
+        if (state === "waiting") return "Waiting for approval"
         if (state === "sending") return "Sending…"
         if (state === "failed") return "Not sent"
         if (state === "canceled") return "Canceled"
-        return state || ""
+        return state
     }
-    function scrollAfterChange() {
-        if (!chatList) return
-        Qt.callLater(function() {
-            if (chatList && chatList.count > 0) chatList.positionViewAtEnd()
-        })
-    }
-
     component LabelText: Label {
         textFormat: Text.PlainText
         color: win.ink
@@ -1002,7 +993,10 @@ ApplicationWindow {
                         onDmRequested: peerId => win.enterPeer(peerId)
                         onAvatarRequested: peer => win.showPeerProfile(peer)
                         onInviteRequested: roomId => rooms.showInvite(roomId)
-                        onLeaveRequested: (roomId, roomName) => win.requestLeave(roomId, roomName)
+                        onLeaveRequested: (roomId, roomName, alreadyConfirmed) => {
+                            if (alreadyConfirmed) win.leaveRoom(roomId)
+                            else win.requestLeave(roomId, roomName)
+                        }
                     }
 
                     Item {
@@ -1065,10 +1059,21 @@ ApplicationWindow {
                                             id: conversationMenu
                                             y: conversationActions.height
                                             MenuItem {
+                                                text: "Clear chat…"
+                                                enabled: mesh.messages.length > 0
+                                                onTriggered: {
+                                                    deleteChatSheet.peerId = win.activePeerId
+                                                    deleteChatSheet.owner = win.mesh
+                                                    deleteChatSheet.keepContact = true
+                                                    deleteChatSheet.open()
+                                                }
+                                            }
+                                            MenuItem {
                                                 text: "Delete chat…"
                                                 onTriggered: {
                                                     deleteChatSheet.peerId = win.activePeerId
                                                     deleteChatSheet.owner = win.mesh
+                                                    deleteChatSheet.keepContact = false
                                                     deleteChatSheet.open()
                                                 }
                                             }
@@ -1090,14 +1095,12 @@ ApplicationWindow {
                                     anchors.leftMargin: win.compact ? 12 : 22
                                     anchors.rightMargin: win.compact ? 12 : 22
                                     topMargin: 15
-                                    bottomMargin: 15
+                                    // Leave the last bubble clear of the floating jump control.
+                                    bottomMargin: 58
                                     spacing: preferences.compactMessages ? 5 : 10
-                                    model: win.selected ? win.messageData : []
+                                    model: directHistoryScroll.displayedRows
                                     clip: true
                                     boundsBehavior: Flickable.StopAtBounds
-                                    onCountChanged: {
-                                        if (!directAutoscroll.scrolling && (atYEnd || count < 2)) win.scrollAfterChange()
-                                    }
                                     ScrollBar.vertical: ScrollBar {}
 
                                     delegate: Item {
@@ -1115,6 +1118,7 @@ ApplicationWindow {
                                         Accessible.role: media ? Accessible.Grouping : Accessible.StaticText
                                         Accessible.name: (outbound ? "You: " : mesh.selectedPeerName + ": ") +
                                                          (media ? (voice ? "Voice note" : (modelData.name || "File")) : modelData.text)
+                                                         + (outbound ? ", " + win.formattedDelivery(modelData, true) : "")
 
                                         ColumnLayout {
                                             id: messageBody
@@ -1173,16 +1177,11 @@ ApplicationWindow {
                                                         Layout.fillWidth: true
                                                         note: messageRow.modelData
                                                         playbackId: "note:" + win.conversationKey + ":" + messageRow.modelData.messageId
+                                                        onMenuRequested: directMessageMenu.openCentered()
                                                     }
                                                     RowLayout {
+                                                        visible: win.internetMode && !!messageRow.modelData.canCancel
                                                         Layout.fillWidth: true
-                                                        Action {
-                                                            visible: messageRow.storedMedia
-                                                            objectName: "saveAttachmentButton"
-                                                            text: "Save as…"
-                                                            Accessible.name: "Save attachment"
-                                                            onClicked: win.saveAttachment(messageRow.modelData)
-                                                        }
                                                         Action {
                                                             visible: win.internetMode && !!messageRow.modelData.canCancel
                                                             text: "Cancel send"
@@ -1197,7 +1196,7 @@ ApplicationWindow {
                                                 Layout.fillWidth: true
                                                 horizontalAlignment: messageRow.outbound ? Text.AlignRight : Text.AlignLeft
                                                 visible: text.length > 0
-                                                text: [preferences.showMessageTime ? messageRow.modelData.time || "" : "", messageRow.outbound ? win.formattedDelivery(messageRow.modelData.delivery) : ""].filter(Boolean).join("  ·  ")
+                                                text: [preferences.showMessageTime ? messageRow.modelData.time || "" : "", messageRow.outbound ? win.formattedDelivery(messageRow.modelData, false) : ""].filter(Boolean).join("  ·  ")
                                                 color: messageRow.modelData.delivery === "failed" ? (win.dark ? "#ffac98" : "#973627") : win.hint
                                             }
                                             MessageInteractions {
@@ -1205,15 +1204,20 @@ ApplicationWindow {
                                                 app: win
                                                 message: messageRow.modelData
                                                 peerName: win.mesh.selectedPeerName
-                                                reactionEntry: !messageRow.media && !!messageRow.modelData.messageId
-                                                onReactionRequested: win.openMessageReaction(false, messageRow.modelData.messageId)
                                             }
+                                        }
+                                        MessageMenuTrigger {
+                                            id: directMessageMenu
+                                            focusColor: win.accent
+                                            anchors.fill: messageBody
+                                            messageId: messageRow.modelData.messageId || ""
+                                            onMenuRequested: (messageId, position) => win.openMessageMenu(false, messageId, position)
                                         }
                                         ChatReadTracker {
                                             viewport: chatList
                                             row: messageRow
                                             messageId: messageRow.modelData.messageId || ""
-                                            eligible: win.active && !messageRow.outbound && !messageRow.media && messageRow.supportsInteractions
+                                            eligible: win.active && !messageRow.outbound && messageRow.supportsInteractions
                                                       && win.messageViewingAllowed
                                             onViewed: {
                                                 if (win.internetMode) win.relay.markMessageSeen(messageId, false)
@@ -1221,6 +1225,18 @@ ApplicationWindow {
                                             }
                                         }
                                     }
+                                }
+
+                                ChatHistoryScroll {
+                                    id: directHistoryScroll
+                                    history: chatList
+                                    conversation: win.conversationKey
+                                    rows: win.messageData
+                                    base: win.raised
+                                    ink: win.accent
+                                    stroke: win.divider
+                                    focusColor: win.accent
+                                    onClicked: directAutoscroll.stop()
                                 }
 
                                 ChatAutoscroll {
@@ -1484,15 +1500,18 @@ ApplicationWindow {
         objectName: "deleteChatSheet"
         property string peerId: ""
         property var owner: null
+        property bool keepContact: false
         implicitHeight: deleteChatContent.implicitHeight + 2 * padding
         contentItem: ColumnLayout {
             id: deleteChatContent
             spacing: 10
-            LabelText { text: "Delete this chat?"; font.pixelSize: 19; font.bold: true; Layout.fillWidth: true }
+            LabelText { text: deleteChatSheet.keepContact ? "Clear this chat?" : "Delete this chat?"; font.pixelSize: 19; font.bold: true; Layout.fillWidth: true }
             SmallText {
-                text: win.internetMode
-                      ? "Clear messages and private attachments on this device. The other person’s copy and separately saved files are kept."
-                      : "Remove this conversation from your chat list, delete its local history and private attachments, and cancel queued messages. The other person’s copy and separately saved files are kept."
+                text: deleteChatSheet.keepContact
+                      ? "Clear messages and private attachments on this device and cancel queued sends. The conversation, the other person’s copy, and separately saved files are kept."
+                      : (win.internetMode
+                           ? "Remove this conversation’s history and private attachments on this device. The other person’s copy and separately saved files are kept."
+                           : "Remove this conversation from your chat list, delete its local history and private attachments, and cancel queued messages. The other person’s copy and separately saved files are kept.")
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true
             }
@@ -1501,12 +1520,19 @@ ApplicationWindow {
                 Item { Layout.fillWidth: true }
                 Action { text: "Keep chat"; onClicked: deleteChatSheet.close() }
                 Action {
-                    text: "Delete chat"
-                    objectName: "confirmDeleteChatButton"
+                    text: deleteChatSheet.keepContact ? "Clear chat" : "Delete chat"
+                    objectName: deleteChatSheet.keepContact ? "confirmClearChatButton" : "confirmDeleteChatButton"
                     onClicked: {
                         if (deleteChatSheet.owner === win.mesh && deleteChatSheet.peerId === win.activePeerId) {
                             const deletedDraft = win.conversationKey
-                            if (!win.mesh.deleteSelectedChat()) {
+                            if (attachments.playbackKey !== "@draft") attachments.clearPlayback()
+                            if (deleteChatSheet.keepContact) {
+                                if (!win.mesh.clearSelectedChat()) {
+                                    win.composerNotice = "Could not clear the local chat."
+                                } else if (!win.internetMode) {
+                                    localTransfers.cancelChatOffers(deleteChatSheet.peerId)
+                                }
+                            } else if (!win.mesh.deleteSelectedChat()) {
                                 win.composerNotice = "Could not delete the local chat."
                             } else {
                                 if (!win.internetMode) localTransfers.cancelChatOffers(deleteChatSheet.peerId)
@@ -1652,9 +1678,9 @@ ApplicationWindow {
                 : "Choose a readable JPEG or PNG image up to 12 MiB."
         }
     }
-    function openMessageReaction(roomWide, messageId) {
+    function openMessageMenu(roomWide, messageId, position) {
         messageReaction.roomWide = roomWide
-        messageReaction.openFor(messageId)
+        messageReaction.openFor(messageId, position)
     }
     ReactionPicker {
         id: messageReaction
@@ -1663,6 +1689,9 @@ ApplicationWindow {
         contextKey: roomWide ? (win.roomWorkspaceVisible && win.openRoomId.length ? "room:" + win.openRoomId : "")
                              : !win.roomWorkspaceVisible && win.conversationKey.length ? "direct:" + win.conversationKey : ""
         messages: roomWide ? (win.relay.roomMessages || []) : win.messageData
+        peerName: roomWide ? "" : win.mesh.selectedPeerName
+        copyText: text => notices.copyText(text)
+        saveAttachment: payload => win.saveAttachment(payload)
         blockedReason: {
             if (roomWide || win.internetMode) {
                 if (!win.relayReady) return "Reconnect to the room to react."
@@ -1860,6 +1889,30 @@ ApplicationWindow {
                             fillMode: Image.PreserveAspectFit
                             Accessible.name: "Private room invite QR code"
                         }
+                    }
+                    LabelText {
+                        text: "Private invite link"
+                        visible: privateInvite.invite.length > 0
+                        font.weight: Font.DemiBold
+                        Layout.fillWidth: true
+                    }
+                    TextArea {
+                        objectName: "selectableInviteLink"
+                        Accessible.name: "Private invite link"
+                        text: privateInvite.invite
+                        visible: text.length > 0
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: contentHeight + topPadding + bottomPadding
+                        readOnly: true
+                        selectByMouse: true
+                        wrapMode: TextEdit.WrapAnywhere
+                        textFormat: TextEdit.PlainText
+                        padding: 9
+                        font.pixelSize: 12
+                        color: win.ink
+                        selectionColor: win.accent
+                        selectedTextColor: win.accentInk
+                        background: Rectangle { radius: 8; color: win.raised; border.color: win.divider }
                     }
                     SmallText { text: rooms.inviteAddress; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere }
                     SmallText { text: "Room ID (unchanged by rename): " + rooms.inviteRoom; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere }

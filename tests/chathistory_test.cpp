@@ -183,6 +183,56 @@ int main(int argc, char **argv) {
     }, 12000));
     CHECK(a->messages().first().toMap().value("text") == "A new conversation");
     CHECK(b->messages().size() == 6);
+
+    // Keep an empty contact through restart; have the old sender re-queue a
+    // previously accepted ID to exercise real TCP replay suppression.
+    CHECK(a->clearSelectedChat());
+    CHECK(a->selectedPeerId() == bobId && a->messages().isEmpty());
+    a.reset();
+    a = std::make_unique<PeerHub>(aOpts);
+    CHECK(a->peers().size() == 1 && a->peers().first().toMap().value("id") == bobId);
+    a->selectPeer(bobId);
+    CHECK(a->selectedPeerId() == bobId && a->messages().isEmpty());
+    CHECK(QFile::exists(separateCopy));
+    b.reset();
+    app.setApplicationName(appB);
+    ChatHistory senderHistory(QStringLiteral("nearby-v1"));
+    auto stored = senderHistory.load(aliceId);
+    CHECK(stored.size() == 6);
+    auto retransmit = stored.last().toMap();
+    retransmit["delivery"] = "queued";
+    retransmit["_nearbyQueued"] = true;
+    stored.last() = retransmit;
+    CHECK(senderHistory.save(aliceId, "Alice", stored));
+    b = std::make_unique<PeerHub>(bOpts);
+    b->selectPeer(aliceId);
+    CHECK(await([&] {
+        return b->messages().last().toMap().value("delivery") == "sent";
+    }, 12000));
+    CHECK(a->messages().isEmpty());
+    CHECK(b->send("New after clear"));
+    CHECK(await([&] {
+        return a->messages().size() == 1
+            && a->messages().first().toMap().value("text") == "New after clear";
+    }, 12000));
+    app.setApplicationName(appA);
+    CHECK(ChatHistory(QStringLiteral("nearby-v1")).discardedIncoming(bobId)
+          .contains(retransmit.value("messageId").toString()));
+    const auto roomScope = QStringLiteral("room-clear-test");
+    const auto roomPeer = QStringLiteral("@room");
+    const auto firstRoomId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    ChatHistory oldRoom(roomScope);
+    CHECK(oldRoom.clearContents(roomPeer, "Retained room", {firstRoomId}, 173));
+    ChatHistory reopenedRoom(roomScope);
+    CHECK(reopenedRoom.roomDiscardBefore() == 173 && reopenedRoom.load(roomPeer).isEmpty()
+          && reopenedRoom.discardedIncoming(roomPeer).contains(firstRoomId));
+    CHECK(reopenedRoom.resetRoomDiscardBefore());
+    CHECK(reopenedRoom.roomDiscardBefore() == 0
+          && reopenedRoom.discardedIncoming(roomPeer).contains(firstRoomId));
+    const auto newRoomId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    CHECK(reopenedRoom.save(roomPeer, "Retained room", {QVariantMap{{"messageId", newRoomId}, {"text", "New"}}}));
+    CHECK(reopenedRoom.load(roomPeer).size() == 1
+          && reopenedRoom.discardedIncoming(roomPeer).contains(firstRoomId));
     a.reset();
     const auto aStore = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     b.reset();

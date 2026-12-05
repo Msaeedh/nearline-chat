@@ -1,0 +1,147 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+
+// Own the displayed row snapshot so the viewport can be measured BEFORE
+// assigning a replacement QVariantList. A refresh can rebuild all delegates
+// even when the row count hasn't changed (e.g. delivery/read receipts).
+NLButton {
+    id: control
+    required property ListView history
+    required property string conversation
+    required property var rows
+    property string displayedConversation: ""
+    property var displayedRows: []
+    property var positions: new Map()
+    property bool initialized: false
+    property var lastPosition: null
+    property real viewportHeight: 0
+
+    anchors.right: history.right
+    anchors.rightMargin: 16
+    anchors.bottom: history.bottom
+    anchors.bottomMargin: 10
+    z: 3
+    visible: history.visible && displayedConversation.length > 0 && history.count > 0
+    objectName: "jumpToLatestMessage"
+    Accessible.name: "Jump to latest message"
+    text: "↓"
+    font.pixelSize: 20
+    width: 44
+    height: 44
+    onClicked: jumpToLatest()
+
+    Component.onCompleted: {
+        viewportHeight = history.height
+        initialized = true
+        scheduleUpdate()
+    }
+    onConversationChanged: scheduleUpdate()
+    onRowsChanged: scheduleUpdate()
+
+    Connections {
+        target: control.history
+        function onHeightChanged() { control.adjustToViewport() }
+    }
+
+    function adjustToViewport() {
+        const previousHeight = viewportHeight
+        viewportHeight = history.height
+        if (!initialized || !previousHeight || !history.visible || !history.count || history.moving)
+            return
+        const last = history.itemAtIndex(history.count - 1)
+        if (last && nearEnd(last, previousHeight)) Qt.callLater(maintainEnd)
+    }
+
+    function nearEnd(last, height) {
+        return last.y + last.height + history.bottomMargin - (history.contentY + height) <= 2
+    }
+
+    function maintainEnd() {
+        if (history.visible && !history.moving)
+            jumpToLatest()
+    }
+
+    function scheduleUpdate() {
+        if (initialized) Qt.callLater(updateRows)
+    }
+
+    function getPosition() {
+        if (!history.count || !history.height || !history.width) return null
+        history.forceLayout()
+        const last = history.itemAtIndex(history.count - 1)
+        if (history.atYEnd || (last && nearEnd(last, history.height))) return {bottom: true}
+        const top = history.contentY
+        const x = history.contentX + 1
+        const maxY = top + history.height
+        // indexAt only accepts points inside an instantiated delegate. Skip
+        // top margins and spacing, then record the first visible message.
+        for (let y = top + 0.1; y < maxY; y += 1) {
+            const index = history.indexAt(x, y)
+            if (index < 0) continue
+            const row = history.itemAtIndex(index)
+            const item = displayedRows[index]
+            return row && item && item.messageId
+                ? {id: item.messageId, offset: row.y - top}
+                : null
+        }
+        return null
+    }
+
+    function jumpToLatest() {
+        lastPosition = {bottom: true}
+        if (history.count) {
+            history.cancelFlick()
+            history.forceLayout()
+            history.positionViewAtEnd()
+            // With variable-height delegates, ListView can initially land on
+            // an estimate. Use the instantiated last row for the exact end.
+            history.forceLayout()
+            const last = history.itemAtIndex(history.count - 1)
+            if (last)
+                history.contentY = Math.max(history.originY - history.topMargin,
+                    last.y + last.height + history.bottomMargin - history.height)
+        }
+    }
+
+    function restore(position) {
+        history.forceLayout()
+        if (!history.count) return
+        if (!position || position.bottom) {
+            jumpToLatest()
+            return
+        }
+        const index = displayedRows.findIndex(row => row.messageId === position.id)
+        if (index < 0) {
+            jumpToLatest()
+            return
+        }
+        history.positionViewAtIndex(index, ListView.Beginning)
+        history.forceLayout()
+        const row = history.itemAtIndex(index)
+        if (!row) {
+            jumpToLatest()
+            return
+        }
+        const minY = history.originY - history.topMargin
+        const maxY = Math.max(minY, history.originY + history.contentHeight
+                             + history.bottomMargin - history.height)
+        history.contentY = Math.max(minY, Math.min(maxY, row.y - position.offset))
+        lastPosition = position
+    }
+
+    function updateRows() {
+        const nextConversation = conversation
+        const nextRows = nextConversation.length ? (rows || []) : []
+        const previous = getPosition() || lastPosition
+        if (displayedConversation !== nextConversation) {
+            if (displayedConversation.length && previous)
+                positions.set(displayedConversation, previous)
+            lastPosition = positions.get(nextConversation) || null
+            displayedConversation = nextConversation
+        } else {
+            lastPosition = previous
+        }
+        displayedRows = nextRows
+        restore(lastPosition)
+    }
+}

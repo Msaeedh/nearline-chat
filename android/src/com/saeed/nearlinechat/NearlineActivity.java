@@ -134,8 +134,18 @@ public final class NearlineActivity extends QtActivity {
         return pendingInvite.getAndSet(null);
     }
 
-    // Called by Qt over JNI. This queues a foreground-service promotion only
-    // from the visible Activity; notification/OS stops are polled by Qt.
+    public static void finishNearline() {
+        // C++ has stopped its networking and both foreground services. Remove
+        // the Activity task, without killing the process or clearing settings.
+        final NearlineActivity activity = resumed.get();
+        if (activity != null) {
+            activity.runOnUiThread(() -> {
+                if (!activity.isFinishing()) activity.finishAndRemoveTask();
+            });
+        }
+    }
+
+    // Called by Qt over JNI. Promote only from the visible Activity.
     public static boolean startHostingForeground() {
         NearlineActivity activity = resumed.get();
         return activity != null && !activity.isFinishing()

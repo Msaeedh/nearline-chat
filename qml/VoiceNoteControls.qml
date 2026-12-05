@@ -8,6 +8,7 @@ ColumnLayout {
     required property var app
     required property var note
     required property string playbackId
+    signal menuRequested()
     readonly property bool current: attachments.playbackKey === playbackId
     readonly property bool playing: current && attachments.playbackState === "playing"
     readonly property bool paused: current && attachments.playbackState === "paused"
@@ -16,26 +17,84 @@ ColumnLayout {
                                        ? attachments.playbackDuration : 1000 * (note ? note.duration || 0 : 0)
     spacing: 3
     component Action: NLButton {
+        id: action
+        required property string symbol
         base: audioControls.app.raised
         ink: audioControls.app.ink
         stroke: audioControls.app.divider
         focusColor: audioControls.app.accent
+        Layout.preferredWidth: 44
+        Layout.preferredHeight: 44
+        padding: 0
+
+        // Draw monochrome symbols so they use the palette even on phones where
+        // text symbols can be rendered as colorful emoji.
+        contentItem: Item {
+            Canvas {
+                id: glyph
+                anchors.centerIn: parent
+                width: 18
+                height: 18
+                onPaint: {
+                    const ctx = getContext("2d")
+                    ctx.clearRect(0, 0, width, height)
+                    ctx.fillStyle = action.ink
+                    ctx.strokeStyle = action.ink
+                    ctx.lineWidth = 2
+                    ctx.lineCap = "round"
+                    if (action.symbol === "pause") {
+                        ctx.fillRect(4, 3, 3, 12)
+                        ctx.fillRect(11, 3, 3, 12)
+                    } else if (action.symbol === "stop") {
+                        ctx.beginPath()
+                        ctx.moveTo(5, 5); ctx.lineTo(13, 13)
+                        ctx.moveTo(13, 5); ctx.lineTo(5, 13)
+                        ctx.stroke()
+                    } else if (action.symbol === "menu") {
+                        for (let y = 4; y <= 14; y += 5) {
+                            ctx.beginPath()
+                            ctx.arc(9, y, 1.4, 0, 2 * Math.PI)
+                            ctx.fill()
+                        }
+                    } else {
+                        ctx.beginPath()
+                        ctx.moveTo(5, 3); ctx.lineTo(15, 9); ctx.lineTo(5, 15)
+                        ctx.closePath()
+                        ctx.fill()
+                    }
+                }
+                Connections {
+                    target: action
+                    function onInkChanged() { glyph.requestPaint() }
+                    function onSymbolChanged() { glyph.requestPaint() }
+                }
+            }
+        }
+        ToolTip.visible: hovered
+        ToolTip.text: Accessible.name
     }
     RowLayout {
         Layout.fillWidth: true
         Action {
             objectName: "playVoiceNoteButton"
-            text: audioControls.playing ? "Pause" : audioControls.paused ? "Resume" : "Play"
-            Accessible.name: text + " voice note"
+            symbol: audioControls.playing ? "pause" : "play"
+            Accessible.name: audioControls.playing ? "Pause voice note" : audioControls.paused ? "Resume voice note" : "Play voice note"
             onClicked: attachments.togglePlayback(audioControls.note, audioControls.playbackId)
         }
         Action {
-            text: "Stop"
+            objectName: "stopVoiceNoteButton"
+            symbol: "stop"
             enabled: audioControls.current && (audioControls.playing || audioControls.paused || audioControls.elapsedMs > 0)
-            Accessible.name: "Stop voice note"
+            Accessible.name: "Stop and reset voice note"
             onClicked: attachments.stopPlayback()
         }
         Item { Layout.fillWidth: true }
+        Action {
+            objectName: "voiceNoteMessageMenu"
+            symbol: "menu"
+            Accessible.name: "Voice note actions"
+            onClicked: audioControls.menuRequested()
+        }
     }
     Slider {
         id: audioSeek
@@ -44,6 +103,30 @@ ColumnLayout {
         to: Math.max(1, audioControls.durationMs)
         enabled: audioControls.current && attachments.playbackSeekable && audioControls.durationMs > 0
         Accessible.name: "Voice note position"
+        background: Rectangle {
+            x: audioSeek.leftPadding
+            y: audioSeek.topPadding + (audioSeek.availableHeight - height) / 2
+            width: audioSeek.availableWidth
+            height: 4
+            radius: 2
+            color: audioControls.app.divider
+            Rectangle {
+                width: parent.width * audioSeek.visualPosition
+                height: parent.height
+                radius: parent.radius
+                color: audioControls.app.accent
+            }
+        }
+        handle: Rectangle {
+            x: audioSeek.leftPadding + (audioSeek.availableWidth - width) * audioSeek.visualPosition
+            y: audioSeek.topPadding + (audioSeek.availableHeight - height) / 2
+            width: 14
+            height: 14
+            radius: 7
+            color: audioSeek.enabled ? audioControls.app.accent : audioControls.app.hint
+            border.color: audioSeek.visualFocus ? audioControls.app.ink : "transparent"
+            border.width: 2
+        }
         onMoved: attachments.seekPlayback(Math.round(value))
         Binding {
             target: audioSeek

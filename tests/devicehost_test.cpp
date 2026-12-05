@@ -1,6 +1,7 @@
 #include "devicehost.h"
 #include "privatehost.h"
 #include "relayclient.h"
+#include "roomhub.h"
 
 #include <QCoreApplication>
 #include <QDeadlineTimer>
@@ -112,5 +113,60 @@ int main(int argc, char **argv) {
         return !alice.messages().isEmpty()
             && alice.messages().last().toMap().value("text").toString() == QStringLiteral("Back online");
     })) return 10;
+    const auto rollback = QObject::connect(&host, &DeviceHost::started, &app, [&] {
+        host.abortNewRoom(host.room(), QStringLiteral("No membership slots"));
+    });
+    if (host.start(QStringLiteral("not-added")) || !host.online()
+        || host.roomNames() != QStringList{room} || host.error() != "No membership slots") return 33;
+    QObject::disconnect(rollback);
+    const auto second = QStringLiteral("Device-room");
+    if (!host.start(second) || host.address() != server.toString() || host.roomNames().size() != 2
+        || host.key() == key || host.ownerKey() == owner) return 19;
+    const auto secondKey = host.key(), secondOwner = host.ownerKey();
+    if (host.start(second) || host.start(QStringLiteral("other-network"), QStringLiteral("192.0.2.1"))
+        || !host.online() || host.roomNames().size() != 2 || host.address() != server.toString()) return 20;
+    RoomHub verified(true);
+    int joined = 0, rejected = 0;
+    QObject::connect(&verified, &RoomHub::joinFinished, &verified, [&](bool ok) {
+        if (ok) ++joined; else ++rejected;
+    });
+    if (verified.joinLocalVerified(QUrl("http://8.8.8.8:54759"), second, secondKey, "Guest")
+        || verified.joinLocalVerified(server, "bad room", secondKey, "Guest")) return 21;
+    if (verified.roomCapacity() != 6
+        || !verified.joinLocalVerified(server, second, secondKey, "Guest")) return 31;
+    verified.cancelJoin();
+    if (verified.joining() || !verified.roomList().isEmpty() || joined || rejected) return 32;
+    if (!verified.joinLocalVerified(server, "missing-room", secondKey, "Guest") || !verified.joining()
+        || !verified.roomList().isEmpty() || !waitFor([&] { return rejected == 1; })
+        || verified.joining() || !verified.roomList().isEmpty()
+        || !verified.statusText().contains("no longer exists")) return 22;
+    if (!verified.joinLocalVerified(server, second, key, "Guest")
+        || !waitFor([&] { return rejected == 2; }) || !verified.roomList().isEmpty()
+        || !verified.statusText().contains("invite key")) return 23;
+    const QUrl unreachable(QStringLiteral("http://127.0.0.2:%1").arg(server.port()));
+    if (!verified.joinLocalVerified(unreachable, second, secondKey, "Guest")
+        || !waitFor([&] { return rejected == 3; }) || !verified.roomList().isEmpty()
+        || !verified.statusText().contains("Could not reach")) return 24;
+    if (!verified.joinLocalVerified(server, second, secondKey, "Guest")
+        || !verified.roomList().isEmpty() || !waitFor([&] { return joined == 1; })
+        || verified.roomList().size() != 1 || verified.active()->state() != "online"
+        || !verified.active()->roomMessages().isEmpty()) return 25;
+    RelayClient secondHost(true);
+    if (!secondHost.connectToRelay(server, second, secondKey, "Host Two")) return 26;
+    secondHost.setRoomOwnerKey(secondOwner);
+    if (!waitFor([&] { return secondHost.roomOwner(); })
+        || !secondHost.updateRoomOptions("Separate title", "A different room", false, true)
+        || !waitFor([&] { return verified.active()->roomTitle() == "Separate title"; })
+        || alice.roomTitle() != "Renamed private room") return 27;
+    if (!secondHost.sendRoomText("Only room two")
+        || !waitFor([&] { return !verified.active()->roomMessages().isEmpty(); })
+        || alice.roomMessages().last().toMap().value("text") == "Only room two") return 28;
+    if (!host.stopRoom(second) || !host.active() || host.roomNames() != QStringList{room}
+        || !waitFor([&] { return verified.active()->state() == "offline"; })
+        || alice.state() != "online") return 29;
+    if (!host.start(second) || host.key() != secondKey || host.ownerKey() != secondOwner
+        || !waitFor([&] { return verified.active()->state() == "online"
+                              && verified.active()->roomTitle() == "Separate title"; })
+        || alice.roomTitle() != "Renamed private room") return 30;
     return 0;
 }

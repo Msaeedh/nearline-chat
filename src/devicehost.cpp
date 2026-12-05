@@ -12,6 +12,7 @@
 #include <QTcpSocket>
 #include <QUuid>
 #include <utility>
+#include <algorithm>
 #ifdef Q_OS_ANDROID
 #include <QJniObject>
 #endif
@@ -22,16 +23,33 @@ constexpr int headerLimit = 8192;
 constexpr int jsonLimit = 8 * 1024 * 1024;
 constexpr int ingressLimit = 24 * 1024 * 1024;
 
+QString roomSetting(const QString &room) {
+    // INI/registry keys can be case-insensitive; encode the case-sensitive room ID.
+    return QStringLiteral("deviceHost/rooms/") + QString::fromLatin1(room.toLatin1().toHex()) + QLatin1Char('/');
+}
+
 QList<QNetworkAddressEntry> privateAddresses() {
-    QList<QNetworkAddressEntry> entries;
+    struct Candidate { QNetworkAddressEntry entry; int priority; };
+    QList<Candidate> candidates;
     for (const auto &iface : QNetworkInterface::allInterfaces()) {
         const auto flags = iface.flags();
         if (!flags.testFlag(QNetworkInterface::IsUp) || !flags.testFlag(QNetworkInterface::IsRunning)
             || flags.testFlag(QNetworkInterface::IsLoopBack)) continue;
-        for (const auto &entry : iface.addressEntries())
-            if (entry.ip().protocol() == QAbstractSocket::IPv4Protocol
-                && PrivateHost::allowed(entry.ip()) && entry.prefixLength() > 0) entries.append(entry);
+        for (const auto &entry : iface.addressEntries()) {
+            if (entry.ip().protocol() != QAbstractSocket::IPv4Protocol
+                || !PrivateHost::allowed(entry.ip()) || entry.prefixLength() <= 0) continue;
+            const auto type = iface.type();
+            const int priority = PrivateHost::vpn(entry.ip()) ? 2
+                : (type == QNetworkInterface::Wifi || type == QNetworkInterface::Ethernet ? 0 : 1);
+            candidates.append(Candidate{entry, priority});
+        }
     }
+    // Prefer a running physical LAN; VPN and other private adapters remain selectable.
+    std::stable_sort(candidates.begin(), candidates.end(),
+        [](const Candidate &a, const Candidate &b) { return a.priority < b.priority; });
+    QList<QNetworkAddressEntry> entries;
+    entries.reserve(candidates.size());
+    for (const auto &candidate : std::as_const(candidates)) entries.append(candidate.entry);
     return entries;
 }
 
@@ -88,67 +106,87 @@ bool DeviceHost::fail(const QString &why) {
 bool DeviceHost::start(const QString &room) { return start(room, {}); }
 
 bool DeviceHost::start(const QString &room, const QString &network) {
-    if (active()) return fail(tr("Stop the current host before starting another."));
     static const QRegularExpression allowed(QStringLiteral(R"(\A[A-Za-z0-9_-]{1,64}\z)"));
     if (!allowed.match(room).hasMatch()) return fail(tr("Enter a room name using 1–64 letters, numbers, dashes or underscores."));
-    const auto addresses = privateAddresses();
+    if (rooms_.contains(room)) return fail(tr("You’re already hosting a room with that name."));
+    if (rooms_.size() >= 6) return fail(tr("You can host up to six local rooms. Stop one before creating another."));
     const auto wanted = network.trimmed();
-    bind_.clear();
-    for (const auto &entry : addresses) {
-        if (wanted.isEmpty() || wanted == entry.ip().toString()) {
-            bind_ = entry.ip();
-            prefix_ = entry.prefixLength();
-            break;
-        }
+    if (active() && !wanted.isEmpty() && wanted != bind_.toString()) {
+        return fail(tr("New local rooms use the same network as your running local rooms."));
     }
-    if (testLoopback_ && (wanted.isEmpty() || wanted == QStringLiteral("127.0.0.1"))) {
-        bind_ = QHostAddress::LocalHost;
-        prefix_ = 32;
-    }
-    if (bind_.isNull()) {
-        return fail(wanted.isEmpty() ? tr("Connect to trusted Wi-Fi or a private VPN first.")
-            : tr("That address is no longer available. Refresh the list and choose your active trusted network."));
-    }
+
     QSettings settings;
-    key_ = settings.value(QStringLiteral("deviceHost/inviteKey")).toString();
-    const bool previousRoom = settings.value(QStringLiteral("deviceHost/lastRoom")).toString() == room && key_.size() == 72;
-    const int rememberedPort = settings.value(QStringLiteral("deviceHost/lastPort")).toInt();
-    const auto preferredPort = previousRoom && PrivateHost::allowedPort(rememberedPort)
-        ? static_cast<quint16>(rememberedPort) : PrivateHost::port;
-    if (!listenAvailable(preferredPort)) return false;
-    if (!startPlatformHost()) {
-        server_.close();
-        activePort_ = 0;
-        return fail(tr("Android could not start hosting in the background. Bring Nearline to the foreground and try again."));
+    const auto setting = roomSetting(room);
+    const auto value = [&](const QString &field, const QString &legacy) {
+        const auto roomValue = settings.value(setting + field);
+        if (roomValue.isValid()) return roomValue;
+        return settings.value(QStringLiteral("deviceHost/lastRoom")).toString() == room
+            ? settings.value(QStringLiteral("deviceHost/") + legacy) : QVariant{};
+    };
+    auto key = value(QStringLiteral("inviteKey"), QStringLiteral("inviteKey")).toString();
+    const auto previousAddress = value(QStringLiteral("address"), QStringLiteral("lastAddress")).toString();
+    const int rememberedPort = value(QStringLiteral("port"), QStringLiteral("lastPort")).toInt();
+    if (!active()) {
+        bind_.clear();
+        for (const auto &entry : privateAddresses()) {
+            if (wanted.isEmpty() || wanted == entry.ip().toString()) {
+                bind_ = entry.ip();
+                prefix_ = entry.prefixLength();
+                break;
+            }
+        }
+        if (testLoopback_ && (wanted.isEmpty() || wanted == QStringLiteral("127.0.0.1"))) {
+            bind_ = QHostAddress::LocalHost;
+            prefix_ = 32;
+        }
+        if (bind_.isNull()) {
+            return fail(wanted.isEmpty() ? tr("Connect to trusted Wi-Fi or a private VPN first.")
+                : tr("That address is no longer available. Refresh the list and choose your active trusted network."));
+        }
+        const auto preferredPort = key.size() == 72 && PrivateHost::allowedPort(rememberedPort)
+            ? static_cast<quint16>(rememberedPort) : PrivateHost::port;
+        if (!listenAvailable(preferredPort)) return false;
+        if (!startPlatformHost()) {
+            server_.close();
+            activePort_ = 0;
+            return fail(tr("Android could not start hosting in the background. Bring Nearline to the foreground and try again."));
+        }
+    } else if (!server_.isListening()) {
+        return fail(tr("The host is offline. Wait for the selected network to return."));
     }
-    if (!previousRoom) {
-        key_ = QUuid::createUuid().toString(QUuid::WithoutBraces)
+
+    const auto makeKey = [] {
+        return QUuid::createUuid().toString(QUuid::WithoutBraces)
             + QUuid::createUuid().toString(QUuid::WithoutBraces);
-        settings.setValue(QStringLiteral("deviceHost/lastRoom"), room);
-        settings.setValue(QStringLiteral("deviceHost/inviteKey"), key_);
-        settings.remove(QStringLiteral("deviceHost/roomOptions"));
-        settings.remove(QStringLiteral("deviceHost/ownerKey"));
-    }
+    };
+    auto ownerKey = value(QStringLiteral("ownerKey"), QStringLiteral("ownerKey")).toString();
+    const bool previousRoom = key.size() == 72;
+    if (!previousRoom) key = makeKey();
+    if (ownerKey.size() != 72) ownerKey = makeKey();
     room_ = room;
-    const auto previousAddress = settings.value(QStringLiteral("deviceHost/lastAddress")).toString();
+    key_ = key;
+    ownerKey_ = ownerKey;
     address_ = QStringLiteral("http://%1:%2").arg(bind_.toString()).arg(activePort_);
     inviteEndpointChanged_ = previousRoom && !previousAddress.isEmpty() && previousAddress != address_;
-    settings.setValue(QStringLiteral("deviceHost/lastPort"), activePort_);
-    settings.setValue(QStringLiteral("deviceHost/lastAddress"), address_);
-    ownerKey_ = previousRoom ? settings.value(QStringLiteral("deviceHost/ownerKey")).toString() : QString();
-    if (ownerKey_.size() != 72) {
-        ownerKey_ = QUuid::createUuid().toString(QUuid::WithoutBraces)
-            + QUuid::createUuid().toString(QUuid::WithoutBraces);
-        settings.setValue(QStringLiteral("deviceHost/ownerKey"), ownerKey_);
+    settings.setValue(setting + QStringLiteral("inviteKey"), key);
+    settings.setValue(setting + QStringLiteral("ownerKey"), ownerKey);
+    settings.setValue(setting + QStringLiteral("port"), activePort_);
+    settings.setValue(setting + QStringLiteral("address"), address_);
+    auto protocol = std::make_shared<DeviceProtocol>(room, key, DeviceProtocol::Clock{}, ownerKey);
+    if (previousRoom) {
+        const auto options = value(QStringLiteral("roomOptions"), QStringLiteral("roomOptions"));
+        protocol->setInitialRoomOptions(QJsonObject::fromVariantMap(options.toMap()));
+        if (options.isValid()) settings.setValue(setting + QStringLiteral("roomOptions"), options);
     }
-    protocol_ = std::make_unique<DeviceProtocol>(room_, key_, DeviceProtocol::Clock{}, ownerKey_);
-    if (previousRoom) protocol_->setInitialRoomOptions(
-        QJsonObject::fromVariantMap(settings.value(QStringLiteral("deviceHost/roomOptions")).toMap()));
+    rooms_.insert(room, HostedRoom{key, ownerKey, std::move(protocol)});
+    roomOrder_.append(room);
     error_.clear();
     monitor_.start();
     emit changed();
     emit started();
-    return true;
+    // The local application can refuse registration (e.g. all memberships
+    // are used), in which case its direct slot rolls the new room back.
+    return rooms_.contains(room);
 }
 
 bool DeviceHost::listenAvailable(quint16 preferredPort) {
@@ -226,12 +264,35 @@ void DeviceHost::maintain() {
     }
 }
 
+void DeviceHost::abortNewRoom(const QString &room, const QString &reason) {
+    if (stopRoom(room)) fail(reason);
+}
+
+bool DeviceHost::stopRoom(const QString &room) {
+    if (!rooms_.contains(room)) return false;
+    if (rooms_.size() == 1) {
+        stop();
+        return true;
+    }
+    rooms_.remove(room);
+    roomOrder_.removeAll(room);
+    if (room_ == room) {
+        room_ = roomOrder_.last();
+        key_ = rooms_[room_].key;
+        ownerKey_ = rooms_[room_].ownerKey;
+        inviteEndpointChanged_ = false;
+    }
+    emit changed();
+    return true;
+}
+
 void DeviceHost::stop() {
     if (!active()) return;
     monitor_.stop();
     server_.close();
     for (auto *client : std::exchange(clients_, {})) client->abort();
-    protocol_.reset();
+    rooms_.clear();
+    roomOrder_.clear();
     activePort_ = 0;
     inviteEndpointChanged_ = false;
     address_.clear();
@@ -248,7 +309,7 @@ void DeviceHost::accept() {
         const auto peer = socket->peerAddress();
         const bool sameNetwork = PrivateHost::allowed(peer)
             && ((PrivateHost::vpn(bind_) && PrivateHost::vpn(peer)) || peer.isInSubnet(bind_, prefix_));
-        if ((!sameNetwork && !(testLoopback_ && peer.isLoopback())) || clients_.size() >= socketLimit || !protocol_) {
+        if ((!sameNetwork && !(testLoopback_ && peer.isLoopback())) || clients_.size() >= socketLimit || !active()) {
             socket->abort();
             socket->deleteLater();
             continue;
@@ -288,7 +349,7 @@ void DeviceHost::accept() {
             };
             const auto end = bytes.indexOf("\r\n\r\n");
             if (end < 0 && bytes.size() <= headerLimit) return;
-            if (end < 0 || end > headerLimit || !protocol_) { response(400, {}); return; }
+            if (end < 0 || end > headerLimit || !active()) { response(400, {}); return; }
             const auto lines = bytes.left(end).split('\n');
             const auto request = lines.first().trimmed().split(' ');
             if (request.size() != 3 || request.at(0) != "POST" || request.at(2) != "HTTP/1.1"
@@ -323,11 +384,18 @@ void DeviceHost::accept() {
             const auto doc = QJsonDocument::fromJson(bytes.mid(end + 4));
             if (!doc.isObject()) { response(400, {}); return; }
             const auto body = doc.object();
-            const auto outcome = protocol_->handle(request.at(1), body);
+            const auto roomName = body.value(QStringLiteral("room")).toString();
+            const auto hosted = rooms_.constFind(roomName);
+            if (hosted == rooms_.cend()) {
+                response(404, {{QStringLiteral("error"), QStringLiteral("Local room not found")}});
+                return;
+            }
+            const auto outcome = hosted->protocol->handle(request.at(1), body);
             // Only already-authorized updates can reach the durable creator preferences.
             if (request.at(1) == "/v1/sync" && outcome.first == 200
                 && body.value("roomOptions").isObject() && outcome.second.value("roomOwner").toBool()) {
-                QSettings().setValue(QStringLiteral("deviceHost/roomOptions"), protocol_->roomOptions().toVariantMap());
+                QSettings().setValue(roomSetting(roomName) + QStringLiteral("roomOptions"),
+                    hosted->protocol->roomOptions().toVariantMap());
             }
             response(outcome.first, outcome.second);
         };

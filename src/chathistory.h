@@ -3,6 +3,7 @@
 #include <QPair>
 #include <QMap>
 #include <QString>
+#include <QStringList>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -20,10 +21,14 @@ public:
     QString roomOwnershipProof() const;
     void setRoomOwnershipProof(const QString &proof) const;
     qint64 roomDiscardBefore() const;
-    bool setRoomDiscardBefore(qint64 cursor) const;
+    bool resetRoomDiscardBefore() const;
     QVariantList load(const QString &peerId) const;
     bool save(const QString &peerId, const QString &name, const QVariantList &rows) const;
     bool clear(const QString &peerId) const;
+    bool clearContents(const QString &peerId, const QString &name, const QStringList &discarded,
+                       qint64 roomCursor = -1) const;
+    QStringList discardedIncoming(const QString &peerId) const;
+    static QStringList includeDiscarded(QStringList previous, const QVariantList &rows);
     void archive(const QString &peerId, QVariantMap &row) const;
 
 private:

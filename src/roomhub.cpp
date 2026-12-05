@@ -31,10 +31,13 @@ RoomHub::RoomHub(bool allowLoopbackHttp, bool rememberRooms, QObject *parent)
 
 RelayClient *RoomHub::active() const { return selected_ ? selected_ : idle_; }
 
+int RoomHub::roomCapacity() const { return static_cast<int>(maxRooms); }
+
 QVariantList RoomHub::roomList() const {
     QVariantList list;
     list.reserve(rooms_.size());
     for (const auto &room : rooms_) {
+        if (!room.verified) continue;
         list.append(QVariantMap{
             {QStringLiteral("id"), room.id}, {QStringLiteral("room"), room.name},
             {QStringLiteral("address"), room.base.toString(QUrl::FullyEncoded)},
@@ -79,8 +82,60 @@ bool RoomHub::join(const QUrl &url, const QString &room, const QString &token,
     return joinRemembering(url, room, token, name, {}, {});
 }
 
+bool RoomHub::joinLocalVerified(const QUrl &url, const QString &room, const QString &token,
+                                const QString &name) {
+    if (joining()) return false;
+    const auto base = normalizedBase(url);
+    const bool loopback = allowLoopbackHttp_ && base.scheme() == QStringLiteral("http")
+        && PrivateHost::allowedPort(base.port()) && QHostAddress(base.host()).isLoopback();
+    if ((!PrivateHost::address(base) && !loopback) || !validInvite(room, token)) {
+        setStatus(tr("Enter a trusted local address and a valid room ID and invite key."));
+        return false;
+    }
+    const auto existing = std::find_if(rooms_.cbegin(), rooms_.cend(), [&](const Room &r) {
+        return r.base == base && r.name == room;
+    });
+    if (existing != rooms_.cend()) {
+        if (existing->token != token) {
+            setStatus(tr("That invite key does not match your existing room."));
+            return false;
+        }
+        if (existing->client->state() != QStringLiteral("online")) {
+            existing->client->refresh();
+            setStatus(tr("You already have this room, but its host is not reachable yet. Check the room list for status."));
+            return false;
+        }
+        return activate(existing->id);
+    }
+    return joinRemembering(base, room, token, name, {}, {}, true);
+}
+
+void RoomHub::cancelJoin() {
+    if (!joining()) return;
+    const auto id = std::exchange(pendingJoinId_, {});
+    leave(id);
+    emit joiningChanged();
+}
+
+void RoomHub::finishJoin(bool accepted, const QString &reason) {
+    if (!joining()) return;
+    const auto id = std::exchange(pendingJoinId_, {});
+    const auto it = std::find_if(rooms_.begin(), rooms_.end(), [&](const Room &r) { return r.id == id; });
+    if (accepted && it != rooms_.end()) {
+        it->verified = true;
+        activate(id);
+        saveRooms();
+    } else {
+        leave(id);
+        setStatus(reason);
+        accepted = false;
+    }
+    emit joiningChanged();
+    emit joinFinished(accepted);
+}
+
 bool RoomHub::joinRemembering(const QUrl &url, const QString &room, const QString &token,
-                              const QString &name, const QString &storedId, const QString &title) {
+                              const QString &name, const QString &storedId, const QString &title, bool verify) {
     const auto base = normalizedBase(url);
     if (base.isEmpty() || !validInvite(room, token)) {
         setStatus(tr("Enter a valid server address, room ID, and invite key."));
@@ -119,7 +174,7 @@ bool RoomHub::joinRemembering(const QUrl &url, const QString &room, const QStrin
         return false;
     }
     const auto id = storedId.isEmpty() ? QUuid::createUuid().toString(QUuid::WithoutBraces) : storedId;
-    rooms_.append(Room{id, base, room, token, client, 0, title.left(64)});
+    rooms_.append(Room{id, base, room, token, client, 0, title.left(64), !verify});
     connect(client, &RelayClient::roomInfoChanged, this, [this, id, client] {
         auto item = std::find_if(rooms_.begin(), rooms_.end(), [client](const Room &r) { return r.client == client; });
         if (item != rooms_.end() && client->roomChatSupported() && item->lastTitle != client->roomTitle()) {
@@ -130,11 +185,25 @@ bool RoomHub::joinRemembering(const QUrl &url, const QString &room, const QStrin
         emit roomListChanged();
     });
     connect(client, &RelayClient::stateChanged, this, [this, client, id, room] {
+        if (pendingJoinId_ == id) {
+            const auto state = client->state();
+            if (state == QStringLiteral("online")) {
+                finishJoin(client->roomChatSupported(), tr("This server did not confirm a local room."));
+            } else if (state == QStringLiteral("rejected")) {
+                finishJoin(false, tr("The host did not accept this room or invite key."));
+            } else if (state == QStringLiteral("offline") || state == QStringLiteral("retrying")) {
+                const auto notice = client->statusText();
+                finishJoin(false, notice == RelayClient::tr("This local room no longer exists on that host.")
+                    ? notice : tr("Could not reach the local room host. Check that it is online and on the same network."));
+            }
+            return;
+        }
         emit roomListChanged();
         emit connectionChanged(id, room, client->state());
     });
     connect(client, &RelayClient::incomingMessage, this, [this, client, id, room](
                 const QString &senderName, const QString &kind) {
+        if (pendingJoinId_ == id) return;
         if (viewedRoom_ != id) {
             auto entry = std::find_if(rooms_.begin(), rooms_.end(),
                                       [client](const Room &r) { return r.client == client; });
@@ -155,7 +224,15 @@ bool RoomHub::joinRemembering(const QUrl &url, const QString &room, const QStrin
     connect(client, &RelayClient::groupCallStarted, this, [this, id, room] {
         emit groupCallStarted(id, room);
     });
-    if (!restoring_) {
+    if (verify) {
+        pendingJoinId_ = id;
+        setStatus(tr("Checking the local room…"));
+        emit joiningChanged();
+        QTimer::singleShot(10000, this, [this, id] {
+            if (pendingJoinId_ == id)
+                finishJoin(false, tr("The local host did not answer in time. Check the address and the host’s connection."));
+        });
+    } else if (!restoring_) {
         activate(id);
         saveRooms();
     } else {
@@ -168,7 +245,7 @@ void RoomHub::saveRooms() const {
     if (!rememberRooms_ || restoring_) return;
     QVariantList list;
     for (const auto &room : rooms_)
-        list.append(QVariantMap{{"id", room.id}, {"address", room.base.toString(QUrl::FullyEncoded)},
+        if (room.verified) list.append(QVariantMap{{"id", room.id}, {"address", room.base.toString(QUrl::FullyEncoded)},
             {"room", room.name}, {"key", room.token}, {"title", room.lastTitle}});
     // Per-user OS settings only; never export or add room credentials to message or notification data.
     QSettings settings;
@@ -217,7 +294,7 @@ void RoomHub::setViewedRoom(const QString &roomId) {
 bool RoomHub::activate(const QString &roomId) {
     auto it = std::find_if(rooms_.begin(), rooms_.end(),
                                  [&](const Room &r) { return r.id == roomId; });
-    if (it == rooms_.end()) return false;
+    if (it == rooms_.end() || !it->verified) return false;
     setStatus({});
     if (selected_ != it->client) {
         clearInvite();
@@ -240,9 +317,10 @@ bool RoomHub::leave(const QString &roomId) {
     rooms_.erase(it);
     if (revealedId_ == roomId) clearInvite();
     if (selected_ == client) {
-        selected_ = rooms_.isEmpty() ? nullptr : rooms_.constLast().client;
+        const auto next = std::find_if(rooms_.rbegin(), rooms_.rend(), [](const Room &r) { return r.verified; });
+        selected_ = next == rooms_.rend() ? nullptr : next->client;
         if (selected_) {
-            rooms_.last().unread = 0;
+            next->unread = 0;
             selected_->setInteractive(true);
         }
         emit activeChanged();
@@ -257,6 +335,7 @@ bool RoomHub::leave(const QString &roomId) {
 }
 
 void RoomHub::leaveAll() {
+    cancelJoin();
     if (createReply_) {
         auto *reply = createReply_.data();
         createReply_.clear();
@@ -310,7 +389,7 @@ bool RoomHub::showInvite(const QString &roomId) {
     const auto id = roomId.isEmpty() ? roomFor(active()) : roomId;
     const auto it = std::find_if(rooms_.cbegin(), rooms_.cend(),
                                  [&](const Room &room) { return room.id == id; });
-    if (it == rooms_.cend() || it->client->state() == QStringLiteral("rejected")) {
+    if (it == rooms_.cend() || !it->verified || it->client->state() == QStringLiteral("rejected")) {
         clearInvite();
         return false;
     }

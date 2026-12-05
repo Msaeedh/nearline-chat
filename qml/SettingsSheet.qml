@@ -21,7 +21,7 @@ Popup {
     property bool attempted: false
     property string feedback: ""
     property bool feedbackIsError: false
-    readonly property bool wide: width >= 610 && !roomEntry
+    readonly property bool wide: width >= 610
     readonly property bool phone: Qt.platform.os === "android" || Qt.platform.os === "ios"
     readonly property bool light: prefs.themeMode === "light"
     readonly property bool hacker: prefs.themeMode === "hacker"
@@ -41,9 +41,11 @@ Popup {
     property string profileNameError: ""
     property string profilePhotoError: ""
     property string profileFeedback: ""
-    readonly property var hostedMembership: host && host.active ? roomHub.roomList.find(function(room) {
-        return room.address === sheet.host.address && room.room === sheet.host.room
-    }) || null : null
+    function hostedMembership(name) {
+        return host && host.active ? roomHub.roomList.find(function(room) {
+            return room.address === sheet.host.address && room.room === name
+        }) || null : null
+    }
     readonly property var categories: [
         {title: "Appearance", detail: "Theme and palette", test: "appearanceSettingsTab"},
         {title: "Connection", detail: "Join or host a room", test: "connectionSettingsTab"},
@@ -53,7 +55,7 @@ Popup {
     ]
 
     objectName: "settingsSheet"
-    width: Math.min(roomEntry ? 540 : 780, appWindow.width - 22)
+    width: Math.min(780, appWindow.width - 22)
     height: Math.max(168, Math.min(category === 1 ? 655 : category === 4 ? 630 : 510,
                                    appWindow.height - appWindow.keyboardLift - 24))
     padding: wide ? 20 : 13
@@ -65,6 +67,7 @@ Popup {
     background: Rectangle { radius: 21; color: sheet.surface; border.color: sheet.line }
     Overlay.modal: Rectangle { color: sheet.light ? "#66334036" : "#aa060b08" }
     onClosed: {
+        if (roomHub.joining) roomHub.cancelJoin()
         relayKey.clear()
         pastedInvite.clear()
         if (category === 4) prefs.beginProfileEdit()
@@ -148,6 +151,7 @@ Popup {
         open()
     }
     function openConnectionPage(page) {
+        if (connectionPage === "join" && page !== "join" && roomHub.joining) roomHub.cancelJoin()
         clearValidation()
         connectionPage = page
         if (page === "host" && host) host.refreshNetworks()
@@ -207,10 +211,29 @@ Popup {
         if (!validAddressForJoin(relayUrl.text.trim())) { relayUrl.forceActiveFocus(); return }
         if (!/^[A-Za-z0-9_-]{1,64}$/.test(relayRoom.text.trim())) { relayRoom.forceActiveFocus(); return }
         if (!/^[A-Za-z0-9_-]{32,128}$/.test(relayKey.text.trim())) { relayKey.forceActiveFocus(); return }
-        if (appWindow.joinSettingsRoom(relayUrl.text.trim(), relayRoom.text.trim(), relayKey.text.trim())) close()
-        else if (opened) {
+        if (roomHub.joining) return
+        if (appWindow.joinSettingsRoom(relayUrl.text.trim(), relayRoom.text.trim(), relayKey.text.trim())) {
+            if (!roomHub.joining) {
+                if (appWindow.finishSettingsJoin()) close()
+                return
+            }
+            feedbackIsError = false
+            feedback = "Checking the room and invite…"
+        } else if (opened) {
             feedbackIsError = true
             feedback = roomHub.statusText || "Could not join this room. Check the address and invite key."
+        }
+    }
+    Connections {
+        target: sheet.roomHub
+        function onJoinFinished(ok) {
+            if (!sheet.opened || sheet.connectionPage !== "join") return
+            if (ok) {
+                if (sheet.appWindow.finishSettingsJoin()) sheet.close()
+            } else {
+                sheet.feedbackIsError = true
+                sheet.feedback = sheet.roomHub.statusText || "Could not join this room. Check the address and invite key."
+            }
         }
     }
     function createOnRelay() {
@@ -222,6 +245,10 @@ Popup {
             feedback = ""
         }
     }
+    function activeHostIp() {
+        const match = host && host.active ? /^http:\/\/([0-9.]+):\d+$/.exec(String(host.address)) : null
+        return match ? match[1] : ""
+    }
     function startHosting() {
         attempted = true
         const name = hostRoom.text.trim()
@@ -231,25 +258,37 @@ Popup {
             feedback = "Device hosting is not available here."
             return
         }
-        if (!hostAddress.currentText.length) {
+        const selectedAddress = host.active ? activeHostIp() : hostAddress.currentText
+        if (!selectedAddress.length) {
             feedbackIsError = true
             feedback = "Connect to a trusted Wi‑Fi or private network and refresh the list."
             return
         }
+        const localRoomKnown = roomHub.roomList.some(function(entry) {
+            return entry.deviceHosted && entry.room === name
+                && String(entry.address).startsWith("http://" + selectedAddress + ":")
+        })
+        if (roomHub.roomList.length >= roomHub.roomCapacity && !localRoomKnown) {
+            feedbackIsError = true
+            feedback = "Leave a joined room before hosting another."
+            return
+        }
         if (!appWindow.canNavigateCall()) return
-        if (!host.start(name, hostAddress.currentText)) {
+        if (!host.start(name, selectedAddress)) {
             feedbackIsError = true
             feedback = host.error || "Nearline couldn’t start a server on this device."
         } else {
             feedbackIsError = false
             feedback = ""
+            hostRoom.clear()
+            attempted = false
             appWindow.chooseNetwork(true)
             Qt.inputMethod.hide()
         }
     }
     function navigateBack() {
-        if (roomEntry) close()
-        else if (category === 1 && connectionPage !== "main") openConnectionPage("main")
+        if (category === 1 && connectionPage !== "main") openConnectionPage("main")
+        else if (roomEntry) close()
         else { category = -1; clearValidation(); resetScroll() }
     }
 
@@ -439,6 +478,32 @@ Popup {
         }
     }
 
+    Popup {
+        id: quitPrompt
+        objectName: "quitNearlineConfirm"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        focus: true
+        width: Math.min(sheet.width - 18, 390)
+        padding: 18
+        background: Rectangle { radius: 15; color: sheet.surface; border.color: sheet.line }
+        contentItem: ColumnLayout {
+            spacing: 10
+            Title { text: "Quit Nearline?" }
+            Helper { text: "This closes Nearline and stops background delivery and any rooms you’re hosting." }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                Action { text: "Cancel"; onClicked: quitPrompt.close() }
+                EmAction {
+                    objectName: "confirmQuitNearline"
+                    text: "Quit"
+                    onClicked: quitNearlineAction.trigger()
+                }
+            }
+        }
+    }
+
     contentItem: ColumnLayout {
         spacing: 12
         RowLayout {
@@ -456,6 +521,13 @@ Popup {
                 spacing: 2
                 Eyebrow { text: sheet.roomEntry ? "NEARLINE ROOMS" : "MAKE NEARLINE YOURS" }
                 Title { text: sheet.roomEntry ? "Room setup" : !sheet.wide && sheet.category >= 0 ? sheet.categories[sheet.category].title : "Settings" }
+            }
+            Action {
+                visible: !sheet.roomEntry
+                text: "Quit"
+                objectName: "quitNearlineSettings"
+                Accessible.name: "Quit Nearline and stop background activity"
+                onClicked: quitPrompt.open()
             }
             Action { text: "Done"; objectName: "closeSettings"; onClicked: sheet.close() }
         }
@@ -519,12 +591,33 @@ Popup {
                         visible: sheet.category === 1 && sheet.connectionPage === "main"
                         spacing: 10
                         Eyebrow { text: "CONNECTION" }
-                        Helper { text: "Use Rooms to join, create or manage local and Internet rooms." }
+                        Helper { text: "Join someone else’s room, host on your own device, or create a room on an existing relay." }
+                        Eyebrow { text: "LOCAL ROOMS" }
                         Destination {
-                            objectName: "openRoomsFromSettings"
-                            text: "Open Rooms"
-                            detail: "Open the room list, enter an invite, or create a room."
-                            onClicked: if (sheet.appWindow.openRooms()) sheet.close()
+                            objectName: "settingsJoinLocalRoom"
+                            text: "Join local room"
+                            detail: "Use an invite from someone on the same trusted network."
+                            onClicked: { sheet.joinNetwork = "local"; sheet.openConnectionPage("join") }
+                        }
+                        Destination {
+                            objectName: "settingsHostLocalRoom"
+                            text: "Host local room"
+                            detail: "Host a private room on this phone or computer."
+                            onClicked: sheet.openConnectionPage("host")
+                        }
+                        Rule {}
+                        Eyebrow { text: "INTERNET ROOMS" }
+                        Destination {
+                            objectName: "settingsJoinInternetRoom"
+                            text: "Join Internet room"
+                            detail: "Connect with a private invite on a compatible HTTPS relay."
+                            onClicked: { sheet.joinNetwork = "internet"; sheet.openConnectionPage("join") }
+                        }
+                        Destination {
+                            objectName: "settingsCreateInternetRoom"
+                            text: "Create Internet room"
+                            detail: "Use an existing HTTPS relay that allows room creation."
+                            onClicked: sheet.openConnectionPage("relay")
                         }
                         Rule { visible: sheet.roomHub.roomList.length > 0 }
                         Eyebrow { text: "JOINED ROOMS"; visible: sheet.roomHub.roomList.length > 0 }
@@ -676,7 +769,8 @@ Popup {
                             color: sheet.feedbackIsError ? sheet.red : sheet.titleInk
                         }
                         EmAction {
-                            text: "Join room"
+                            text: sheet.roomHub.joining ? "Checking invite…" : "Join room"
+                            enabled: !sheet.roomHub.joining
                             objectName: "joinRelayButton"
                             Layout.fillWidth: true
                             onClicked: sheet.joinRoom()
@@ -692,7 +786,6 @@ Popup {
                         Title { text: "Host local room" }
                         Helper { text: "Host on this device for people on the same trusted Wi‑Fi or private network. The room goes offline when the host device is unreachable." }
                         ColumnLayout {
-                            visible: !sheet.host || !sheet.host.active
                             Layout.fillWidth: true
                             CopyText { text: "Room name" }
                             Input {
@@ -723,7 +816,8 @@ Popup {
                                     palette.highlight: sheet.highlight
                                     palette.highlightedText: sheet.highlightInk
                                     implicitHeight: 44
-                                    displayText: count ? currentText : "No private network found"
+                                    enabled: !sheet.host || !sheet.host.active
+                                    displayText: sheet.host && sheet.host.active ? sheet.activeHostIp() : (count ? currentText : "No private network found")
                                     indicator: Item {
                                         objectName: "privateNetworkChevron"
                                         width: 15
@@ -769,11 +863,11 @@ Popup {
                             visible: !!sheet.host && sheet.host.active
                             Layout.fillWidth: true
                             CopyText {
-                                text: sheet.host && sheet.host.error ? "Host offline" : "Server online"
-                                color: sheet.host && sheet.host.error ? sheet.red : sheet.titleInk
+                                text: sheet.host && !sheet.host.online ? "Host offline" : "Server online"
+                                color: sheet.host && !sheet.host.online ? sheet.red : sheet.titleInk
                                 font.weight: Font.DemiBold
                             }
-                            ErrorLine { text: sheet.host && sheet.host.active ? sheet.host.error : "" }
+                            ErrorLine { text: sheet.host && sheet.host.active && !sheet.host.online ? sheet.host.error : "" }
                             Helper { text: sheet.host && sheet.host.active ? sheet.host.address.toString() : "" }
                             Helper {
                                 visible: !!sheet.host && sheet.host.active
@@ -788,21 +882,32 @@ Popup {
                                       : Qt.platform.os === "ios" ? "Keep Nearline open and connected. Hosting pauses when this app goes to the background."
                                       : "Keep this computer on and connected. Minimize Nearline to leave it running. Quitting takes the room offline."
                             }
-                            Action {
-                                text: "Share private invite"
-                                Layout.fillWidth: true
-                                enabled: !!sheet.hostedMembership
-                                onClicked: if (sheet.roomHub.showInvite(sheet.hostedMembership.id)) sheet.close()
-                            }
-                            Helper {
-                                visible: !sheet.hostedMembership
-                                text: "If you've joined too many rooms, leave one and restart this server to join and share it."
-                            }
-                            Action {
-                                text: "Stop server"
-                                objectName: "stopHostedRoomButton"
-                                Layout.fillWidth: true
-                                onClicked: { sheet.host.stop(); sheet.clearValidation() }
+                            Repeater {
+                                model: sheet.host ? sheet.host.roomNames : []
+                                delegate: ColumnLayout {
+                                    id: hostedRow
+                                    required property string modelData
+                                    readonly property var membership: sheet.hostedMembership(modelData)
+                                    Layout.fillWidth: true
+                                    CopyText { text: hostedRow.modelData; font.weight: Font.DemiBold }
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Action {
+                                            text: "Private invite"
+                                            Accessible.name: "Show invite for " + hostedRow.modelData
+                                            enabled: !!hostedRow.membership
+                                            onClicked: if (sheet.roomHub.showInvite(hostedRow.membership.id)) sheet.close()
+                                        }
+                                        Action {
+                                            text: "Stop room"
+                                            Accessible.name: "Stop hosting " + hostedRow.modelData
+                                            onClicked: {
+                                                sheet.host.stopRoom(hostedRow.modelData)
+                                                sheet.clearValidation()
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                         Helper { text: "For friends outside your private network, use an HTTPS relay. Do not expose a device-hosted server directly to the internet." }

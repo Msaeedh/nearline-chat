@@ -15,14 +15,14 @@ if (Test-Path $stage) { throw 'Use a fresh build directory or remove the previou
 
 & cmake -S $root -B $build -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_PREFIX_PATH=$qt" -DBUILD_TESTING=ON
 if ($LASTEXITCODE) { throw 'Configure failed' }
-& cmake --build $build --config Release --target NearlineChat NearlinePeerTest NearlineChatHistoryTest NearlineDeviceProtocolTest NearlineDeviceHostTest NearlineReactionPickerTest --parallel
+& cmake --build $build --config Release --target NearlineChat NearlinePeerTest NearlineChatHistoryTest NearlineDeviceProtocolTest NearlineDeviceHostTest NearlineReactionPickerTest NearlineChatScrollTest --parallel
 if ($LASTEXITCODE) { throw 'Build failed' }
 $testPath = $env:PATH
 $testStderr = $env:QT_FORCE_STDERR_LOGGING
 try {
     $env:PATH = "$(Join-Path $qt 'bin');$testPath"
     $env:QT_FORCE_STDERR_LOGGING = '1'
-    & ctest --test-dir $build -C Release --output-on-failure -R '^nearline-(peer-exchange|peer-one-way-discovery|chat-history|device-protocol|device-host-reconnect|qml-reaction-picker)$'
+    & ctest --test-dir $build -C Release --output-on-failure -R '^nearline-(peer-exchange|peer-one-way-discovery|chat-history|device-protocol|device-host-reconnect|qml-reaction-picker|qml-chat-scroll|qml-room-workspace|qml-quit-session|desktop-activation)$'
     if ($LASTEXITCODE) { throw 'Nearby messaging, room protocol, or history regression check failed' }
 } finally {
     $env:PATH = $testPath

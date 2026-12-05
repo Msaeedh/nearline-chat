@@ -261,6 +261,17 @@ int main(int argc, char **argv) {
     CHECK(until([&] { return message(a,3).value("kind").toString() == "voice"
         && message(*b,3).value("delivery").toString() == "sent"; }));
     CHECK(message(a,3).value("data").toString() == voice);
+    const auto voiceId = message(a, 3).value("messageId").toString();
+    const auto fileId = message(*b, 2).value("messageId").toString();
+    CHECK(message(*b, 3).value("delivery") == "sent" && !message(*b, 3).contains("seenBy"));
+    a.notifyRead(voiceId);
+    b->notifyRead(fileId);
+    CHECK(until([&] { return message(*b, 3).value("delivery") == "read"
+        && message(a, 2).value("delivery") == "read"; }));
+    CHECK(a.react(voiceId, "🎉") && b->react(fileId, "❤️"));
+    CHECK(until([&] { return message(*b, 3).value("peerReaction") == "🎉"
+        && message(a, 2).value("peerReaction") == "❤️"; }));
+
 
     a.setActive(false);
     CHECK(!a.active() && a.discoveryPort() == 0 && !a.send("LAN paused"));

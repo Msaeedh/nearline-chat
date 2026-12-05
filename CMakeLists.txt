@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(NearlineChat VERSION 0.6.4 LANGUAGES CXX)
+project(NearlineChat VERSION 0.6.5 LANGUAGES CXX)
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network Multimedia QuickDialogs2)
 qt_standard_project_setup(REQUIRES 6.8)
@@ -96,6 +96,9 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
     endif()
     add_test(NAME nearline-peer-exchange COMMAND NearlinePeerTest)
     add_test(NAME nearline-peer-one-way-discovery COMMAND NearlinePeerTest --one-way-beacon)
+    add_test(NAME nearline-qml-quit-session COMMAND NearlineChat --smoke --quit-preview)
+    set_tests_properties(nearline-qml-quit-session PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 15)
     add_test(NAME nearline-qml-window COMMAND NearlineChat --smoke)
     add_executable(NearlineReactionPickerTest tests/reactionpicker_test.cpp)
     target_link_libraries(NearlineReactionPickerTest PRIVATE Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2)
@@ -103,9 +106,19 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
         target_compile_options(NearlineReactionPickerTest PRIVATE /utf-8)
     endif()
     qt_add_resources(NearlineReactionPickerTest nearline_reaction_test_qml PREFIX "/nearline" FILES
-        tests/ReactionPickerFixture.qml qml/MessageInteractions.qml qml/ReactionPicker.qml qml/NLButton.qml)
+        tests/ReactionPickerFixture.qml qml/MessageInteractions.qml qml/MessageMenuTrigger.qml qml/ReactionPicker.qml qml/VoiceNoteControls.qml qml/NLButton.qml)
     add_test(NAME nearline-qml-reaction-picker COMMAND NearlineReactionPickerTest)
     set_tests_properties(nearline-qml-reaction-picker PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 15)
+    add_executable(NearlineChatScrollTest tests/chathistoryscroll_test.cpp)
+    target_link_libraries(NearlineChatScrollTest PRIVATE Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2)
+    if(MSVC)
+        target_compile_options(NearlineChatScrollTest PRIVATE /utf-8)
+    endif()
+    qt_add_resources(NearlineChatScrollTest nearline_chat_scroll_test_qml PREFIX "/nearline" FILES
+        tests/ChatHistoryScrollFixture.qml qml/ChatHistoryScroll.qml qml/NLButton.qml)
+    add_test(NAME nearline-qml-chat-scroll COMMAND NearlineChatScrollTest)
+    set_tests_properties(nearline-qml-chat-scroll PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 15)
     add_test(NAME nearline-qml-room-workspace COMMAND NearlineChat --smoke --room-preview)
     set_tests_properties(nearline-qml-room-workspace PROPERTIES
@@ -125,6 +138,9 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
     set_tests_properties(nearline-qr-invite PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 20)
     find_package(Python3 3.10 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
+        add_test(NAME nearline-desktop-activation COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/desktop_activation_test.py" "$<TARGET_FILE:NearlineChat>")
+        set_tests_properties(nearline-desktop-activation PROPERTIES TIMEOUT 55 SKIP_RETURN_CODE 77)
         add_executable(NearlineRelayTest tests/relayclient_test.cpp)
         target_link_libraries(NearlineRelayTest PRIVATE nearline-network)
         if(MSVC)

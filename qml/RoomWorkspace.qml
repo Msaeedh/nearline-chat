@@ -35,7 +35,7 @@ Item {
     signal dmRequested(string peerId)
     signal avatarRequested(var peer)
     signal inviteRequested(string roomId)
-    signal leaveRequested(string roomId, string roomName)
+    signal leaveRequested(string roomId, string roomName, bool alreadyConfirmed)
     signal profileRequested()
     onRoomIdChanged: {
         pendingRoomSend = ""
@@ -169,22 +169,12 @@ Item {
             }
             Pill {
                 id: inviteOrJoin
-                text: view.inRoom ? "Invite" : "Join / new"
+                text: view.inRoom ? "Invite" : "Join / Create"
                 objectName: "roomWorkspaceInviteOrJoin"
                 emphatic: true
                 enabled: !view.inRoom || view.current.state !== "rejected"
                 Accessible.name: view.inRoom ? "Invite to this room" : "Join or create a room"
-                onClicked: view.inRoom ? view.inviteRequested(view.roomId) : roomEntryMenu.open()
-                Menu {
-                    id: roomEntryMenu
-                    y: inviteOrJoin.height + 5
-                    x: Math.min(0, inviteOrJoin.width - width)
-                    MenuItem { text: "Join local room"; onTriggered: view.connectRequested("joinLocal") }
-                    MenuItem { text: "Join Internet room"; onTriggered: view.connectRequested("joinInternet") }
-                    MenuSeparator {}
-                    MenuItem { text: "Host local room"; onTriggered: view.connectRequested("host") }
-                    MenuItem { text: "Create Internet room"; onTriggered: view.connectRequested("relay") }
-                }
+                onClicked: view.inRoom ? view.inviteRequested(view.roomId) : view.connectRequested("main")
             }
         }
 
@@ -369,13 +359,11 @@ Item {
                 objectName: "roomChatTimeline"
                 anchors.fill: parent
                 visible: view.inRoom && !view.showingPeople
-                model: view.relay.roomMessages
+                model: roomHistoryScroll.displayedRows
                 clip: true
                 spacing: 7
+                bottomMargin: 58
                 boundsBehavior: Flickable.StopAtBounds
-                onCountChanged: {
-                    if (!roomAutoscroll.scrolling && (atYEnd || count < 2)) Qt.callLater(positionViewAtEnd)
-                }
                 ScrollBar.vertical: ScrollBar {}
                 delegate: Item {
                     id: message
@@ -401,8 +389,11 @@ Item {
                             Quiet {
                                 text: (message.modelData.outgoing ? "You" : (message.modelData.senderName || "Room member"))
                                     + ((view.prefs.showMessageTime !== false && message.modelData.time) ? "  ·  " + message.modelData.time : "")
-                                    + (message.modelData.outgoing && message.modelData.delivery === "sending" ? "  ·  Sending…"
-                                       : message.modelData.outgoing && message.modelData.delivery === "failed" ? "  ·  Not sent" : "")
+                                    + (message.modelData.outgoing && view.app.formattedDelivery(message.modelData, false)
+                                       ? "  ·  " + view.app.formattedDelivery(message.modelData, false) : "")
+                                Accessible.name: (message.modelData.outgoing ? "You" : (message.modelData.senderName || "Room member"))
+                                    + (message.modelData.outgoing && view.app.formattedDelivery(message.modelData, true)
+                                       ? " · " + view.app.formattedDelivery(message.modelData, true) : "")
                                 Layout.fillWidth: true
                                 color: view.app.accent
                             }
@@ -422,27 +413,44 @@ Item {
                                 note: message.modelData.kind === "room-voice"
                                       ? Object.assign({}, message.modelData, {kind: "voice"}) : message.modelData
                                 playbackId: "room-note:" + view.roomId + ":" + message.modelData.messageId
+                                onMenuRequested: roomMessageMenu.openCentered()
                             }
                             MessageInteractions {
                                 Layout.fillWidth: true
                                 app: view.app
                                 message: message.modelData
-                                reactionEntry: message.modelData.kind === "room-text" && !!message.modelData.messageId
-                                onReactionRequested: view.app.openMessageReaction(true, message.modelData.messageId)
                             }
                         }
+                    }
+                    MessageMenuTrigger {
+                        id: roomMessageMenu
+                        focusColor: view.app.accent
+                        anchors.fill: bubble
+                        messageId: message.modelData.messageId || ""
+                        onMenuRequested: (messageId, position) => view.app.openMessageMenu(true, messageId, position)
                     }
                     ChatReadTracker {
                         viewport: timeline
                         row: message
                         messageId: message.modelData.messageId || ""
-                        eligible: message.modelData.kind === "room-text" && !message.modelData.outgoing
+                        eligible: !message.modelData.outgoing
                                   && view.app.active && !view.showingPeople
                                   && !options.opened && !confirmDelete.opened && view.app.messageViewingAllowed
                                   && !!view.relay.messageActivitySupported && view.relay.state === "online"
                         onViewed: view.relay.markMessageSeen(messageId, true)
                     }
                 }
+            }
+            ChatHistoryScroll {
+                id: roomHistoryScroll
+                history: timeline
+                conversation: view.roomId
+                rows: view.relay.roomMessages
+                base: view.app.raised
+                ink: view.app.accent
+                stroke: view.app.divider
+                focusColor: view.app.accent
+                onClicked: roomAutoscroll.stop()
             }
             ChatAutoscroll {
                 id: roomAutoscroll
@@ -543,18 +551,23 @@ Item {
 
     Popup {
         id: confirmDelete
+        property string requestedRoom: ""
+        property bool leaveAfter: false
         modal: true
         focus: true
         anchors.centerIn: Overlay.overlay
         width: Math.min(view.width - 22, 370)
-        height: 162
+        implicitHeight: confirmDeleteContent.implicitHeight + 2 * padding
         padding: 14
         background: Rectangle { radius: 15; color: view.app.sidebar; border.color: view.app.divider }
         contentItem: ColumnLayout {
-            spacing: 7
-            Ink { text: "Delete local room chat?"; font.pixelSize: 17; font.weight: Font.DemiBold; Layout.fillWidth: true }
+            id: confirmDeleteContent
+            spacing: 9
+            Ink { text: confirmDelete.leaveAfter ? "Delete chat and leave?" : "Clear this room chat?"; font.pixelSize: 17; font.weight: Font.DemiBold; Layout.fillWidth: true }
             Quiet {
-                text: "Clear messages on this device only. This won’t delete the room or other people’s copies."
+                text: confirmDelete.leaveAfter
+                    ? "Remove this room from your list and clear its messages on this device. Other people’s copies and separately saved files are kept."
+                    : "Clear messages on this device only and cancel queued sends. You’ll stay in the room. Other people’s copies and separately saved files are kept."
                 wrapMode: Text.Wrap
                 Layout.fillWidth: true
             }
@@ -564,14 +577,53 @@ Item {
                 Item { Layout.fillWidth: true }
                 Pill { text: "Cancel"; onClicked: confirmDelete.close() }
                 Pill {
-                    text: "Delete"
+                    text: confirmDelete.leaveAfter ? "Delete and leave" : "Clear chat"
                     emphatic: true
                     onClicked: {
-                        if (!view.relay.deleteRoomChat()) view.sendNotice = "Could not delete the local room history."
+                        const room = confirmDelete.requestedRoom
+                        const leave = confirmDelete.leaveAfter
                         confirmDelete.close()
+                        if (!view.inRoom || view.roomId !== room || (leave && !view.app.canNavigateCall())) return
+                        if (attachments.playbackKey !== "@draft") attachments.clearPlayback()
+                        if (!view.relay.clearRoomChat()) {
+                            view.sendNotice = "Could not clear local room history."
+                            return
+                        }
+                        if (leave) view.leaveRequested(room, view.roomName, true)
                     }
                 }
             }
+        }
+    }
+
+    component RoomCheck: CheckBox {
+        id: check
+        Layout.fillWidth: true
+        implicitHeight: Math.max(44, contentItem.implicitHeight + 10)
+        spacing: 10
+        indicator: Rectangle {
+            width: 23
+            height: 23
+            radius: 5
+            x: check.leftPadding
+            y: Math.round((check.height - height) / 2)
+            color: check.checked ? view.app.accent : view.app.raised
+            border.width: check.visualFocus ? 2 : 1
+            border.color: view.app.accent
+            Text {
+                anchors.centerIn: parent
+                text: "✓"
+                visible: check.checked
+                color: view.app.accentInk
+                font.pixelSize: 17
+                font.bold: true
+            }
+        }
+        contentItem: Ink {
+            text: check.text
+            leftPadding: check.indicator.width + check.spacing
+            verticalAlignment: Text.AlignVCenter
+            wrapMode: Text.Wrap
         }
     }
 
@@ -600,19 +652,17 @@ Item {
             }
             TextField { id: titleField; visible: view.relay.roomOwner; Layout.fillWidth: true; maximumLength: 64; placeholderText: "Display name"; color: view.app.ink; placeholderTextColor: view.app.hint; background: Rectangle { color: view.app.raised; radius: 8; border.color: view.app.divider } }
             TextField { id: descField; visible: view.relay.roomOwner; Layout.fillWidth: true; maximumLength: 250; placeholderText: "Room description"; color: view.app.ink; placeholderTextColor: view.app.hint; background: Rectangle { color: view.app.raised; radius: 8; border.color: view.app.divider } }
-            CheckBox {
+            RoomCheck {
                 id: voiceNotesOption
+                objectName: "roomVoiceNotesCheck"
                 visible: view.relay.roomOwner
                 text: "Allow voice notes in room chat"
-                palette.text: view.app.ink
-                palette.highlight: view.app.accent
             }
-            CheckBox {
+            RoomCheck {
                 id: groupCallsOption
+                objectName: "roomGroupCallsCheck"
                 visible: view.relay.roomOwner
                 text: "Allow group voice calls"
-                palette.text: view.app.ink
-                palette.highlight: view.app.accent
             }
             Pill {
                 visible: view.relay.roomOwner
@@ -624,9 +674,29 @@ Item {
                                                             voiceNotesOption.checked, groupCallsOption.checked))
                                options.close()
             }
-            Pill { visible: view.relay.roomMessages.length > 0; text: "Delete local chat"; Layout.fillWidth: true; onClicked: { options.close(); confirmDelete.open() } }
-            Pill { text: "Leave room"; Layout.fillWidth: true; onClicked: { options.close(); view.leaveRequested(view.roomId, view.roomName) } }
-            Pill { text: "Done"; Layout.fillWidth: true; onClicked: options.close() }
+            Pill {
+                text: "Clear chat…"
+                visible: view.relay.roomMessages.length > 0
+                Layout.fillWidth: true
+                onClicked: {
+                    confirmDelete.requestedRoom = view.roomId
+                    confirmDelete.leaveAfter = false
+                    options.close()
+                    confirmDelete.open()
+                }
+            }
+            Pill {
+                text: "Delete chat and leave…"
+                Layout.fillWidth: true
+                onClicked: {
+                    confirmDelete.requestedRoom = view.roomId
+                    confirmDelete.leaveAfter = true
+                    options.close()
+                    confirmDelete.open()
+                }
+            }
+            Pill { text: "Leave room"; Layout.fillWidth: true; onClicked: { options.close(); view.leaveRequested(view.roomId, view.roomName, false) } }
+            Pill { objectName: "closeRoomOptions"; text: "Done"; Layout.fillWidth: true; onClicked: options.close() }
         }
     }
 }

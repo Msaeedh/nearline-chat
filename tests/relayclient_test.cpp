@@ -154,6 +154,15 @@ int main(int argc, char **argv) {
         if (!right.setMessageReaction(groupId, {}, true) || !await([&] {
             return findMessage(left.roomMessages(), roomText).value("reactions").toList().isEmpty();
         })) return 46;
+        const auto roomClearDraft = QStringLiteral("Cleared before the relay receives it");
+        if (!right.sendRoomText(roomClearDraft) || !right.clearRoomChat()
+            || !right.roomMessages().isEmpty() || right.state() != QStringLiteral("online")
+            || findMessage(left.roomMessages(), roomText).isEmpty()) return 47;
+        const auto afterClear = QStringLiteral("Room still receives new messages");
+        if (!left.sendRoomText(afterClear) || !await([&] {
+            return !findMessage(right.roomMessages(), afterClear).isEmpty();
+        }) || right.roomMessages().size() != 1
+           || !findMessage(left.roomMessages(), roomClearDraft).isEmpty()) return 48;
         stop();
         if (!await([&] { return left.state() == QStringLiteral("retrying")
                                && right.state() == QStringLiteral("retrying"); })) return 13;
@@ -179,6 +188,8 @@ int main(int argc, char **argv) {
                     && contains(left, QStringLiteral("file"), largeName, false, largeData);
             }, 70000)) return 19;
         const auto previousPeer = left.selectedPeerId();
+        if (previousPeer.isEmpty() || !left.clearSelectedChat()
+            || left.selectedPeerId() != previousPeer || !left.messages().isEmpty()) return 49;
         const auto unsent = QStringLiteral("Removed with chat before syncing");
         if (!left.send(unsent) || !left.deleteSelectedChat() || !left.selectedPeerId().isEmpty()
             || !left.messages().isEmpty()) return 22;

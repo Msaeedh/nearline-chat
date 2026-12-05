@@ -75,6 +75,7 @@ public:
     Q_INVOKABLE bool sendPayload(const QVariantMap &payload);
     Q_INVOKABLE void refresh();
     Q_INVOKABLE bool deleteSelectedChat();
+    Q_INVOKABLE bool clearSelectedChat();
 
 signals:
     void activeChanged();
@@ -115,10 +116,12 @@ private:
         quint16 transferPort = 0;
         QByteArray avatarHash;
         QVariantList messages;
+        QStringList discardedIncoming;
+        bool retainedChat = false;
 
         // A live Nearby device is discoverable independently of local chat
         // history. An offline device is listed only if it has a conversation.
-        bool listed() const { return online || !messages.isEmpty(); }
+        bool listed() const { return online || retainedChat || !messages.isEmpty(); }
     };
     QJsonObject discoveryAnnouncement() const;
     QByteArray discoveryStamp() const;

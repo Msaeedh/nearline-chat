@@ -21,6 +21,8 @@ namespace {
 constexpr qint64 maxMetadata = 1024 * 1024;
 constexpr qint64 maxArchive = 1024LL * 1024 * 1024;
 constexpr qsizetype maxRows = 160;
+// Larger than the maximum retained history and relay replay window.
+constexpr qsizetype maxDiscarded = 4096;
 
 QString uuid() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
 bool isUuid(const QString &value) {
@@ -96,16 +98,22 @@ void ChatHistory::setRoomOwnershipProof(const QString &proof) const {
 
 qint64 ChatHistory::roomDiscardBefore() const {
     if (scope_.isEmpty()) return 0;
-    const auto path = QDir(scope_).filePath(QStringLiteral("room-discard.json"));
-    const auto cursor = readObject(path).value(QStringLiteral("through")).toLongLong();
+    const auto index = readObject(QDir(peerDir(QStringLiteral("@room"))).filePath(QStringLiteral("chat.json")));
+    const auto legacy = QDir(scope_).filePath(QStringLiteral("room-discard.json"));
+    const auto cursor = (index.contains("through") ? index : readObject(legacy)).value("through").toLongLong();
     return qBound(qint64(0), cursor, qint64(9007199254740991LL));
 }
 
-bool ChatHistory::setRoomDiscardBefore(qint64 cursor) const {
+bool ChatHistory::resetRoomDiscardBefore() const {
     if (scope_.isEmpty()) return false;
-    const auto path = QDir(scope_).filePath(QStringLiteral("room-discard.json"));
-    if (cursor <= 0) return !QFileInfo::exists(path) || QFile::remove(path);
-    return writeObject(path, {{QStringLiteral("through"), QString::number(cursor)}});
+    const auto path = QDir(peerDir(QStringLiteral("@room"))).filePath(QStringLiteral("chat.json"));
+    auto index = readObject(path);
+    if (index.contains("through")) {
+        index["through"] = QStringLiteral("0");
+        return writeObject(path, index);
+    }
+    const auto legacy = QDir(scope_).filePath(QStringLiteral("room-discard.json"));
+    return !QFileInfo::exists(legacy) || QFile::remove(legacy);
 }
 
 QString ChatHistory::peerDir(const QString &peerId) const {
@@ -122,7 +130,8 @@ QMap<QString, QString> ChatHistory::savedPeers(qsizetype limit) const {
         if (!isUuid(id)) continue;
         const auto object = readObject(QDir(info.absoluteFilePath()).filePath(QStringLiteral("chat.json")));
         const auto name = object.value("name").toString().left(80);
-        if (!name.isEmpty() && !object.value("rows").toList().isEmpty()) result.insert(id, name);
+        if (!name.isEmpty() && (object.value("retained").toBool() || !object.value("rows").toList().isEmpty()))
+            result.insert(id, name);
         if (result.size() >= limit) break;
     }
     return result;
@@ -189,11 +198,57 @@ bool ChatHistory::save(const QString &peerId, const QString &name, const QVarian
         row.remove("canCancel");
         records.push_back(row);
     }
-    if (!writeObject(QDir(directory).filePath(QStringLiteral("chat.json")), {{"name", name.left(80)}, {"rows", records}}))
-        return false;
+    const auto index = QDir(directory).filePath(QStringLiteral("chat.json"));
+    const auto before = readObject(index);
+    QVariantMap after{{"name", name.left(80)}, {"rows", records}};
+    if (before.value("retained").toBool()) {
+        after["retained"] = true;
+        after["discarded"] = before.value("discarded");
+    }
+    if (before.contains("through")) after["through"] = before.value("through");
+    if (!writeObject(index, after)) return false;
     for (const auto &file : QDir(directory).entryList({"*.bin"}, QDir::Files | QDir::NoSymLinks)) {
         if (!referenced.contains(file)) QFile::remove(QDir(directory).filePath(file));
     }
+    return true;
+}
+
+QStringList ChatHistory::discardedIncoming(const QString &peerId) const {
+    const auto directory = peerDir(peerId);
+    if (directory.isEmpty()) return {};
+    return readObject(QDir(directory).filePath(QStringLiteral("chat.json")))
+        .value("discarded").toStringList().mid(0, maxDiscarded);
+}
+
+QStringList ChatHistory::includeDiscarded(QStringList previous, const QVariantList &rows) {
+    QSet<QString> seen(previous.cbegin(), previous.cend());
+    for (const auto &entry : rows) {
+        const auto row = entry.toMap();
+        const auto id = row.value("messageId").toString();
+        if (!row.value("outgoing").toBool() && isUuid(id) && !seen.contains(id)) {
+            seen.insert(id);
+            previous.push_back(id);
+        }
+    }
+    return previous.mid(qMax(qsizetype(0), previous.size() - maxDiscarded));
+}
+
+bool ChatHistory::clearContents(const QString &peerId, const QString &name, const QStringList &discarded,
+                                 qint64 roomCursor) const {
+    const auto directory = peerDir(peerId);
+    if (directory.isEmpty()) return false;
+    const QDir dir(directory);
+    QVariantMap index{{"name", name.left(80)}, {"rows", QVariantList{}},
+                      {"retained", true}, {"discarded", discarded}};
+    // The local room replay cutoff must commit atomically with the emptied
+    // history so a failed clear never advances it independently.
+    if (peerId == QStringLiteral("@room") && roomCursor >= 0)
+        index["through"] = QString::number(roomCursor);
+    if (!writeObject(dir.filePath(QStringLiteral("chat.json")), index)) return false;
+    // Once the index is committed, no cached media is reachable through this
+    // history. A later save retries removing any cache file the OS held open.
+    for (const auto &entry : dir.entryList({"*.bin"}, QDir::Files | QDir::NoSymLinks))
+        QFile::remove(dir.filePath(entry));
     return true;
 }
 
