@@ -43,6 +43,7 @@ public:
     bool playbackSeekable() const;
 
     Q_INVOKABLE QVariantMap prepareFile(const QUrl &url);
+    Q_INVOKABLE QVariantMap prepareFileWithLimit(const QUrl &url, int limit);
     Q_INVOKABLE bool isLocalDropFile(const QUrl &url) const;
     Q_INVOKABLE bool fileStageBlockedByAudio() const { return recording_ || starting_ || permissionPending_; }
     bool microphoneNeedsSettings() const { return microphoneNeedsSettings_; }
@@ -57,6 +58,10 @@ public:
     Q_INVOKABLE void seekPlayback(qint64 milliseconds);
     Q_INVOKABLE void clearPlayback();
     Q_INVOKABLE void dismissStatus();
+    Q_INVOKABLE bool openSavedFile(const QString &name, const QUrl &file) {
+        return file.isLocalFile() && openInViewer({{"name", name}, {"localCopy", file.toLocalFile()}});
+    }
+    Q_INVOKABLE bool openInViewer(const QVariantMap &payload);
     Q_INVOKABLE bool save(const QVariantMap &payload, const QUrl &url);
 signals:
     void stateChanged();
@@ -82,6 +87,8 @@ private:
     QString recordingName_;
     std::unique_ptr<QTemporaryDir> recordingDir_;
     std::unique_ptr<QTemporaryFile> playbackFile_;
+    std::unique_ptr<QTemporaryDir> previewDir_;
+    int stagedPreviews_ = 0;
     QAudioInput *input_ = nullptr;
     QMediaCaptureSession *capture_ = nullptr;
     QMediaRecorder *recorder_ = nullptr;

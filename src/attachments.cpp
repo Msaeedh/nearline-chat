@@ -16,10 +16,17 @@
 #include <QMediaRecorder>
 #include "microphoneaccess.h"
 #include <QSaveFile>
+#include <QDesktopServices>
+#include <QStandardPaths>
+#include <QHash>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
 
 #include <algorithm>
+#ifdef Q_OS_ANDROID
+#include <QJniObject>
+#include <QFuture>
+#endif
 
 namespace {
 constexpr int kVoiceSeconds = 30;
@@ -123,6 +130,16 @@ QVariantMap Attachments::prepareFile(const QUrl &url) {
     }
     notice({});
     return packet("file", originalName(url, path), bytes);
+}
+
+QVariantMap Attachments::prepareFileWithLimit(const QUrl &url, int limit) {
+    if (limit <= 0 || limit > NearlineAttachment::maxBytes) return {};
+    const auto path = filePath(url);
+    const auto bytes = path.isEmpty() ? QByteArray{} : readBounded(path, limit);
+    if (bytes.isEmpty()) return {};
+    auto payload = packet(QStringLiteral("file"), originalName(url, path), bytes);
+    payload.insert(QStringLiteral("size"), bytes.size());
+    return payload;
 }
 
 void Attachments::openMicrophoneSettings() {
@@ -357,6 +374,101 @@ void Attachments::playAs(const QVariantMap &payload, const QString &key) {
     emit playbackChanged();
     player_->setSource(url);
     if (playbackKey_ == key) player_->play();
+}
+
+bool Attachments::openInViewer(const QVariantMap &payload) {
+    const auto name = payload.value("name").toString();
+    const auto suffix = QFileInfo(name).suffix().toLower();
+    static const QHash<QString, QString> types{
+        {"txt","text/plain"}, {"log","text/plain"}, {"csv","text/csv"}, {"pdf","application/pdf"},
+        {"png","image/png"}, {"jpg","image/jpeg"}, {"jpeg","image/jpeg"}, {"gif","image/gif"},
+        {"webp","image/webp"}, {"bmp","image/bmp"}, {"tiff","image/tiff"}, {"tif","image/tiff"},
+        {"mp3","audio/mpeg"}, {"m4a","audio/mp4"}, {"wav","audio/wav"}, {"ogg","audio/ogg"},
+        {"flac","audio/flac"}, {"mp4","video/mp4"}, {"webm","video/webm"}, {"mov","video/quicktime"},
+        {"zip","application/zip"}, {"7z","application/x-7z-compressed"}, {"rar","application/vnd.rar"},
+        {"docx","application/vnd.openxmlformats-officedocument.wordprocessingml.document"},
+        {"xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"},
+        {"pptx","application/vnd.openxmlformats-officedocument.presentationml.presentation"}
+    };
+    const auto mime = types.value(suffix);
+    if (!NearlineAttachment::validName(name) || mime.isEmpty()) {
+        notice(tr("Nearline opens common documents and media. Use Save as for this file type."), 4500);
+        return false;
+    }
+    const auto archive = payload.value("archivePath").toString();
+    auto source = !archive.isEmpty() ? archive : payload.value("localCopy").toString();
+    QFileInfo original(source);
+    if (archive.isEmpty() && payload.contains(QStringLiteral("localSourceModified"))
+        && (original.size() != payload.value(QStringLiteral("localSourceLength")).toLongLong()
+            || original.lastModified().toMSecsSinceEpoch() != payload.value(QStringLiteral("localSourceModified")).toLongLong())) {
+        notice(tr("The original file has moved or changed."), 4500);
+        return false;
+    }
+    source = original.isFile() && !original.isSymLink() ? original.canonicalFilePath() : QString{};
+    bool needsPreview = source.isEmpty();
+#ifdef Q_OS_ANDROID
+    // A native read-only content grant can use archived .bin files as-is.
+    const auto files = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    const auto appFiles = QFileInfo(files).canonicalFilePath();
+    needsPreview = needsPreview || appFiles.isEmpty()
+        || !(source.startsWith(QDir(appFiles).filePath("history-v1") + '/')
+             || source.startsWith(QDir(appFiles).filePath("local-downloads") + '/'));
+#else
+    needsPreview = needsPreview || QFileInfo(source).suffix().compare(suffix, Qt::CaseInsensitive) != 0;
+#endif
+    if (needsPreview) {
+        if (stagedPreviews_ >= 24) {
+            notice(tr("Too many files were opened from temporary copies. Save this file first."), 4500);
+            return false;
+        }
+        if (!previewDir_) {
+            const auto directory = QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation))
+                .filePath(QStringLiteral("open-previews"));
+            if (QDir().mkpath(directory))
+                previewDir_ = std::make_unique<QTemporaryDir>(QDir(directory).filePath(QStringLiteral("session-XXXXXX")));
+        }
+        if (!previewDir_ || !previewDir_->isValid()) {
+            notice(tr("Could not prepare a preview for this file."), 4500);
+            return false;
+        }
+        // Fixed filename stem avoids special shell names, alternate streams and
+        // confusion between the selected viewer and a differently named file.
+        const auto target = previewDir_->filePath(QStringLiteral("Attachment-%1.%2").arg(stagedPreviews_ + 1).arg(suffix));
+        bool materialized = false;
+        if (!source.isEmpty()) {
+            materialized = QFileInfo(source).size() <= NearlineAttachment::maxBytes && QFile::copy(source, target);
+        } else {
+            const auto bytes = NearlineAttachment::decode(payload.value("data").toString());
+            if (!bytes.isEmpty()) {
+                QSaveFile save(target);
+                materialized = save.open(QIODevice::WriteOnly) && save.write(bytes) == bytes.size() && save.commit();
+            }
+        }
+        if (!materialized) {
+            notice(tr("This file is unavailable to open. Try downloading it again or using Save as."), 4500);
+            return false;
+        }
+        ++stagedPreviews_;
+        source = target;
+    }
+#ifdef Q_OS_ANDROID
+    notice({});
+    QNativeInterface::QAndroidApplication::runOnAndroidMainThread([source, name, mime]() -> QVariant {
+        const auto context = QNativeInterface::QAndroidApplication::context();
+        return context.isValid() && QJniObject::callStaticMethod<jboolean>(
+            "com/saeed/nearlinechat/NearlineFilePreview", "open",
+            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z",
+            context.object(), QJniObject::fromString(source).object<jstring>(),
+            QJniObject::fromString(name).object<jstring>(), QJniObject::fromString(mime).object<jstring>());
+    }).then(this, [this](const QVariant &result) {
+        if (!result.toBool()) notice(tr("No app could open this file. You can still use Save as."), 4500);
+    });
+    return true;
+#else
+    const auto launched = QDesktopServices::openUrl(QUrl::fromLocalFile(source));
+    notice(launched ? QString{} : tr("No app could open this file. You can still use Save as."), launched ? 0 : 4500);
+    return launched;
+#endif
 }
 
 bool Attachments::save(const QVariantMap &payload, const QUrl &url) {

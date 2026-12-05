@@ -124,6 +124,32 @@ public final class NearlineActivity extends QtActivity {
         super.onNewIntent(intent);
     }
 
+    @Override
+    public void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (!NearlineDownloadTree.onActivityResult(this, requestCode, resultCode, data))
+            super.onActivityResult(requestCode, resultCode, data);
+    }
+
+    public static boolean openDownloadFolderPicker() {
+        return NearlineDownloadTree.open(resumed.get());
+    }
+
+    public static String takeDownloadFolderSelection() {
+        return NearlineDownloadTree.takeSelection();
+    }
+
+    public static boolean hasDownloadTreeGrant(String uri) {
+        return NearlineDownloadTree.hasGrant(application, uri);
+    }
+
+    public static void releaseDownloadTreeGrant(String uri) {
+        NearlineDownloadTree.releaseGrant(application, uri);
+    }
+
+    public static String exportDownloadToTree(String treeUri, String appPrivateFilePath, String displayName) {
+        return NearlineDownloadTree.export(application, treeUri, appPrivateFilePath, displayName);
+    }
+
     public static String takeOpenedCallRoom() {
         return NearlineNotifications.takeOpenedCallRoom();
     }
@@ -163,6 +189,42 @@ public final class NearlineActivity extends QtActivity {
 
     public static void stopDeliveryForeground() {
         NearlineDeliveryService.stop(application);
+    }
+
+    public static void requestDeliveryNotifications() {
+        final NearlineActivity activity = resumed.get();
+        if (activity == null || activity.isFinishing() || deliveryNotificationsAllowed()) return;
+        final android.content.SharedPreferences prefs =
+            activity.getSharedPreferences("nearline.notifications", MODE_PRIVATE);
+        final String asked = "delivery_permission_asked";
+        if (Build.VERSION.SDK_INT >= 33
+                && activity.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED
+                && (!prefs.getBoolean(asked, false)
+                    || activity.shouldShowRequestPermissionRationale(android.Manifest.permission.POST_NOTIFICATIONS))) {
+            prefs.edit().putBoolean(asked, true).apply();
+            NearlineNotifications.requestPermission(activity);
+            return;
+        }
+        try {
+            activity.startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, activity.getPackageName()));
+        } catch (RuntimeException ignored) {
+            // OEM devices can handle this action differently.
+        }
+    }
+
+    public static boolean deliveryNotificationsAllowed() {
+        Context context = application;
+        return context != null && NearlineNotifications.canNotify(context);
+    }
+
+    public static boolean deliveryStopPreferencePending() {
+        return NearlineDeliveryService.stopPreferencePending(application);
+    }
+
+    public static void clearDeliveryStopPreference() {
+        NearlineDeliveryService.clearStopPreference(application);
     }
 
     public static int deliveryState() {

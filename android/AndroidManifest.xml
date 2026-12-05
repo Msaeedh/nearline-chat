@@ -61,6 +61,11 @@
             android:authorities="${applicationId}.invitefiles"
             android:exported="false"
             android:grantUriPermissions="true" />
+        <provider
+            android:name="com.saeed.nearlinechat.NearlineFilePreview"
+            android:authorities="${applicationId}.attachmentpreview"
+            android:exported="false"
+            android:grantUriPermissions="true" />
         <service
             android:name="com.saeed.nearlinechat.NearlineHostService"
             android:exported="false"

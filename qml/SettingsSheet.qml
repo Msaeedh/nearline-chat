@@ -997,6 +997,15 @@ Popup {
                         Rule {}
                         Eyebrow { text: "FILES, VOICE & PRIVACY" }
                         Helper { text: "Voice notes never send until you tap Send. File limits depend on the connection type." }
+                        ToggleRow {
+                            text: "Automatically approve Internet Shared Files requests"
+                            testName: "autoApproveExternalShare"
+                            checked: !!sheet.roomHub.active && sheet.roomHub.active.externalShareAutoApprove
+                            onToggled: value => {
+                                if (sheet.roomHub.active) sheet.roomHub.active.setExternalShareAutoApprove(value)
+                            }
+                        }
+                        Helper { text: "Off by default. When on, people can download files you explicitly offer them in an Internet room without asking again. It does not publish your Nearby list." }
                         Helper { text: "Do not open unfamiliar files. Nearby chat is not encrypted. A room server can read room traffic." }
                     }
 
@@ -1027,7 +1036,13 @@ Popup {
                             visible: Qt.platform.os === "android"
                             text: sheet.alertCenter.androidDeliveryStatus.length > 0
                                 ? sheet.alertCenter.androidDeliveryStatus
-                                : "Keeps this session running with a persistent notification. Stop it there or here. It does not work after force-stop, a reboot, or when Android blocks background networking."
+                                : "On by default. Android notification permission is required for the persistent stop control. This won’t work after force-stop or restart until you reopen Nearline."
+                        }
+                        Action {
+                            visible: Qt.platform.os === "android" && sheet.alertCenter.backgroundDelivery
+                                && !sheet.alertCenter.deliveryNotificationsAllowed
+                            text: "Allow Android notifications"
+                            onClicked: sheet.alertCenter.requestDeliveryNotifications()
                         }
                         Action {
                             visible: Qt.platform.os === "android" && sheet.alertCenter.systemAlerts

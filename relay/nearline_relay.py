@@ -26,7 +26,8 @@ MAX_FILE = 50_000_000
 FILE_PART = 4_500_000  # divisible by three: concatenating canonical base64 has no interior padding
 FILE_PART_TTL = 90
 MAX_CURSOR = (1 << 53) - 1
-ROOM_QUEUE_BYTES = 16 * 1024 * 1024
+# Includes base64 overhead for a 20 MiB room-file batch. Still per-room bounded.
+ROOM_QUEUE_BYTES = 32 * 1024 * 1024
 MAX_ROOMS = 8
 MAX_PEERS = 16
 MAX_OUTBOX = 4
@@ -83,13 +84,13 @@ def parse_item(obj, sender):
     mid, to, kind = (obj.get(k) for k in ("id", "to", "kind"))
     msg, label, data = (obj.get(k, "") for k in ("text", "name", "data"))
     if (not checked(mid, ID_RE) or to == sender
-            or (to != "@room" if kind in ("room-text", "room-voice") else not checked(to, ID_RE))):
+            or (to != "@room" if kind in ("room-text", "room-voice", "room-file") else not checked(to, ID_RE))):
         raise RequestError(400, "Invalid message or recipient")
     if kind in ("text", "room-text"):
         if (not clean(msg, 2000, multiline=True) or len(msg.encode("utf-8")) > 3072
                 or not msg.strip() or label != "" or data != ""):
             raise RequestError(400, "Invalid text message")
-    elif kind in ("file", "voice", "room-voice", "file-part"):
+    elif kind in ("file", "voice", "room-voice", "room-file", "file-part"):
         if (msg != "" or not clean(label, 160) or not label.strip() or label in (".", "..")
                 or "/" in label or "\\" in label or not isinstance(data, str) or not data):
             raise RequestError(400, "Invalid attachment")
@@ -115,9 +116,22 @@ def parse_item(obj, sender):
             raise RequestError(400, "File part has the wrong length")
         if base64.b64encode(decoded).decode("ascii") != data:
             raise RequestError(400, "Invalid attachment encoding")
+    elif kind == "shared-control":
+        action, share = obj.get("action"), obj.get("share")
+        if (action not in ("offer", "request", "withdraw", "declined", "sent", "unavailable")
+                or not checked(share, ID_RE) or msg != "" or data != ""):
+            raise RequestError(400, "Invalid private share control")
+        if action == "offer":
+            if (not clean(label, 160) or not label.strip() or label in (".", "..")
+                    or "/" in label or "\\" in label):
+                raise RequestError(400, "Invalid private share filename")
+        elif label != "":
+            raise RequestError(400, "Unexpected private share filename")
     else:
         raise RequestError(400, "Unsupported message kind")
     item = {"id": mid, "to": to, "from": sender, "kind": kind, "text": msg, "name": label, "data": data}
+    if kind == "shared-control":
+        item.update(action=action, share=share)
     if kind == "file-part":
         item.update(transfer=transfer, index=index, total=total, bytes=size)
     return item
@@ -130,6 +144,7 @@ class Member:
     seen: float
     file_chunks: bool = False
     photo: str = ""
+    external_shares: bool = False
 
 
 @dataclass
@@ -212,6 +227,8 @@ class ActivityRow:
 
 
 def activity_key(item):
+    if item["kind"] == "shared-control":
+        return None
     if item["kind"] == "file-part":
         if item["index"] + 1 != item["total"]:
             return None
@@ -488,6 +505,9 @@ class Relay:
         chunks = body.get("fileChunks", False)
         if not isinstance(chunks, bool):
             raise RequestError(400, "Invalid client capability")
+        external_shares = body.get("externalShares", False)
+        if type(external_shares) is not bool:
+            raise RequestError(400, "Invalid client capability")
         photo = body.get("photo", "")
         if not isinstance(photo, str) or len(photo) > 16 * 1024:
             raise RequestError(400, "Invalid profile photo")
@@ -500,9 +520,10 @@ class Relay:
                     or base64.b64encode(raw_photo).decode("ascii") != photo):
                 raise RequestError(400, "Invalid profile photo")
         room_chat = body.get("roomChat", False)
+        room_files = body.get("roomFiles", False)
         owner = body.get("roomOwner", "")
         options = body.get("roomOptions")
-        if (not isinstance(room_chat, bool)
+        if (not isinstance(room_chat, bool) or type(room_files) is not bool
                 or (owner != "" and not checked(owner, TOKEN_RE))
                 or (options is not None and (not isinstance(options, dict)
                     or not clean(options.get("title"), 64) or not clean(options.get("description"), 250)
@@ -545,7 +566,7 @@ class Relay:
                 if not r.group_calls:
                     r.calls = [call for call in r.calls if call.mode != "group"]
             r.trim(now, identity, cursor)
-            r.members[identity] = Member(key_hash, name.strip(), now, chunks, photo)
+            r.members[identity] = Member(key_hash, name.strip(), now, chunks, photo, external_shares)
             if r.created is not None:
                 r.touched = now
             accepted, rejected = [], []
@@ -561,7 +582,13 @@ class Relay:
                     continue
                 size = len(item["data"]) + 8192
                 if ((rid not in r.members and (rid != "@room" or not room_chat))
-                        or (item["kind"] == "room-voice" and not r.voice_notes)):
+                        or (item["kind"] == "room-voice" and not r.voice_notes)
+                        or (item["kind"] == "room-file" and not room_files)):
+                    rejected.append(item["id"])
+                    continue
+                if item["kind"] == "shared-control" and (
+                        not external_shares or not r.members[rid].external_shares
+                        or now - r.members[rid].seen >= PRESENCE_TTL):
                     rejected.append(item["id"])
                     continue
                 if rid == "@room":
@@ -604,7 +631,8 @@ class Relay:
             through = r.seq
             for m in r.queue:
                 receiver = m.value["to"]
-                if ((receiver == identity or (receiver == "@room" and room_chat and m.value["from"] != identity))
+                if ((receiver == identity or (receiver == "@room" and room_chat and m.value["from"] != identity
+                        and (m.value["kind"] != "room-file" or room_files)))
                         and m.value["seq"] > cursor):
                     if size + m.size > MAX_BODY - 384 * 1024 or len(pending) >= 24:
                         through = pending[-1]["seq"]
@@ -617,7 +645,8 @@ class Relay:
                         activity.delivered.add(identity)
             peers = [({"id": peerid, "name": peer.name, "online": now - peer.seen < PRESENCE_TTL}
                       | ({"fileChunks": True} if peer.file_chunks else {})
-                      | ({"photo": peer.photo} if peer.photo else {}))
+                      | ({"photo": peer.photo} if peer.photo else {})
+                      | ({"externalShares": True} if peer.external_shares else {}))
                      for peerid, peer in r.members.items() if peerid != identity]
             call = r.find_call(identity)
             inbound = call and call.mode == "direct" and not call.active and call.caller != identity
@@ -627,8 +656,8 @@ class Relay:
             activity = sync_activity(r, body, identity, r.members[identity].name, room_chat)
             return {"peers": peers, "messages": pending, "cursor": through, "cursorReset": reset,
                     **activity,
-                    "accepted": accepted, "rejected": rejected, "voice": voice,
-                    "roomChat": True, "roomOwner": owns_room, "roomTitle": r.title, "roomDescription": r.description,
+                    "accepted": accepted, "rejected": rejected, "voice": voice, "externalShares": True,
+                    "roomChat": True, "roomFiles": True, "roomOwner": owns_room, "roomTitle": r.title, "roomDescription": r.description,
                     "roomVoiceNotes": r.voice_notes, "roomGroupCalls": r.group_calls}
 
 

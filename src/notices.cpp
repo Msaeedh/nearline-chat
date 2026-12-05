@@ -41,13 +41,17 @@ void platformAlert(const QByteArray &method, const QString &kind = {}, const QSt
 #endif
 
 Notices::Notices(QObject *parent) : QObject(parent) {
+    backgroundDelivery_ = settings_.value(QStringLiteral("notices/backgroundDelivery"), true).toBool();
     enabled_ = settings_.value(QStringLiteral("notices/enabled"), true).toBool();
 #ifdef Q_OS_ANDROID
     systemAlerts_ = settings_.value(QStringLiteral("notices/androidSystem"), false).toBool();
     deliveryTimer_.setInterval(1100);
     connect(&deliveryTimer_, &QTimer::timeout, this, &Notices::updateAndroidDelivery);
     if (qGuiApp) connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState s) {
-        if (s == Qt::ApplicationActive) updateAndroidDelivery();
+        if (s != Qt::ApplicationActive) return;
+        startAndroidDeliveryIfAllowed();
+        // Qt can report Active just before Java resumes the visible Activity.
+        QTimer::singleShot(400, this, &Notices::startAndroidDeliveryIfAllowed);
     });
     updateAndroidDelivery();
 #endif
@@ -63,10 +67,7 @@ void Notices::setEnabled(bool value) {
     if (enabled_ == value) return;
     enabled_ = value;
     settings_.setValue(QStringLiteral("notices/enabled"), value);
-    if (!value) {
-        clearIncomingCallAlert();
-        setBackgroundDelivery(false);
-    }
+    if (!value) clearIncomingCallAlert();
     emit enabledChanged();
 }
 
@@ -76,10 +77,7 @@ void Notices::setSystemAlerts(bool value) {
     if (systemAlerts_ == value) return;
     systemAlerts_ = value;
     settings_.setValue(QStringLiteral("notices/androidSystem"), value);
-    if (!value) {
-        clearIncomingCallAlert();
-        setBackgroundDelivery(false);
-    }
+    if (!value) clearIncomingCallAlert();
     emit systemAlertsChanged();
 #else
     Q_UNUSED(value);
@@ -87,37 +85,82 @@ void Notices::setSystemAlerts(bool value) {
 }
 
 void Notices::setBackgroundDelivery(bool value) {
+    if (backgroundDelivery_ == value) return;
+    backgroundDelivery_ = value;
+    settings_.setValue(QStringLiteral("notices/backgroundDelivery"), value);
+    settings_.sync();
 #ifdef Q_OS_ANDROID
+    // A newer choice in Settings supersedes a pending notification stop action.
+    QJniObject::callStaticMethod<void>(kActivity, "clearDeliveryStopPreference", "()V");
     if (value) {
-        if (!enabled_ || !systemAlerts_) {
-            deliveryStatus_ = tr("Turn on in-app alerts and Android system alerts first.");
-            emit androidDeliveryChanged();
-            return;
-        }
-        if (!QJniObject::callStaticMethod<jboolean>(kActivity, "startDeliveryForeground", "()Z")) {
-            deliveryStatus_ = tr("Allow Nearline notifications in Android settings, then try again here.");
-            emit androidDeliveryChanged();
-            return;
-        }
-        deliveryTimer_.start();
+        startAndroidDeliveryIfAllowed();
     } else {
         QJniObject::callStaticMethod<void>(kActivity, "stopDeliveryForeground", "()V");
-        const bool removeStatus = !deliveryStatus_.isEmpty();
+        updateAndroidDelivery();
         deliveryStatus_.clear();
-        if (removeStatus && deliveryState_ == 0) emit androidDeliveryChanged();
     }
+#endif
+    emit androidDeliveryChanged();
+}
+
+void Notices::setDeliveryProfileReady(bool ready) {
+    deliveryProfileReady_ = ready;
+    if (ready) startAndroidDeliveryIfAllowed();
+}
+
+void Notices::stopBackgroundDeliveryForSession() {
+    deliverySessionEnded_ = true;
+#ifdef Q_OS_ANDROID
+    QJniObject::callStaticMethod<void>(kActivity, "stopDeliveryForeground", "()V");
     updateAndroidDelivery();
-#else
-    Q_UNUSED(value);
+#endif
+}
+
+void Notices::requestDeliveryNotifications() {
+#ifdef Q_OS_ANDROID
+    QNativeInterface::QAndroidApplication::runOnAndroidMainThread([]() -> QVariant {
+        QJniObject::callStaticMethod<void>(kActivity, "requestDeliveryNotifications", "()V");
+        return {};
+    });
+#endif
+}
+
+void Notices::startAndroidDeliveryIfAllowed() {
+#ifdef Q_OS_ANDROID
+    updateAndroidDelivery();
+    if (!backgroundDelivery_ || !deliveryProfileReady_ || deliverySessionEnded_ || deliveryState_ != 0
+            || QGuiApplication::applicationState() != Qt::ApplicationActive) return;
+    if (!QJniObject::callStaticMethod<jboolean>(kActivity, "startDeliveryForeground", "()Z")) {
+        const auto hint = tr("Background delivery could not start. Check Nearline notifications and background activity in Android settings.");
+        if (deliveryStatus_ != hint) {
+            deliveryStatus_ = hint;
+            emit androidDeliveryChanged();
+        }
+        return;
+    }
+    deliveryTimer_.start();
+    updateAndroidDelivery();
 #endif
 }
 
 void Notices::updateAndroidDelivery() {
 #ifdef Q_OS_ANDROID
+    if (QJniObject::callStaticMethod<jboolean>(kActivity, "deliveryStopPreferencePending", "()Z")) {
+        const bool preferenceChanged = backgroundDelivery_;
+        backgroundDelivery_ = false;
+        settings_.setValue(QStringLiteral("notices/backgroundDelivery"), false);
+        settings_.sync();
+        // Keep the durable Android stop marker until Qt has written its setting.
+        if (settings_.status() == QSettings::NoError)
+            QJniObject::callStaticMethod<void>(kActivity, "clearDeliveryStopPreference", "()V");
+        if (preferenceChanged) emit androidDeliveryChanged();
+    }
     const int next = QJniObject::callStaticMethod<jint>(kActivity, "deliveryState", "()I");
     const bool full = QJniObject::callStaticMethod<jboolean>(kActivity, "fullScreenCallPermission", "()Z");
+    const bool allowed = QJniObject::callStaticMethod<jboolean>(kActivity, "deliveryNotificationsAllowed", "()Z");
     const bool serviceChanged = next != deliveryState_;
-    const bool changed = serviceChanged || full != fullScreenCalls_;
+    const bool changed = serviceChanged || full != fullScreenCalls_ || allowed != deliveryNotificationsAllowed_;
+    deliveryNotificationsAllowed_ = allowed;
     const bool failedStart = next == 0 && deliveryState_ == 1;
     deliveryState_ = next;
     fullScreenCalls_ = full;

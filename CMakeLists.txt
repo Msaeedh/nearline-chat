@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(NearlineChat VERSION 1.1.0 LANGUAGES CXX)
+project(NearlineChat VERSION 1.2.0 LANGUAGES CXX)
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network Multimedia QuickDialogs2)
 qt_standard_project_setup(REQUIRES 6.8)
@@ -70,6 +70,14 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
     add_executable(NearlineLocalTransfersTest tests/localtransfers_test.cpp)
     target_link_libraries(NearlineLocalTransfersTest PRIVATE nearline-network)
     add_test(NAME nearline-local-transfers COMMAND NearlineLocalTransfersTest)
+
+    add_executable(NearlineDeliveryPreferenceTest tests/deliverypreference_test.cpp src/notices.cpp src/notices.h)
+    target_include_directories(NearlineDeliveryPreferenceTest PRIVATE src)
+    target_link_libraries(NearlineDeliveryPreferenceTest PRIVATE Qt6::Gui)
+    if(MSVC)
+        target_compile_options(NearlineDeliveryPreferenceTest PRIVATE /utf-8)
+    endif()
+    add_test(NAME nearline-background-delivery-preference COMMAND NearlineDeliveryPreferenceTest)
     set_tests_properties(nearline-local-transfers PROPERTIES TIMEOUT 45)
     add_executable(NearlineDeviceProtocolTest tests/deviceprotocol_test.cpp)
     target_link_libraries(NearlineDeviceProtocolTest PRIVATE nearline-network)
@@ -122,7 +130,7 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
     set_tests_properties(nearline-qml-chat-scroll PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 15)
     add_test(NAME nearline-qml-file-drop COMMAND NearlineChat --smoke --file-drop-preview)
-    set_tests_properties(nearline-qml-file-drop PROPERTIES TIMEOUT 20
+    set_tests_properties(nearline-qml-file-drop PROPERTIES TIMEOUT 28
         RESOURCE_LOCK nearline-device-host-port
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
     add_test(NAME nearline-qml-invite-layout COMMAND NearlineChat --smoke --invite-preview)

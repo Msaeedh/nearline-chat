@@ -235,5 +235,28 @@ int main(int argc, char **argv) {
     CHECK(staleDirect.second["accepted"].toArray().size() == 1);
     CHECK(!staleDirect.second["peers"].toArray().first().toObject()["online"].toBool());
     CHECK(syncRoom(alice, true).second["messages"].toArray().size() == 2);
+    const auto syncFiles = [&](const QString &id, bool supported, QJsonArray rows = {}) {
+        auto body = credentials(id);
+        body.insert("name", id == alice ? "Alice" : "Bob");
+        body.insert("cursor", 0);
+        body.insert("outbox", rows);
+        body.insert("roomChat", true);
+        body.insert("roomFiles", supported);
+        roomTime += 800;
+        return shared.handle("/v1/sync", body);
+    };
+    const QJsonObject roomFile{{"id", idFor(930)}, {"kind", "room-file"}, {"to", "@room"},
+                               {"name", "notes.txt"}, {"data", "YQ=="}};
+    CHECK(syncFiles(alice, false, {roomFile}).second["rejected"].toArray().size() == 1);
+    const auto fileResult = syncFiles(alice, true, {roomFile});
+    CHECK(fileResult.second["roomFiles"].toBool() && fileResult.second["accepted"].toArray().size() == 1);
+    const auto containsRoomFile = [](const QJsonArray &messages) {
+        return std::any_of(messages.begin(), messages.end(), [](const auto &row) {
+            return row.toObject().value("kind").toString() == "room-file";
+        });
+    };
+    CHECK(!containsRoomFile(syncFiles(bob, false).second["messages"].toArray()));
+    CHECK(containsRoomFile(syncFiles(bob, true).second["messages"].toArray()));
+    CHECK(!containsRoomFile(syncFiles(alice, true).second["messages"].toArray()));
     return 0;
 }

@@ -1,6 +1,6 @@
 # Nearline Chat for iOS
 
-The same Nearline source builds as an iPhone/iPad app. The GitHub workflow **Nearline iOS Simulator Preview** creates an unsigned x86_64 simulator app, installs and launches it on an iPhone simulator, and uploads a screenshot and a simulator ZIP. The ZIP does **not** install on a real iPhone.
+Nearline can be built from source for iOS. There is no iPhone download. GitHub Actions no longer builds the unsigned simulator ZIP, which cannot be installed on a real iPhone. The local simulator and signed-device instructions below are for developers.
 
 ## Build a simulator copy
 
@@ -24,7 +24,7 @@ Qt 6.8's simulator libraries are x86_64. Apple Silicon needs a compatible Rosett
 - Allow **Local Network** to connect to private Wi-Fi addresses and use Nearby. The Nearby discovery transport sends UDP broadcast packets. For a real device, Apple requires approval of the [multicast networking entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.networking.multicast). Set `NEARLINE_IOS_MULTICAST=ON` only when the signing profile includes that capability. Internet rooms do not rely on broadcast discovery.
 - Enable the microphone for voice notes and speaking in a room call, and enable the camera if using the live QR scanner. Denying microphone access permits listen-only calling. Use **Open microphone settings** if prompted; after enabling access, retry the note or rejoin the call.
 - Device-hosted rooms and active calls are foreground-only on iOS; do not rely on background hosting. Internet rooms still use a reachable HTTPS relay.
-- The simulator startup gate does not verify physical microphone routing, camera scanning, Nearby discovery, App Store distribution, or hosting in the background. Test those separately on a signed physical build.
+- A simulator startup check does not verify physical microphone routing, camera scanning, Nearby discovery, App Store distribution, or hosting in the background. Test those separately on a signed physical build.
 
 ### Prepare a development build for an iPhone
 

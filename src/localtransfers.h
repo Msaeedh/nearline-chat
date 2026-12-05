@@ -14,6 +14,8 @@ class LocalTransfers final : public QObject {
     Q_PROPERTY(QVariantList downloads READ downloads NOTIFY changed)
     Q_PROPERTY(QVariantList shares READ shares NOTIFY changed)
     Q_PROPERTY(QVariantList remoteShares READ remoteShares NOTIFY changed)
+    Q_PROPERTY(QString downloadLocation READ downloadLocation NOTIFY downloadLocationChanged)
+    Q_PROPERTY(bool customDownloadLocation READ customDownloadLocation NOTIFY downloadLocationChanged)
     Q_PROPERTY(QString message READ message NOTIFY changed)
     Q_PROPERTY(QString remoteMessage READ remoteMessage NOTIFY changed)
     Q_PROPERTY(QString remotePeer READ remotePeer NOTIFY changed)
@@ -28,6 +30,8 @@ public:
     QString remoteMessage() const { return remoteMessage_; }
     QString remotePeer() const { return remotePeer_; }
 
+    // Local C++ only: resolve an owner-selected catalog item for an explicit Internet offer.
+    QVariantMap externalSharePayload(const QString &id, bool pruneMissing);
     Q_INVOKABLE QVariantMap draft(const QUrl &file) const;
     Q_INVOKABLE bool offer(const QString &peerId, const QUrl &file);
     Q_INVOKABLE bool browse(const QString &peerId);
@@ -38,13 +42,21 @@ public:
     Q_INVOKABLE void accept(const QString &id);
     Q_INVOKABLE void decline(const QString &id);
     Q_INVOKABLE void cancel(const QString &id);
+    Q_INVOKABLE void setPaused(const QString &id, bool paused);
     Q_INVOKABLE void cancelChatOffers(const QString &peerId);
     Q_INVOKABLE void removeDownload(const QString &id, bool removeFile);
+    Q_INVOKABLE bool saveDownloadAs(const QString &id, const QUrl &destination);
     Q_INVOKABLE QUrl copyUrl(const QString &id) const;
+    QString downloadLocation() const;
+    bool customDownloadLocation() const;
+    Q_INVOKABLE bool setDownloadsFolder(const QUrl &folder);
+    Q_INVOKABLE void resetDownloadsFolder();
+    Q_INVOKABLE void chooseAndroidDownloadsFolder();
     Q_INVOKABLE QUrl downloadsFolder() const;
 signals:
     void changed();
     void incomingOffer();
+    void downloadLocationChanged();
 private:
     struct Job;
     bool start(const QString &peer, const QString &operation, const QString &item = {}, const QString &path = {},
@@ -53,7 +65,9 @@ private:
     Job *lookup(const QString &id) const;
     void advance(Job *job);
     void pump(Job *job);
-    void finish(Job *job, const QString &status, bool abort = false);
+    void updatePause(Job *job);
+    void reportProgress(Job *job, bool force = false);
+    void finish(Job *job, const QString &status, bool abort = false, bool delivered = false);
     void notify(const QString &status);
     bool beginReceive(Job *job);
     bool eraseShare(const QString &id);
@@ -64,9 +78,11 @@ private:
 
     PeerHub *const hub_;
     QTcpServer server_;
-    QString directory_, message_, remotePeer_, remoteMessage_;
+    QString directory_, customDirectory_, exportTree_, exportLabel_, message_, remotePeer_, remoteMessage_;
+    void exportCompletedDownload(const QString &tree, const QString &path, const QString &name);
     quint64 remoteGeneration_ = 0;
     bool persist_;
+    bool savingCopy_ = false;
     QList<Job*> jobs_;
     QVariantList shares_, remote_, downloads_, recent_;
 };

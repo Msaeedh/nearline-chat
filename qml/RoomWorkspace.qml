@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Dialogs
 
 Item {
     id: view
@@ -12,13 +13,33 @@ Item {
     required property var prefs
     property string roomId: ""
     property bool recording: false
+    property int sharedFileRevision: 0
+    Connections {
+        target: view.relay
+        function onExternalSharesChanged() { view.sharedFileRevision++ }
+    }
     property bool showingPeople: false
     property bool refreshArmed: false
     property string sendNotice: ""
     property string pendingRoomSend: ""
     property string voiceDraftRoom: ""
+    property string fileDraftRoom: ""
+    property string filePickerRoom: ""
+    property var roomFiles: []
+    readonly property int roomFileLimit: 5 * 1024 * 1024
+    readonly property int roomBatchLimit: 20 * 1024 * 1024
+    readonly property int roomFileCountLimit: 5
+    readonly property bool canAttachRoom: visible && inRoom && !showingPeople
+        && relay.state === "online" && !!relay.roomFilesSupported
+    readonly property bool hasRoomFiles: fileDraftRoom === roomId && roomFiles.length > 0
+    readonly property bool mayPickRoomFiles: canAttachRoom && !hasRoomFiles && !voiceDraftRoom.length
+        && !attachments.fileStageBlockedByAudio() && !filePickerRoom.length && app.messageViewingAllowed
+        && !options.opened && !confirmDelete.opened
+    readonly property bool roomDropTarget: visible && inRoom && !showingPeople && !app.handheld
+        && app.messageViewingAllowed && !options.opened && !confirmDelete.opened && !filePickerRoom.length
     readonly property bool canRecordRoomVoice: inRoom && relay.state === "online"
                                              && !!relay.roomVoiceNotes && !app.voiceBusy
+                                             && !hasRoomFiles && !filePickerRoom.length
     readonly property bool hasRoomVoiceDraft: voiceDraftRoom === roomId
                                                && !!(attachments.voiceDraft && attachments.voiceDraft.kind)
     property var roomDrafts: ({})
@@ -41,6 +62,8 @@ Item {
         pendingRoomSend = ""
         roomCommitDeadline.stop()
         discardRoomVoice()
+        discardRoomFiles()
+        filePickerRoom = ""
         if (input && visibleDraftId.length) roomDrafts[visibleDraftId] = input.text
         visibleDraftId = roomId
         if (input) input.text = roomDrafts[visibleDraftId] || ""
@@ -51,6 +74,69 @@ Item {
         pendingRoomSend = ""
         roomCommitDeadline.stop()
         discardRoomVoice()
+        discardRoomFiles()
+        filePickerRoom = ""
+    }
+    function discardRoomFiles() {
+        fileDraftRoom = ""
+        roomFiles = []
+    }
+    function chooseRoomFiles() {
+        if (!mayPickRoomFiles) return
+        filePickerRoom = roomId
+        sendNotice = ""
+        Qt.inputMethod.hide()
+        roomFilePicker.open()
+    }
+    function stageRoomFiles(urls, destination, dropped) {
+        if (!destination.length || destination !== roomId || !canAttachRoom) {
+            sendNotice = relay.roomFilesSupported
+                ? "Reconnect to this room before attaching files."
+                : "This room’s server does not support public room attachments."
+            return false
+        }
+        if (hasRoomFiles || voiceDraftRoom.length || attachments.fileStageBlockedByAudio()) {
+            sendNotice = "Send or discard the current attachment before selecting more files."
+            return false
+        }
+        if (!urls.length || urls.length > roomFileCountLimit) {
+            sendNotice = "Choose up to 5 files at once. Nothing was attached."
+            return false
+        }
+        const seen = new Set()
+        for (const url of urls) {
+            const key = String(url)
+            if (seen.has(key) || (dropped && !attachments.isLocalDropFile(url))) {
+                sendNotice = "Choose separate readable files, not folders or duplicates. Nothing was attached."
+                return false
+            }
+            seen.add(key)
+        }
+        const staged = []
+        let total = 0
+        for (const url of urls) {
+            const payload = attachments.prepareFileWithLimit(url, Math.min(roomFileLimit, roomBatchLimit - total))
+            if (!payload.kind) {
+                sendNotice = "Choose readable, non-empty files up to 5 MiB each and 20 MiB in total. Nothing was attached."
+                return false
+            }
+            total += payload.size
+            staged.push(payload)
+        }
+        fileDraftRoom = destination
+        roomFiles = staged
+        sendNotice = ""
+        return true
+    }
+    function sendRoomFiles() {
+        if (!canAttachRoom || !hasRoomFiles) return false
+        if (!relay.sendRoomFiles(roomFiles)) {
+            sendNotice = "Could not queue these files. Check the room connection or try a smaller batch."
+            return false
+        }
+        discardRoomFiles()
+        sendNotice = ""
+        return true
     }
     function discardRoomVoice() {
         if (!voiceDraftRoom.length) return
@@ -145,6 +231,39 @@ Item {
             font.pixelSize: 13
             font.weight: Font.DemiBold
         }
+    }
+
+    FileDropTarget {
+        objectName: "roomFileDropTarget"
+        anchors.fill: parent
+        z: 5
+        enabled: view.roomDropTarget
+        accent: view.app.accent
+        surface: view.app.sidebar
+        hint: !view.relay.roomFilesSupported ? "This server does not support room attachments"
+            : !view.canAttachRoom ? "Reconnect to attach files"
+            : view.hasRoomFiles || view.voiceDraftRoom.length ? "Send or discard the current attachment first"
+            : "Drop up to 5 files. They won’t send until you choose Send."
+        stageFiles: urls => view.stageRoomFiles(urls, view.roomId, true)
+    }
+    FileDialog {
+        id: roomFilePicker
+        objectName: "roomFilePicker"
+        title: "Choose room attachments"
+        fileMode: FileDialog.OpenFiles
+        onAccepted: {
+            const destination = view.filePickerRoom
+            view.filePickerRoom = ""
+            if (destination.length) view.stageRoomFiles(selectedFiles, destination, false)
+        }
+        onRejected: view.filePickerRoom = ""
+    }
+    Shortcut {
+        id: roomFileShortcut
+        sequence: StandardKey.Open
+        context: Qt.WindowShortcut
+        enabled: !view.app.handheld && view.mayPickRoomFiles
+        onActivated: view.chooseRoomFiles()
     }
 
     ColumnLayout {
@@ -322,6 +441,11 @@ Item {
                 delegate: RowLayout {
                     id: person
                     required property var modelData
+                    readonly property bool pendingSharedFile: {
+                        const updated = view.sharedFileRevision
+                        return !!(view.relay && view.relay.externalSharingSupported
+                                  && view.relay.externalShareState(person.modelData.id).pending)
+                    }
                     width: ListView.view.width
                     height: 50
                     Button {
@@ -348,7 +472,9 @@ Item {
                     }
                     Pill {
                         Layout.fillWidth: true
-                        text: person.modelData.name + (person.modelData.online ? " · Online" : " · Offline")
+                        text: person.modelData.name + (person.pendingSharedFile ? " · Shared Files"
+                            : person.modelData.online ? " · Online" : " · Offline")
+                        emphatic: person.pendingSharedFile
                         onClicked: view.dmRequested(person.modelData.id)
                     }
                 }
@@ -399,10 +525,34 @@ Item {
                             }
                             Ink {
                                 text: message.modelData.kind === "voice" || message.modelData.kind === "room-voice"
-                                      ? "Voice note" : message.modelData.text
+                                      ? "Voice note" : message.modelData.kind === "file"
+                                      ? (message.modelData.name || "Attachment") : message.modelData.text
                                 Layout.fillWidth: true
                                 wrapMode: Text.Wrap
                                 font.pixelSize: view.prefs.chatFontSize || 15
+                            }
+                            RowLayout {
+                                visible: message.modelData.kind === "file"
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: visible ? 146 : 0
+                                Pill {
+                                    visible: !!(message.modelData.data || message.modelData.archivePath)
+                                    text: "Open"
+                                    onClicked: {
+                                        view.sendNotice = attachments.openInViewer(message.modelData) ? ""
+                                            : (attachments.statusText || "Could not open this file.")
+                                    }
+                                }
+                                Pill {
+                                    visible: !!(message.modelData.data || message.modelData.archivePath)
+                                    text: "Save as…"
+                                    onClicked: view.app.saveAttachment(message.modelData)
+                                }
+                                Pill {
+                                    visible: !!message.modelData.canCancel
+                                    text: "Cancel"
+                                    onClicked: view.relay.cancelQueuedAttachment(message.modelData.messageId)
+                                }
                             }
                             VoiceNoteControls {
                                 visible: (message.modelData.kind === "voice" || message.modelData.kind === "room-voice")
@@ -467,6 +617,14 @@ Item {
             Layout.fillWidth: true
             onClicked: view.profileRequested()
         }
+        AttachmentUploadStatus {
+            Layout.fillWidth: true
+            upload: view.relay ? view.relay.attachmentUpload : null
+            destination: view.inRoom && !view.showingPeople ? "@room" : ""
+            ink: view.app.hint
+            accent: view.app.accent
+            track: view.app.divider
+        }
         Quiet {
             visible: text.length > 0
             text: view.sendNotice || (view.voiceDraftRoom === view.roomId && view.voiceDraftRoom.length ? attachments.statusText : "")
@@ -523,15 +681,54 @@ Item {
                 }
             }
         }
+        ColumnLayout {
+            objectName: "roomFileDraft"
+            visible: view.inRoom && !view.showingPeople && view.hasRoomFiles
+            Layout.fillWidth: true
+            spacing: 4
+            Quiet {
+                Layout.fillWidth: true
+                elide: Text.ElideRight
+                text: view.roomFiles.length === 1 ? view.roomFiles[0].name
+                    : view.roomFiles.length + " files · " + view.roomFiles.map(file => file.name).join(", ")
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Pill {
+                    objectName: "discardRoomFilesButton"
+                    text: "Discard"
+                    onClicked: { view.discardRoomFiles(); view.sendNotice = "" }
+                }
+                Item { Layout.fillWidth: true }
+                Pill {
+                    objectName: "sendRoomFilesButton"
+                    text: view.roomFiles.length === 1 ? "Send file" : "Send files"
+                    emphatic: true
+                    enabled: view.canAttachRoom && view.hasRoomFiles
+                    onClicked: view.sendRoomFiles()
+                }
+            }
+        }
         Quiet {
-            visible: !view.app.handheld && view.inRoom && !view.showingPeople && view.relay.roomChatSupported
-            text: "To attach a file, open People and choose a direct chat."
+            visible: view.inRoom && !view.showingPeople && view.relay.roomChatSupported
+                && view.relay.state === "online" && !view.relay.roomFilesSupported
+            text: "This room’s server does not yet support public attachments. You can still attach files in a direct chat."
             Layout.fillWidth: true
             wrapMode: Text.Wrap
         }
         RowLayout {
             visible: view.inRoom && !view.showingPeople && view.relay.roomChatSupported
             Layout.fillWidth: true
+            Pill {
+                objectName: "chooseRoomFilesButton"
+                visible: !!view.relay.roomFilesSupported && !view.hasRoomFiles
+                enabled: view.mayPickRoomFiles
+                text: "＋ File"
+                Accessible.name: "Attach up to five files to this room"
+                ToolTip.visible: hovered && !view.app.handheld
+                ToolTip.text: "Attach files · " + roomFileShortcut.nativeText
+                onClicked: view.chooseRoomFiles()
+            }
             TextField {
                 id: input
                 objectName: "roomMessageInput"

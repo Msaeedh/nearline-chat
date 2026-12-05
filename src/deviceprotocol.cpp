@@ -14,7 +14,8 @@
 
 namespace {
 constexpr qsizetype bodyLimit = 8 * 1024 * 1024;
-constexpr qsizetype queueLimit = 16 * 1024 * 1024;
+// Holds one full 20 MiB room-file batch after base64 overhead, plus normal traffic.
+constexpr qsizetype queueLimit = 32 * 1024 * 1024;
 constexpr qsizetype inlineMediaMax = 5 * 1024 * 1024;
 constexpr qsizetype segmentMax = 4'500'000;
 constexpr qsizetype maxFile = 50'000'000;
@@ -88,7 +89,8 @@ QJsonObject checkedMessage(const QJsonObject &raw, const QString &sender) {
     const auto id = raw.value("id").toString();
     const auto recipient = raw.value("to").toString();
     const auto kind = raw.value("kind").toString();
-    const bool roomMessage = kind == QLatin1String("room-text") || kind == QLatin1String("room-voice");
+    const bool roomMessage = kind == QLatin1String("room-text") || kind == QLatin1String("room-voice")
+        || kind == QLatin1String("room-file");
     if (!validId(id) || recipient == sender
         || (roomMessage ? recipient != QLatin1String("@room") : !validId(recipient))) return {};
     QJsonObject message{{"id", id}, {"to", recipient}, {"from", sender}, {"kind", kind}};
@@ -97,7 +99,8 @@ QJsonObject checkedMessage(const QJsonObject &raw, const QString &sender) {
         if (!validText(value, 2000, true) || value.toUtf8().size() > 3072) return {};
         message.insert("text", value);
     } else if (kind == QLatin1String("file") || kind == QLatin1String("voice")
-               || kind == QLatin1String("room-voice") || kind == QLatin1String("file-part")) {
+               || kind == QLatin1String("room-voice") || kind == QLatin1String("room-file")
+               || kind == QLatin1String("file-part")) {
         const auto name = raw.value("name").toString();
         const auto data = raw.value("data").toString();
         if (!validText(name, 160) || name.contains('/') || name.contains('\\')
@@ -185,9 +188,11 @@ DeviceProtocol::Response DeviceProtocol::sync(const QJsonObject &body, const QSt
             return fail(400, "Invalid profile photo");
     }
     const auto chat = body.value("roomChat");
+    const auto roomFiles = body.value("roomFiles");
     const auto owner = body.value("roomOwner").toString();
     const auto options = body.value("roomOptions");
-    if ((!chat.isUndefined() && !chat.isBool()) || (!owner.isEmpty() && !validCredential(owner))
+    if ((!chat.isUndefined() && !chat.isBool()) || (!roomFiles.isUndefined() && !roomFiles.isBool())
+        || (!owner.isEmpty() && !validCredential(owner))
         || (!options.isUndefined() && !options.isObject())) return fail(400, "Invalid room options");
     const bool ownsRoom = !owner.isEmpty() && !ownerHash_.isEmpty() && equalHash(digest(owner), ownerHash_);
     QString newTitle, newDescription;
@@ -261,8 +266,9 @@ DeviceProtocol::Response DeviceProtocol::sync(const QJsonObject &body, const QSt
         const auto to = members_.constFind(recipient);
         const bool part = item.value("kind").toString() == QLatin1String("file-part");
         const bool voiceRoom = item.value("kind").toString() == QLatin1String("room-voice");
+        const bool fileRoom = item.value("kind").toString() == QLatin1String("room-file");
         if ((to == members_.cend() && (recipient != QLatin1String("@room") || !chat.toBool()))
-            || (part && !to->fileChunks) || (voiceRoom && !voiceNotes_)) {
+            || (part && !to->fileChunks) || (voiceRoom && !voiceNotes_) || (fileRoom && !roomFiles.toBool())) {
             rejected.append(id);
             continue;
         }
@@ -313,7 +319,8 @@ DeviceProtocol::Response DeviceProtocol::sync(const QJsonObject &body, const QSt
     qsizetype size = 0;
     for (const auto &message : std::as_const(queue_)) {
         const bool roomMessage = message.recipient == QLatin1String("@room") && chat.toBool()
-            && message.value.value(QStringLiteral("from")).toString() != identity;
+            && message.value.value(QStringLiteral("from")).toString() != identity
+            && (message.value.value("kind").toString() != QLatin1String("room-file") || roomFiles.toBool());
         if ((message.recipient != identity && !roomMessage) || message.seq <= since) continue;
         if (size + message.size > bodyLimit - 384 * 1024 || pending.size() >= 24) {
             through = last;
@@ -337,7 +344,7 @@ DeviceProtocol::Response DeviceProtocol::sync(const QJsonObject &body, const QSt
         {"groupActive", groupCall() >= 0}};
     QJsonObject result{{"peers", peers}, {"messages", pending}, {"cursor", through},
         {"cursorReset", reset}, {"accepted", accepted}, {"rejected", rejected}, {"voice", voiceInfo},
-        {"roomChat", true}, {"roomOwner", ownsRoom}, {"roomTitle", title_}, {"roomDescription", description_},
+        {"roomChat", true}, {"roomFiles", true}, {"roomOwner", ownsRoom}, {"roomTitle", title_}, {"roomDescription", description_},
         {"roomVoiceNotes", voiceNotes_}, {"roomGroupCalls", groupCalls_}};
     const auto activity = messageActivity_.sync(body, identity, member->name, chat.toBool());
     for (auto it = activity.constBegin(); it != activity.constEnd(); ++it) result.insert(it.key(), it.value());

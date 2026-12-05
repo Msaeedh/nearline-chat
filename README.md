@@ -30,7 +30,7 @@ The 1.0 release candidate adds a room Invite layout that keeps the complete QR c
 | --- | --- |
 | Windows x64 | Portable ZIP. Extract the entire folder before running `NearlineChat.exe`. No Windows code-signing certificate is included. |
 | Android ARM64, Android 9+ | APK from GitHub Releases. Uses a debug signature. Switching from a differently signed APK may require uninstalling it, which clears local app data. |
-| iOS | Simulator preview only; no official iPhone binary. |
+| iPhone | No installable iPhone release. |
 
 ## Downloads and release history
 
@@ -122,7 +122,7 @@ The client reconnects with backoff. A relay acceptance means the server has acce
 - **Join and switch:** Join with the server, room ID, and key, or paste a private invite. Nearline remembers up to **six** joined rooms on this device and reconnects when it opens. Use **Rooms** to switch, share, or leave. A room still needs its host or relay to be reachable.
 - **Share:** Open the selected room's invite to show its QR code or copy the invite link. If your phone's camera opens Nearline, review the relay and tap **Join room**. If it only shows the text, copy it into the invite field. The QR contains the key, so share it privately. See [QR invite tips](docs/invites.md).
 - **Call:** Inside a room, call an online member or join **Group voice** (up to **four** participants) if enabled. Only one live call can run at a time. Calls use the microphone after you choose to join or accept and grant permission. On Android, the microphone is not kept active when the app is hidden. Headphones are recommended.
-- **Android background delivery:** In **Settings → Alerts**, enable Android system alerts and **Keep receiving in the background**. Nearline shows a persistent stop control while that session runs. An incoming room call can ring and show a lock-screen alert if the phone allows it; otherwise it uses a regular call notification. Android battery, background-network, notification, and full-screen policies still apply. This is not background push and does not work after force-stop or reboot.
+- **Android background delivery:** In **Settings → Alerts**, **Keep receiving in the background** is on by default and remembers your choice. Android must allow Nearline notifications to start that session. Nearline shows a persistent stop control while that session runs. An incoming room call can ring and show a lock-screen alert if the phone allows it; otherwise it uses a regular call notification. Android battery, background-network, notification, and full-screen policies still apply. This is not background push and does not work after force-stop or reboot.
 
 Room creation and calls require the relay to be [updated and configured](docs/relay.md). This repository does not run a public relay. Voice is transported over HTTPS to the relay, not end-to-end encrypted.
 
@@ -134,6 +134,14 @@ Room creation and calls require the relay to be [updated and configured](docs/re
 - Light, Dark and Hacker themes, three palettes, themed settings and a configurable Enter-to-send preference. Chat history is stored locally.
 
 See the [feature brainstorm and scope decisions](docs/feature-notes.md).
+
+## v1.2.0: Transfers and Nearby details
+
+- On Windows, drop up to five files into a Nearby chat, a room direct message, or the room-wide conversation, then review and send. On Android, select multiple files with the attachment picker. Room-wide attachments use a 5 MiB per-file and 20 MiB per-batch limit; the Internet room needs an updated HTTPS relay. Your files reach the room members when you choose to send, not when you drop them.
+- Open **Transfers** or look below a private chat for Nearby file progress, an estimated time remaining, and ⏸ / ▶ controls on supported transfers. The same controls work for Shared Files uploads and downloads. Both Nearby devices must be updated to pause and resume. Voice notes and relay uploads show their progress; a network failure can still end a transfer, and inline uploads do not pause.
+- Nearby direct attachments and Shared Files transfers stay in the conversation history. In **Shared Files → Downloads**, **Choose folder** sets the location for new Nearby downloads and **Save as…** makes a separate copy. On Android, a chosen folder gets a copy while Nearline keeps its private copy. Open common documents and media in the Windows default app or Android's app chooser from the chat or Downloads.
+- In **Nearby**, click or tap the device badge to view the name, device type, local address observed by Nearline, online duration and connection status. The folder icon beside **Your profile** opens your Shared Files directly.
+- In an Internet room, open a **private** conversation and use the Shared Files icon to offer a file to that person. The owner approves or declines requests by default. **Settings → Chat** can auto-approve requests on new offers. Both clients and the HTTPS relay must be updated. Your Nearby file list stays private to Nearby; the relay operator can see files transferred through the relay.
 
 ## v1.1.0: File drop and shared-file cleanup
 
@@ -189,7 +197,7 @@ See the [feature brainstorm and scope decisions](docs/feature-notes.md).
 
 Use the v0.6 relay for room-wide chat and owner controls. Older relays remain usable for the direct conversations they already supported. See [relay options](docs/relay-options.md) before choosing an Internet relay. No public Nearline relay is included.
 
-The unsigned **v0.6.2 Intel Mac iOS Simulator preview** passed the install and launch test. [GitHub Actions run and artifacts](https://github.com/Msaeedh/nearline-chat/actions/runs/47498171022#artifacts) (temporary download; GitHub sign-in required) · [iOS setup and real-device signing requirements](ios/README.md). This is not installable on a physical iPhone.
+[iOS source setup and real-device signing requirements](ios/README.md). No iPhone download is available.
 
 ## Build from source
 
@@ -263,7 +271,7 @@ If CMake can’t locate Qt, set `CMAKE_PREFIX_PATH` to the Qt installation for y
 | --- | --- |
 | ویندوز x64 | فایل ZIP قابل‌حمل. کل پوشه را استخراج کنید و سپس `NearlineChat.exe` را اجرا کنید. فایل اجرایی امضای Authenticode ندارد. |
 | اندروید ARM64، نسخهٔ ۹ به بالا | فایل APK با امضای Debug. اگر امضای نصب قبلی متفاوت باشد، برای نصب ممکن است لازم باشد آن را حذف کنید. حذف برنامه داده‌های محلی‌اش را هم پاک می‌کند. |
-| iOS | فقط پیش‌نمایش شبیه‌ساز؛ بستهٔ رسمی برای نصب روی آیفون وجود ندارد. |
+| iPhone | نسخهٔ قابل نصب برای آیفون منتشر نشده است. |
 
 <a name="fa-downloads"></a>
 
@@ -356,7 +364,7 @@ If CMake can’t locate Qt, set `CMAKE_PREFIX_PATH` to the Qt installation for y
 - **عضویت و جابه‌جایی:** دستگاه حداکثر شش عضویت را به یاد می‌سپارد و هنگام اجرای بعدی برای اتصال مجدد تلاش می‌کند. از **Rooms** برای جابه‌جایی، دعوت یا خروج استفاده کنید. میزبانی محلی پس از خروج از برنامه باید دوباره شروع شود.
 - **دعوت:** QR را اسکن کنید یا لینک را در فرم دعوت بچسبانید. قبل از **Join room** آدرس و نام را بررسی کنید. QR حاوی کلید است؛ فقط برای افراد مورد اعتماد بفرستید. [راهنمای دعوت با QR](docs/invites.md)
 - **تماس:** در یک room، به یک عضو آنلاین زنگ بزنید یا، اگر فعال است، به **Group voice** با حداکثر چهار نفر بپیوندید. در هر لحظه فقط یک تماس زنده فعال است. میکروفون پس از پذیرش یا پیوستن و اعطای مجوز استفاده می‌شود. در اندروید، برنامه هنگام پنهان بودن میکروفون را فعال نگه نمی‌دارد. استفاده از هدفون توصیه می‌شود.
-- **دریافت پس‌زمینه در اندروید:** در **Settings → Alerts**، گزینه‌های **Android system alerts** و **Keep receiving in the background** را فعال کنید. در صورت اجازهٔ گوشی، تماس می‌تواند زنگ و اعلان صفحهٔ قفل داشته باشد؛ در غیر این صورت اعلان عادی نمایش داده می‌شود. پس از توقف اجباری یا راه‌اندازی مجدد دستگاه، دریافت پس‌زمینه ادامه پیدا نمی‌کند. این قابلیت اعلان پوش عمومی نیست.
+- **دریافت پس‌زمینه در اندروید:** در **Settings → Alerts**، گزینهٔ **Keep receiving in the background** به‌صورت پیش‌فرض روشن است و انتخاب شما ذخیره می‌شود. برای شروع این نشست، اندروید باید مجوز اعلان Nearline را بدهد. در صورت اجازهٔ گوشی، تماس می‌تواند زنگ و اعلان صفحهٔ قفل داشته باشد؛ در غیر این صورت اعلان عادی نمایش داده می‌شود. پس از توقف اجباری یا راه‌اندازی مجدد دستگاه، دریافت پس‌زمینه ادامه پیدا نمی‌کند. این قابلیت اعلان پوش عمومی نیست.
 
 <a name="fa-features"></a>
 
@@ -368,6 +376,14 @@ If CMake can’t locate Qt, set `CMAKE_PREFIX_PATH` to the Qt installation for y
 - سه حالت **Light**، **Dark** و **Hacker Dark**، سه پالت رنگ، اندازهٔ متن و تنظیم ارسال با Enter. تاریخچه روی دستگاه ذخیره می‌شود.
 
 [ایده‌ها و تصمیم‌های طراحی](docs/feature-notes.md)
+
+#### v1.2.0: پیشرفت انتقال و جزئیات Nearby
+
+- در ویندوز حداکثر پنج فایل را روی گفت‌وگوی خصوصی **Nearby**، گفت‌وگوی خصوصی room یا گفت‌وگوی عمومی room بکشید، نام‌ها را بررسی کنید و سپس **Send** را بزنید. در اندروید، دکمهٔ پیوست چند فایل را انتخاب می‌کند. در گفت‌وگوی عمومی هر فایل حداکثر ۵ MiB و هر دسته حداکثر ۲۰ MiB است. در room اینترنتی، رلهٔ HTTPS باید به‌روز باشد. کشیدن فایل به‌تنهایی چیزی برای اعضای room نمی‌فرستد.
+- درصد و زمان تقریبی باقی‌ماندهٔ انتقال فایل را در **Transfers** یا پایین چت خصوصی ببینید. دکمه‌های ⏸ و ▶ برای مکث و ادامهٔ انتقال‌های پشتیبانی‌شده در **Nearby** (شامل **Shared Files**) هستند و به نسخهٔ جدید در هر دو دستگاه نیاز دارند. پیشرفت ارسال پیام صوتی و ارسال از طریق رله هم نمایش داده می‌شود، اما ارسال یک‌مرحله‌ای را نمی‌توان در میانه متوقف و ادامه داد و قطع ارتباط می‌تواند انتقال را پایان دهد.
+- پیوست‌های خصوصی **Nearby** و انتقال‌های **Shared Files** در تاریخچهٔ گفت‌وگو می‌مانند. در **Shared Files → Downloads**، با **Choose folder** مقصد دانلودهای جدید Nearby را انتخاب کنید یا با **Save as…** یک فایل را جداگانه ذخیره کنید. در اندروید یک نسخه در پوشهٔ انتخابی و نسخهٔ خصوصی در Nearline می‌ماند. اسناد و رسانه‌های رایج از چت یا **Downloads** در برنامهٔ پیش‌فرض ویندوز یا انتخاب‌گر برنامهٔ اندروید باز می‌شوند.
+- روی نشان گوشی یا کامپیوتر در **Nearby** بزنید تا نام، نوع دستگاه، نشانی محلی که Nearline دیده، مدت آنلاین بودن و وضعیت اتصال را ببینید. نشان پوشه کنار **Your profile** فهرست **Shared Files** شما را باز می‌کند.
+- برای اشتراک‌گذاری روی اینترنت، در یک room وارد گفت‌وگوی خصوصی شوید و با نشان **Shared Files** یک فایل را به همان شخص پیشنهاد دهید. درخواست دانلود به‌صورت پیش‌فرض به تأیید مالک نیاز دارد. در **Settings → Chat** می‌توانید تأیید خودکار را برای پیشنهادهای جدید فعال کنید. هر دو برنامه و رلهٔ HTTPS باید به‌روز باشند. فهرست **Nearby** در room منتشر نمی‌شود؛ فایل ارسالی از رله برای گردانندهٔ آن قابل مشاهده است.
 
 #### v1.1.0: کشیدن فایل و پاک‌سازی فهرست اشتراک‌گذاری
 
@@ -418,7 +434,7 @@ If CMake can’t locate Qt, set `CMAKE_PREFIX_PATH` to the Qt installation for y
 - **Downloads** برای مدیریت فایل‌های دریافت‌شده است. حذف تاریخچه با حذف نسخهٔ دانلودشده فرق دارد. در این نسخه، اشتراک عکس پروفایل ابتدا خاموش بود؛ رفتار نسخه‌های بعدی در بالا آمده است.
 - بخش راهنما با کلیک روی لوگو در دسترس است. از رلهٔ سازگار با v0.6 برای پیام گروهی و کنترل‌های سازنده استفاده کنید.
 
-[پیش‌نمایش شبیه‌ساز iOS در نسخهٔ v0.6.2](https://github.com/Msaeedh/nearline-chat/actions/runs/47498171022#artifacts) روی شبیه‌ساز Intel Mac آزموده شد؛ این بستهٔ آزمایشی روی آیفون نصب نمی‌شود و فایل آن ممکن است دیگر در گیت‌هاب موجود نباشد. [راهنمای iOS](ios/README.md)
+[راهنمای کد منبع iOS و امضای لازم برای نصب روی آیفون](ios/README.md). در حال حاضر نسخه‌ای برای دانلود و نصب روی آیفون وجود ندارد.
 
 <a name="fa-build"></a>
 

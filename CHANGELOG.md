@@ -1,5 +1,15 @@
 # Nearline Chat changelog
 
+## v1.2.0
+
+- Multi-file drag-and-drop and attachment picking in private chats and room feeds.
+- Nearby and Shared Files transfer rows in chat, remaining-time estimates, and negotiated pause/resume.
+- A selectable download folder, individual Save as, and opening common attachments with the system viewer.
+- File and voice-note upload feedback for private chats and room voice notes.
+- Nearby device badges and live details, plus a Shared Files shortcut beside the profile.
+- Explicit Internet file offers with owner approval and an opt-in auto-approval policy.
+- Persistent, default-on Android background receiving; simulator-only iOS CI removed.
+
 ## 1.1.0
 
 - Desktop file drop stages a local file in a private conversation; it never sends or replaces an existing draft on its own. Use Ctrl+O to open the file picker with the keyboard.

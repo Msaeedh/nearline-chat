@@ -39,6 +39,20 @@ QVariantMap approval(const LocalTransfers &files) {
         if (item.toMap().value("approve").toBool()) return item.toMap();
     return {};
 }
+QVariantMap activeTransfer(const LocalTransfers &files) {
+    for (const auto &item : files.tasks()) {
+        const auto row = item.toMap();
+        if (row.value("active").toBool() && row.value("streaming").toBool()) return row;
+    }
+    return {};
+}
+QVariantMap transferRow(const PeerHub &hub, const QString &id) {
+    for (const auto &entry : hub.messages()) {
+        const auto row = entry.toMap();
+        if (row.value("messageId") == id && row.value("streamed").toBool()) return row;
+    }
+    return {};
+}
 QVariantMap newest(const LocalTransfers &files) {
     return files.downloads().isEmpty() ? QVariantMap{} : files.downloads().first().toMap();
 }
@@ -82,22 +96,49 @@ int main(int argc, char **argv) {
         CHECK(f.seek(f.size() - 3) && f.write("end") == 3);
     }
     const QUrl bigUrl = QUrl::fromLocalFile(big);
+    const auto custom = root.filePath("chosen-downloads");
+    CHECK(QDir().mkpath(custom));
+    CHECK(!bFiles.setDownloadsFolder(QUrl::fromLocalFile(root.filePath("not-a-folder"))));
+    CHECK(!bFiles.customDownloadLocation());
     CHECK(aFiles.offer(bob,bigUrl));
     CHECK(until([&] { return !approval(bFiles).isEmpty(); }));
     CHECK(approval(bFiles).value("moved").toInt() == 0 && bFiles.downloads().isEmpty());
     CHECK(aFiles.tasks().first().toMap().value("moved").toInt() == 0);
-    aFiles.cancel(aFiles.tasks().first().toMap().value("id").toString());
+    const auto canceledId = approval(bFiles).value("id").toString();
+    CHECK(transferRow(a, canceledId).value("delivery") == "sending");
+    CHECK(transferRow(b, canceledId).value("delivery") == "sending");
+    aFiles.cancel(canceledId);
     CHECK(until([&] { return approval(bFiles).isEmpty(); }));
+    CHECK(transferRow(a, canceledId).value("delivery") == "failed"
+        && transferRow(b, canceledId).value("delivery") == "failed");
+    CHECK(!transferRow(a, canceledId).contains("localCopy") && !transferRow(b, canceledId).contains("localCopy"));
     CHECK(bFiles.downloads().isEmpty());
     CHECK(aFiles.offer(bob,bigUrl));
     CHECK(until([&] { return !approval(bFiles).isEmpty(); }));
-    bFiles.accept(approval(bFiles).value("id").toString());
-    CHECK(until([&] { return !newest(bFiles).isEmpty() && !a.messages().isEmpty(); },20000));
+    const auto offerId = approval(bFiles).value("id").toString();
+    bFiles.accept(offerId);
+    CHECK(activeTransfer(bFiles).value("canPause").toBool());
+    bFiles.setPaused(offerId, true);
+    CHECK(until([&] { return activeTransfer(bFiles).value("canPause").toBool()
+        && activeTransfer(aFiles).value("paused").toBool(); }));
+    CHECK(activeTransfer(bFiles).value("localPaused").toBool() && bFiles.downloads().isEmpty());
+    CHECK(activeTransfer(bFiles).value("eta").toDouble() == -1);
+    const auto held = activeTransfer(bFiles).value("moved").toLongLong();
+    CHECK(!until([&] { return activeTransfer(bFiles).value("moved").toLongLong() != held
+        || !bFiles.downloads().isEmpty(); }, 200));
+    CHECK(bFiles.setDownloadsFolder(QUrl::fromLocalFile(custom)));
+    CHECK(bFiles.customDownloadLocation());
+    bFiles.setPaused(offerId, false);
+    CHECK(until([&] { return !newest(bFiles).isEmpty() && transferRow(a, offerId).value("delivery") == "sent"; },20000));
     CHECK(newest(bFiles).value("size").toLongLong() == 100000001);
     const auto copy = bFiles.copyUrl(newest(bFiles).value("id").toString());
     const auto hash = digest(bigUrl);
     CHECK(hash.size() == 32 && hash == digest(copy));
-    CHECK(b.messages().first().toMap().value("localCopy").toString() == copy.toLocalFile());
+    CHECK(!QDir(custom).relativeFilePath(copy.toLocalFile()).startsWith(QStringLiteral("Nearline-")));
+    CHECK(QFileInfo(copy.toLocalFile()).absolutePath().startsWith(QFileInfo(root.filePath("bob")).canonicalFilePath() + '/'));
+    CHECK(transferRow(b, offerId).value("delivery") == "received");
+    CHECK(transferRow(b, offerId).value("localCopy").toString() == copy.toLocalFile());
+    CHECK(a.messages().size() == 2 && b.messages().size() == 2);
     bFiles.removeDownload(newest(bFiles).value("id").toString(), false);
     CHECK(bFiles.downloads().isEmpty() && QFile::exists(copy.toLocalFile()));
 
@@ -117,6 +158,14 @@ int main(int argc, char **argv) {
     const auto smallId = newest(bFiles).value("id").toString();
     const auto saved = bFiles.copyUrl(smallId);
     CHECK(digest(small) == digest(saved));
+    CHECK(QFileInfo(saved.toLocalFile()).absolutePath().startsWith(QFileInfo(custom).canonicalFilePath() + '/'));
+    bFiles.resetDownloadsFolder();
+    CHECK(!bFiles.customDownloadLocation() && bFiles.copyUrl(smallId) == saved);
+    const auto anotherCopy = QUrl::fromLocalFile(root.filePath("chosen-name.txt"));
+    CHECK(!bFiles.saveDownloadAs(smallId, saved));
+    CHECK(bFiles.saveDownloadAs(smallId, anotherCopy));
+    CHECK(until([&] { return bFiles.message().contains("location you chose"); }));
+    CHECK(digest(small) == digest(anotherCopy));
     bFiles.removeDownload(smallId,true);
     CHECK(!QFile::exists(saved.toLocalFile()) && QFile::exists(small.toLocalFile()));
     aFiles.removeShare(row.value("id").toString());
@@ -125,6 +174,19 @@ int main(int argc, char **argv) {
     CHECK(until([&] { return bFiles.remoteShares().isEmpty()
         && bFiles.remoteMessage().contains("no longer listed"); }));
     CHECK(bFiles.downloads().isEmpty());
+
+    {
+        PeerHub settingHub(aOpts);
+        LocalTransfers persisted(&settingHub, root.filePath("persist-base"), true);
+        CHECK(persisted.setDownloadsFolder(QUrl::fromLocalFile(custom)));
+    }
+    {
+        PeerHub settingHub(aOpts);
+        LocalTransfers persisted(&settingHub, root.filePath("persist-base"), true);
+        CHECK(persisted.customDownloadLocation());
+        CHECK(persisted.downloadsFolder().toLocalFile() == QFileInfo(custom).canonicalFilePath());
+        persisted.resetDownloadsFolder();
+    }
 
     // The multi-select picker adds original files in one operation, with
     // duplicates ignored and readable files retained if another is missing.
@@ -186,6 +248,28 @@ int main(int argc, char **argv) {
     CHECK(until([&] { return bFiles.remoteShares().size() == 1; }));
     const auto cachedBig = idFor(bFiles, "big.bin");
     CHECK(!cachedBig.isEmpty());
+    // Pause on the upload side of a Shared Files request after actual bytes
+    // leave the socket, then resume and verify the complete original bytes.
+    QString uploadId;
+    const auto pauseUpload = QObject::connect(&aFiles, &LocalTransfers::changed, &app, [&] {
+        const auto row = activeTransfer(aFiles);
+        const auto moved = row.value("moved").toLongLong();
+        if (!uploadId.isEmpty() || !row.value("canPause").toBool()
+            || moved <= 0 || moved >= row.value("size").toLongLong()) return;
+        uploadId = row.value("id").toString();
+        aFiles.setPaused(uploadId, true);
+    });
+    CHECK(bFiles.download(alice, cachedBig, true));
+    CHECK(until([&] { return !uploadId.isEmpty() && activeTransfer(aFiles).value("canPause").toBool()
+        && activeTransfer(bFiles).value("paused").toBool(); }));
+    QObject::disconnect(pauseUpload);
+    CHECK(bFiles.downloads().isEmpty());
+    CHECK(transferRow(a, uploadId).value("sharedFile").toBool() && transferRow(b, uploadId).value("sharedFile").toBool());
+    CHECK(transferRow(a, uploadId).value("delivery") == "sending" && transferRow(b, uploadId).value("delivery") == "sending");
+    aFiles.setPaused(uploadId, false);
+    CHECK(until([&] { return !newest(bFiles).isEmpty() && transferRow(a, uploadId).value("delivery") == "sent"; }, 20000));
+    CHECK(transferRow(b, uploadId).value("delivery") == "received");
+    CHECK(hash == digest(bFiles.copyUrl(newest(bFiles).value("id").toString())));
     a.setActive(false);
     CHECK(until([&] { return !b.localTransferAvailable(alice); }));
     CHECK(!bFiles.download(alice, cachedBig, true));

@@ -1,8 +1,10 @@
 #pragma once
 
 #include "chathistory.h"
+#include "uploadmeter.h"
 
 #include <QElapsedTimer>
+#include <QPointer>
 #include <QHash>
 #include <QJsonObject>
 #include <QList>
@@ -21,15 +23,19 @@ class RelayClient final : public QObject {
     Q_PROPERTY(QVariantList messages READ messages NOTIFY messagesChanged)
     Q_PROPERTY(QString selectedPeerId READ selectedPeerId NOTIFY selectedPeerChanged)
     Q_PROPERTY(QString selectedPeerName READ selectedPeerName NOTIFY selectedPeerChanged)
+    Q_PROPERTY(QVariantMap attachmentUpload READ attachmentUpload NOTIFY attachmentUploadChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY statusTextChanged)
     Q_PROPERTY(QString state READ state NOTIFY stateChanged)
     Q_PROPERTY(bool roomChatSupported READ roomChatSupported NOTIFY roomInfoChanged)
     Q_PROPERTY(bool roomOwner READ roomOwner NOTIFY roomInfoChanged)
     Q_PROPERTY(QString roomTitle READ roomTitle NOTIFY roomInfoChanged)
     Q_PROPERTY(QString roomDescription READ roomDescription NOTIFY roomInfoChanged)
+    Q_PROPERTY(bool roomFilesSupported READ roomFilesSupported NOTIFY roomInfoChanged)
     Q_PROPERTY(bool roomVoiceNotes READ roomVoiceNotes NOTIFY roomInfoChanged)
     Q_PROPERTY(bool roomGroupCalls READ roomGroupCalls NOTIFY roomInfoChanged)
     Q_PROPERTY(QVariantList roomMessages READ roomMessages NOTIFY roomMessagesChanged)
+    Q_PROPERTY(bool externalSharingSupported READ externalSharingSupported NOTIFY externalSharesChanged)
+    Q_PROPERTY(bool externalShareAutoApprove READ externalShareAutoApprove NOTIFY externalSharesChanged)
     Q_PROPERTY(bool messageActivitySupported READ messageActivitySupported NOTIFY messageActivitySupportedChanged)
 
 public:
@@ -44,15 +50,18 @@ public:
     QString selectedPeerId() const { return selected_; }
     QString selectedPeerName() const;
     QString statusText() const;
+    QVariantMap attachmentUpload() const { return upload_.snapshot(); }
     QString state() const { return state_; }
     Q_INVOKABLE bool deviceHosted() const;
     bool roomChatSupported() const { return roomChatSupported_; }
     bool roomOwner() const { return roomOwner_; }
     QString roomTitle() const { return roomTitle_; }
     QString roomDescription() const { return roomDescription_; }
+    bool roomFilesSupported() const { return roomFilesSupported_; }
     bool roomVoiceNotes() const { return roomVoiceNotes_; }
     bool roomGroupCalls() const { return roomGroupCalls_; }
     void setInteractive(bool interactive);
+    Q_INVOKABLE bool sendRoomFiles(const QVariantList &payloads);
     Q_INVOKABLE bool sendRoomPayload(const QVariantMap &payload);
     QVariantList roomMessages() const { return roomMessages_; }
     void setRoomOwnerKey(const QString &key);
@@ -77,6 +86,15 @@ public:
     Q_INVOKABLE bool clearSelectedChat();
     Q_INVOKABLE bool clearRoomChat();
     Q_INVOKABLE bool cancelQueuedAttachment(const QString &messageId);
+    bool externalSharingSupported() const { return externalSharingSupported_; }
+    bool externalShareAutoApprove() const;
+    Q_INVOKABLE void setExternalShareAutoApprove(bool enabled);
+    Q_INVOKABLE QVariantMap externalShareState(const QString &peer) const;
+    Q_INVOKABLE bool offerExternalShare(const QString &peer, const QVariantMap &payload);
+    Q_INVOKABLE bool offerExternalCatalogShare(const QString &peer, QObject *catalog, const QString &entryId);
+    Q_INVOKABLE bool requestExternalShare(const QString &peer);
+    Q_INVOKABLE bool resolveExternalShare(const QString &peer, bool approve);
+    Q_INVOKABLE bool withdrawExternalShare(const QString &peer);
     bool messageActivitySupported() const { return messageActivitySupported_; }
     Q_INVOKABLE bool markMessageSeen(const QString &messageId, bool roomWide);
     Q_INVOKABLE bool setMessageReaction(const QString &messageId, const QString &emoji, bool roomWide);
@@ -85,12 +103,14 @@ signals:
     void displayNameChanged();
     void peersChanged();
     void messagesChanged();
+    void attachmentUploadChanged();
     void messageActivitySupportedChanged();
     void selectedPeerChanged();
     void statusTextChanged();
     void stateChanged();
     void roomInfoChanged();
     void roomMessagesChanged();
+    void externalSharesChanged();
     void incomingMessage(const QString &senderName, const QString &kind);
     void memberPresenceChanged(const QString &personName, bool online);
     void incomingCall(const QString &peerName);
@@ -102,6 +122,7 @@ private:
         bool online = false;
         bool roomMember = false;
         bool fileChunks = false;
+        bool externalShares = false;
         QString avatarEncoded;
         QUrl avatar;
         QVariantList messages;
@@ -118,7 +139,26 @@ private:
 
     bool removeSelectedChat(bool keepConversation);
     void cancelChatOutbox(const QString &recipient);
-    bool enqueue(QJsonObject message);
+    bool enqueue(QJsonObject message, const QString &recipient = {});
+    struct PrivateShare {
+        QString id, peer, name, state, messageId;
+        QElapsedTimer age;
+        QString approvalEpoch, catalogId;
+        QPointer<QObject> catalog;
+        QByteArray fingerprint;
+        QVariantMap payload;
+    };
+    void resetExternalShares();
+    void expireExternalShares();
+    void receiveExternalShare(const QString &peer, const QJsonObject &item);
+    bool sendExternalControl(const QString &peer, const QString &action, const QString &id,
+                             const QString &filename = {});
+    bool externalPeerReady(const QString &peer) const;
+    void finishExternalTransfer(const QString &peer, const QString &id, bool accepted);
+    bool externalSharingSupported_ = false;
+    PrivateShare outgoingShare_;
+    QHash<QString, PrivateShare> receivedShares_;
+
     QJsonObject nextWireItem() const;
     void receiveFilePart(const QString &sender, const QJsonObject &item);
     void record(const QString &peerId, const QJsonObject &message, bool outgoing);
@@ -143,6 +183,8 @@ private:
     QNetworkReply *reply_ = nullptr;
     QTimer poll_;
     QElapsedTimer syncStarted_;
+    UploadMeter upload_;
+    void clearUpload();
     bool interactive_ = true;
     QTimer deadline_;
     QUrl endpoint_;
@@ -159,6 +201,7 @@ private:
     QList<QJsonObject> outbox_;
     QString droppedOutboxId_;
     bool roomChatSupported_ = false, roomOwner_ = false;
+    bool roomFilesSupported_ = false;
     bool roomVoiceNotes_ = false, roomGroupCalls_ = true;
     QString roomOwnerKey_, roomTitle_, roomDescription_;
     QVariantList roomMessages_;

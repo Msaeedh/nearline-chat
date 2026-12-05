@@ -1,5 +1,7 @@
 #include <QNetworkProxy>
 #include "localtransfers.h"
+#include "attachmentpayload.h"
+#include <QElapsedTimer>
 #include "peerhub.h"
 
 #include <QDateTime>
@@ -15,17 +17,25 @@
 #include <QStorageInfo>
 #include <QTcpSocket>
 #include <QTimer>
+#include <QTemporaryFile>
+#include <QCoreApplication>
+#include <QThreadPool>
+#include <QPointer>
 #include <QUuid>
 #include <cmath>
 #include <memory>
 #ifdef Q_OS_ANDROID
-#include <QCoreApplication>
 #include <QJniObject>
 #endif
 
 namespace {
 constexpr qint64 approvalLimit = 100'000'000;
-constexpr qint64 bufferSize = 256 * 1024;
+constexpr qint64 chunkSize = 256 * 1024;
+constexpr qint64 bufferSize = 1024 * 1024;
+constexpr int transferTimeout = 30'000;
+constexpr int pausedTimeout = 15 * 60 * 1000;
+constexpr int maxTransfers = 12;
+constexpr int flowSlots = 4;
 constexpr qint64 headerLimit = 64 * 1024;
 constexpr auto protocol = "nearline-files/1";
 
@@ -123,10 +133,19 @@ bool writeLine(QTcpSocket *socket, const QJsonObject &obj) {
 struct LocalTransfers::Job {
     enum Stage { Incoming, Reply, WaitApproval, Send, Receive, Ack };
     QTcpSocket *socket = nullptr;
+    QTcpSocket *controlSocket = nullptr;
     QTimer *timer = nullptr;
     Stage stage = Incoming;
-    QString id, copyId, peer, operation, share, name, path;
-    qint64 size = -1, moved = 0, lastUi = 0;
+    QString id, copyId, peer, operation, share, name, path, destinationRoot, destinationPath, exportTree;
+    qint64 size = -1, moved = 0, sampleStart = 0;
+    QElapsedTimer sample, ui;
+    int pauseSequence = 0, remotePauseSequence = 0;
+    bool pausable = false, localPaused = false, remotePaused = false, pausePending = false;
+    bool reportedBytes = false;
+    bool paused() const { return localPaused || remotePaused; }
+    qint64 transferred() const {
+        return stage == Send ? qMax<qint64>(0, moved - socket->bytesToWrite()) : moved;
+    }
     bool approvedLarge = false, client = false;
     quint64 generation = 0;
     std::unique_ptr<QFile> source;
@@ -140,6 +159,13 @@ LocalTransfers::LocalTransfers(PeerHub *hub, const QString &path, bool persist, 
                    .filePath(QStringLiteral("local-downloads")) : path), persist_(persist) {
     if (persist_) {
         QSettings cfg;
+#if defined(Q_OS_ANDROID)
+        exportTree_ = cfg.value("localFiles/exportTree").toString();
+        exportLabel_ = cfg.value("localFiles/exportLabel").toString();
+#elif !defined(Q_OS_IOS)
+        const auto stored = cfg.value("localFiles/downloadDestination").toString();
+        if (QDir::isAbsolutePath(stored)) customDirectory_ = stored;
+#endif
         const auto saved = cfg.value("localFiles/shares").toList();
         for (const auto &row : saved) {
             if (shares_.size() == 48) break;
@@ -154,7 +180,7 @@ LocalTransfers::LocalTransfers(PeerHub *hub, const QString &path, bool persist, 
     server_.setMaxPendingConnections(12);
     connect(&server_, &QTcpServer::newConnection, this, [this] {
         while (auto *socket = server_.nextPendingConnection()) {
-            if (!hub_->active() || jobs_.size() >= 12) { socket->abort(); socket->deleteLater(); continue; }
+            if (!hub_->active() || jobs_.size() >= maxTransfers + flowSlots) { socket->abort(); socket->deleteLater(); continue; }
             makeJob(socket);
         }
     });
@@ -284,6 +310,27 @@ QVariantList LocalTransfers::shares() const {
     }
     return list;
 }
+QVariantMap LocalTransfers::externalSharePayload(const QString &id, bool pruneMissing) {
+    for (const auto &entry : std::as_const(shares_)) {
+        const auto row = entry.toMap();
+        if (row.value("id").toString() != id) continue;
+        const auto path = row.value("path").toString();
+        QFile source(path);
+        if (!isRegularOriginal(path) || !source.open(QIODevice::ReadOnly)) {
+            if (pruneMissing && sourceDisappearedAfterOpen(path) && eraseShare(id))
+                notify(tr("Removed a missing file from sharing."));
+            return {};
+        }
+        const auto name = row.value("name").toString();
+        const auto size = source.size();
+        if (!NearlineAttachment::validName(name) || size <= 0 || size > NearlineAttachment::maxBytes) return {};
+        const auto bytes = source.read(NearlineAttachment::maxBytes + 1);
+        if (bytes.size() != size || source.error() != QFileDevice::NoError
+            || !isRegularOriginal(path)) return {};
+        return {{"name", name}, {"data", QString::fromLatin1(bytes.toBase64())}};
+    }
+    return {};
+}
 QJsonObject LocalTransfers::manifest() const {
     QJsonArray rows;
     for (const auto &entry : shares()) {
@@ -303,32 +350,200 @@ void LocalTransfers::persist() {
 QString LocalTransfers::storedFile(const QString &id, const QString &name) const {
     if (!isId(id)) return {};
     QString fileName = name;
-    if (fileName.isEmpty()) {
-        for (const auto &entry : downloads_) {
-            const auto row = entry.toMap();
-            if (row.value("id").toString() == id) { fileName = row.value("name").toString(); break; }
-        }
+    QString root = directory_; // Legacy rows predate the optional root setting.
+    for (const auto &entry : downloads_) {
+        const auto row = entry.toMap();
+        if (row.value("id").toString() != id) continue;
+        if (fileName.isEmpty()) fileName = row.value("name").toString();
+        const auto saved = row.value("root").toString();
+        if (QDir::isAbsolutePath(saved)) root = saved;
+        break;
     }
     if (fileName.isEmpty()) return {};
-    // Prefix keeps Windows special filenames (CON, NUL, etc.) as ordinary files.
-    return QDir(directory_).filePath(id + QStringLiteral("/Nearline-") + cleanName(fileName));
+    const auto canonicalRoot = QFileInfo(root).canonicalFilePath();
+    if (canonicalRoot.isEmpty()) return {};
+    const auto expected = QDir(canonicalRoot).filePath(id);
+    const QFileInfo folder(expected);
+    if (!folder.isDir() || folder.isSymLink()
+            || QDir::cleanPath(folder.canonicalFilePath()) != QDir::cleanPath(expected)) return {};
+    const auto path = QDir(expected).filePath(QStringLiteral("Nearline-") + cleanName(fileName));
+    return QFileInfo(path).isSymLink() ? QString{} : path;
 }
+QString LocalTransfers::downloadLocation() const {
+#ifdef Q_OS_ANDROID
+    return exportTree_.isEmpty() ? tr("Nearline’s private Downloads") : exportLabel_;
+#else
+    return QDir::toNativeSeparators(customDirectory_.isEmpty() ? directory_ : customDirectory_);
+#endif
+}
+bool LocalTransfers::customDownloadLocation() const { return !customDirectory_.isEmpty() || !exportTree_.isEmpty(); }
 QUrl LocalTransfers::downloadsFolder() const {
-    return QDir().mkpath(directory_) ? QUrl::fromLocalFile(directory_) : QUrl();
+    const auto root = customDirectory_.isEmpty() ? directory_ : customDirectory_;
+    return (customDirectory_.isEmpty() ? QDir().mkpath(root) : QFileInfo(root).isDir())
+        ? QUrl::fromLocalFile(root) : QUrl();
+}
+bool LocalTransfers::setDownloadsFolder(const QUrl &folder) {
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+    Q_UNUSED(folder);
+    return false;
+#else
+    const auto file = folder.isLocalFile() ? QFileInfo(folder.toLocalFile()) : QFileInfo();
+    const auto root = file.isDir() ? file.canonicalFilePath() : QString{};
+    if (root.isEmpty()) {
+        notify(tr("Choose an existing folder you can write to."));
+        return false;
+    }
+    QTemporaryFile probe(QDir(root).filePath(QStringLiteral(".nearline-check-XXXXXX")));
+    if (!probe.open()) {
+        notify(tr("Nearline cannot write to that folder."));
+        return false;
+    }
+    customDirectory_ = root;
+    if (persist_) QSettings().setValue("localFiles/downloadDestination", root);
+    emit downloadLocationChanged();
+    notify(tr("Download folder changed for new transfers."));
+    return true;
+#endif
+}
+void LocalTransfers::resetDownloadsFolder() {
+    customDirectory_.clear();
+    exportTree_.clear();
+    exportLabel_.clear();
+    if (persist_) {
+        QSettings cfg;
+        cfg.remove("localFiles/downloadDestination");
+        cfg.remove("localFiles/exportTree");
+        cfg.remove("localFiles/exportLabel");
+    }
+    emit downloadLocationChanged();
+    notify(tr("New downloads will use Nearline’s default folder."));
+}
+void LocalTransfers::chooseAndroidDownloadsFolder() {
+#ifdef Q_OS_ANDROID
+    if (findChild<QTimer *>(QStringLiteral("downloadFolderPickerPoll"), Qt::FindDirectChildrenOnly)) return;
+    QNativeInterface::QAndroidApplication::runOnAndroidMainThread([]() -> QVariant {
+        QJniObject::callStaticMethod<jboolean>("com/saeed/nearlinechat/NearlineActivity", "openDownloadFolderPicker", "()Z");
+        return {};
+    });
+    // The result may arrive just before or after Qt's foreground transition.
+    // Listen only while the chooser is pending; canceled pickers expire.
+    auto *timer = new QTimer(this);
+    timer->setObjectName(QStringLiteral("downloadFolderPickerPoll"));
+    int attempts = 0;
+    connect(timer, &QTimer::timeout, this, [this, timer, attempts]() mutable {
+        const auto choice = QJniObject::callStaticObjectMethod("com/saeed/nearlinechat/NearlineActivity",
+            "takeDownloadFolderSelection", "()Ljava/lang/String;").toString();
+        if (choice.isEmpty()) {
+            if (++attempts >= 240) timer->deleteLater();
+            return;
+        }
+        timer->stop();
+        timer->deleteLater();
+        const auto result = QJsonDocument::fromJson(choice.toUtf8()).object();
+        const auto tree = result.value("uri").toString(), label = result.value("label").toString();
+        if (tree.isEmpty() || QUrl(tree).scheme() != "content") {
+            if (result.contains("error")) notify(tr("Could not save access to that folder."));
+            return;
+        }
+        exportTree_ = tree;
+        exportLabel_ = label.isEmpty() ? tr("Selected Android folder") : label;
+        if (persist_) {
+            QSettings cfg;
+            cfg.setValue("localFiles/exportTree", exportTree_);
+            cfg.setValue("localFiles/exportLabel", exportLabel_);
+        }
+        emit downloadLocationChanged();
+        notify(tr("New downloads will also be copied to the selected folder."));
+    });
+    timer->start(500);
+#endif
+}
+void LocalTransfers::exportCompletedDownload(const QString &tree, const QString &path, const QString &name) {
+#ifdef Q_OS_ANDROID
+    if (tree.isEmpty()) return;
+    // Serialize writes so several downloads cannot overload a document provider.
+    static QThreadPool exportPool;
+    exportPool.setMaxThreadCount(1);
+    const QPointer<LocalTransfers> guard(this);
+    exportPool.start([tree, path, name, guard] {
+        const auto uri = QJniObject::callStaticObjectMethod("com/saeed/nearlinechat/NearlineActivity",
+            "exportDownloadToTree", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+            QJniObject::fromString(tree).object<jstring>(), QJniObject::fromString(path).object<jstring>(),
+            QJniObject::fromString(name).object<jstring>()).toString();
+        if (auto *app = QCoreApplication::instance())
+            QMetaObject::invokeMethod(app, [guard, exported = !uri.isEmpty()] {
+                if (guard && !exported) guard->notify(tr("Saved in Nearline. Could not copy to your selected folder; check its availability and permissions."));
+            }, Qt::QueuedConnection);
+    });
+#else
+    Q_UNUSED(tree); Q_UNUSED(path); Q_UNUSED(name);
+#endif
 }
 QUrl LocalTransfers::copyUrl(const QString &id) const {
     const auto path = storedFile(id);
     return !path.isEmpty() && QFileInfo::exists(path) ? QUrl::fromLocalFile(path) : QUrl();
 }
+bool LocalTransfers::saveDownloadAs(const QString &id, const QUrl &destination) {
+    if (savingCopy_) {
+        notify(tr("Wait for the current Save as copy to finish."));
+        return false;
+    }
+    const auto source = copyUrl(id).toLocalFile();
+    const auto target = filePath(destination);
+    if (source.isEmpty() || target.isEmpty() || QFileInfo(target).canonicalFilePath() == source) {
+        notify(tr("Choose a different destination for an available download."));
+        return false;
+    }
+    savingCopy_ = true;
+    notify(tr("Saving a copy…"));
+    const QPointer<LocalTransfers> guard(this);
+    auto *app = QCoreApplication::instance();
+    QThreadPool::globalInstance()->start([app, guard, source, target, destination] {
+        QFile input(source);
+        const auto writeCopy = [&input](QIODevice &output) {
+            while (!input.atEnd()) {
+                const auto bytes = input.read(256 * 1024);
+                if (bytes.isEmpty() || output.write(bytes) != bytes.size()) return false;
+            }
+            return input.error() == QFileDevice::NoError;
+        };
+        bool saved = false;
+        if (input.open(QIODevice::ReadOnly)) {
+#ifdef Q_OS_ANDROID
+            if (destination.scheme() == QStringLiteral("content")) {
+                QFile output(target);
+                saved = output.open(QIODevice::WriteOnly | QIODevice::Truncate) && writeCopy(output) && output.flush();
+            } else
+#endif
+            {
+                QSaveFile output(target);
+                saved = output.open(QIODevice::WriteOnly) && writeCopy(output) && output.commit();
+            }
+        }
+        QMetaObject::invokeMethod(app, [guard, saved] {
+            if (!guard) return;
+            guard->savingCopy_ = false;
+            guard->notify(saved ? tr("Saved a copy to the location you chose.") : tr("Could not save a copy; the original download was kept."));
+        }, Qt::QueuedConnection);
+    });
+    return true;
+}
 void LocalTransfers::removeDownload(const QString &id, bool removeFile) {
     for (qsizetype i = 0; i < downloads_.size(); ++i) {
         if (downloads_.at(i).toMap().value("id").toString() != id) continue;
         const auto path = storedFile(id);
+        if (removeFile && path.isEmpty()) {
+            notify(tr("The folder is unavailable. Reconnect it or remove only the history entry."));
+            return;
+        }
         if (removeFile && QFileInfo::exists(path) && !QFile::remove(path)) {
             notify(tr("Could not delete the downloaded file."));
             return;
         }
-        if (removeFile) QDir(directory_).rmdir(id);
+        if (removeFile && !path.isEmpty()) {
+            QDir parent(QFileInfo(path).absolutePath());
+            if (parent.cdUp()) parent.rmdir(id);
+        }
         downloads_.removeAt(i);
         persist();
         notify(removeFile ? tr("Downloaded copy deleted.") : tr("History entry removed; the file was kept."));
@@ -340,11 +555,26 @@ QVariantList LocalTransfers::tasks() const {
     for (auto *job : jobs_) {
         if (job->name.isEmpty() || !isId(job->id)) continue;
         const bool wait = job->stage == Job::WaitApproval;
-        const auto status = wait ? tr("Approve incoming file") : job->stage == Job::Reply && job->operation == "offer"
+        const bool streaming = job->stage == Job::Send || job->stage == Job::Receive || job->stage == Job::Ack;
+        const auto moved = job->transferred();
+        const qint64 elapsed = job->sample.isValid() ? job->sample.elapsed() : 0;
+        const double rate = elapsed >= 350 ? double(moved - job->sampleStart) * 1000.0 / elapsed : 0.0;
+        const double eta = !job->paused() && rate > 0 && moved < job->size
+            ? double(job->size - moved) / rate : -1;
+        const auto status = job->localPaused ? tr("Paused") : job->remotePaused ? tr("Paused by the other device")
+            : wait ? tr("Approve incoming file") : job->stage == Job::Reply && job->operation == "offer"
             ? (job->size > approvalLimit ? tr("Waiting for recipient approval") : tr("Connecting"))
-            : job->stage == Job::Ack ? tr("Waiting for delivery confirmation") : tr("Transferring");
+            : job->stage == Job::Ack ? tr("Waiting for delivery confirmation")
+            : job->stage == Job::Send ? tr("Sending") : job->stage == Job::Receive ? tr("Receiving") : tr("Connecting");
         list.append(QVariantMap{{"id", job->id}, {"name", job->name}, {"size", job->size},
-            {"status", status}, {"approve", wait}, {"active", true}, {"moved", job->moved}});
+            {"status", status}, {"approve", wait}, {"active", true}, {"moved", moved},
+            {"peer", job->peer}, {"direct", job->operation == "offer"},
+            {"download", job->client && job->operation == "get"}, {"share", job->share},
+            {"streaming", streaming}, {"paused", job->paused()}, {"localPaused", job->localPaused},
+            {"pauseSupported", job->pausable && streaming && job->stage != Job::Ack},
+            {"canPause", job->pausable && streaming && job->stage != Job::Ack
+                && !job->pausePending && (!job->remotePaused || job->localPaused)},
+            {"eta", eta}});
     }
     for (const auto &entry : recent_) list.append(entry);
     return list;
@@ -372,7 +602,7 @@ LocalTransfers::Job *LocalTransfers::makeJob(QTcpSocket *socket) {
 bool LocalTransfers::start(const QString &peer, const QString &operation, const QString &item,
                            const QString &path, const QString &name, qint64 size, bool approvedLarge) {
     const auto endpoint = hub_->localTransferRoute(peer);
-    if (!endpoint.second || jobs_.size() >= 12) {
+    if (!endpoint.second || jobs_.size() >= maxTransfers) {
         const auto status = tr("This peer is offline, needs an update, or there are too many transfers.");
         if (operation != "offer" && peer == remotePeer_) remoteMessage_ = status;
         notify(status);
@@ -382,6 +612,7 @@ bool LocalTransfers::start(const QString &peer, const QString &operation, const 
     job->socket->setProxy(QNetworkProxy::NoProxy);
     job->stage = Job::Reply;
     job->client = true;
+    job->pausable = true; // Advertised; reply confirms whether a streamed job supports it.
     job->peer = peer;
     job->id = identity();
     job->operation = operation;
@@ -394,37 +625,42 @@ bool LocalTransfers::start(const QString &peer, const QString &operation, const 
     connect(job->socket, &QTcpSocket::connected, this, [this, job, item] {
         const QJsonObject request{{"protocol", protocol}, {"from", hub_->localTransferIdentity()}, {"to", job->peer},
             {"id", job->id}, {"op", job->operation}, {"item", item}, {"name", job->name}, {"large", job->approvedLarge},
-            {"size", QString::number(job->size)}};
+            {"size", QString::number(job->size)}, {"pause", true}};
         if (!writeLine(job->socket, request)) { finish(job, tr("Could not start transfer"), true); return; }
         job->timer->start(job->operation == "offer" && job->size > approvalLimit ? 120000 : 10000);
     });
     const auto socket = job->socket;
     const auto status = operation == "list" ? tr("Loading shared files...") : tr("Transfer requested");
     if (operation != "offer" && peer == remotePeer_) remoteMessage_ = status;
+    if (operation == "offer" || operation == "get")
+        hub_->beginStreamedFile(peer, job->id, name, operation == "offer", operation == "get");
     notify(status);
     socket->connectToHost(endpoint.first, endpoint.second);
     return true;
 }
 bool LocalTransfers::beginReceive(Job *job) {
-    if (job->size < 0 || !QDir().mkpath(directory_)) return false;
-    const auto avail = QStorageInfo(directory_).bytesAvailable();
+    if (job->size < 0 || (customDirectory_.isEmpty() && !QDir().mkpath(directory_))) return false;
+    const auto root = QFileInfo(customDirectory_.isEmpty() ? directory_ : customDirectory_).canonicalFilePath();
+    if (root.isEmpty()) return false;
+    const auto avail = QStorageInfo(root).bytesAvailable();
     if (avail >= 0 && job->size > avail) return false;
-    job->copyId = identity();
-    if (!QDir(directory_).mkpath(job->copyId)) return false;
-    job->destination = std::make_unique<QSaveFile>(storedFile(job->copyId, job->name));
+    const auto copy = identity();
+    if (!QDir(root).mkdir(copy)) return false;
+    job->copyId = copy;
+    job->destinationRoot = root;
+    job->destinationPath = QDir(root).filePath(copy + QStringLiteral("/Nearline-") + cleanName(job->name));
+    job->exportTree = exportTree_;
+    job->destination = std::make_unique<QSaveFile>(job->destinationPath);
     return job->destination->open(QIODevice::WriteOnly);
 }
 void LocalTransfers::accept(const QString &id) {
     auto *job = lookup(id);
     if (!job || job->stage != Job::WaitApproval) return;
-    if (!beginReceive(job) || !writeLine(job->socket, {{"status","accept"}})) {
+    if (!beginReceive(job) || !writeLine(job->socket, {{"status","accept"}, {"pause", job->pausable}})) {
         finish(job, tr("Not enough storage or could not open destination"), true); return;
     }
     job->stage = Job::Receive;
-    job->timer->start(30000);
-    const auto socket = job->socket;
-    QTimer::singleShot(0, socket, [this, id] { if (auto *active = lookup(id)) advance(active); });
-    emit changed();
+    updatePause(job);
 }
 void LocalTransfers::decline(const QString &id) {
     auto *job = lookup(id);
@@ -444,8 +680,94 @@ void LocalTransfers::cancelChatOffers(const QString &peerId) {
 void LocalTransfers::cancel(const QString &id) {
     if (auto *job = lookup(id)) finish(job, tr("Canceled"), true);
 }
-void LocalTransfers::finish(Job *job, const QString &status, bool abort) {
+void LocalTransfers::setPaused(const QString &id, bool paused) {
+    auto *job = lookup(id);
+    if (!job || !job->pausable || job->pausePending || job->localPaused == paused
+        || (job->stage != Job::Send && job->stage != Job::Receive)) return;
+    const auto endpoint = hub_->localTransferRoute(job->peer);
+    if (!endpoint.second) { notify(tr("The other device is not reachable.")); return; }
+    auto *socket = new QTcpSocket(this);
+    job->controlSocket = socket;
+    socket->setProxy(QNetworkProxy::NoProxy);
+    socket->setReadBufferSize(headerLimit);
+    const auto sequence = ++job->pauseSequence;
+    const bool previous = job->localPaused;
+    if (paused) job->localPaused = true;
+    job->pausePending = true;
+    // Keep /1 payloads as raw bytes. Only peers negotiating this capability
+    // use a short second connection for flow control, so old clients still work.
+    const QJsonObject request{{"protocol", protocol}, {"from", hub_->localTransferIdentity()},
+        {"to", job->peer}, {"id", identity()}, {"op", "flow"}, {"item", id},
+        {"sequence", sequence}, {"paused", paused}};
+    const auto complete = [this, socket, id, sequence, previous, paused](bool ok) {
+        socket->disconnect(this);
+        if (auto *deadline = socket->findChild<QTimer*>()) deadline->stop();
+        socket->abort();
+        socket->deleteLater();
+        auto *active = lookup(id);
+        if (!active || active->pauseSequence != sequence) return;
+        active->controlSocket = nullptr;
+        active->pausePending = false;
+        if (!ok) {
+            // The remote may have applied the command without a usable reply.
+            // End instead of leaving the two devices in contradictory states.
+            active->localPaused = previous;
+            finish(active, tr("The other device did not confirm the transfer control."), true);
+            return;
+        }
+        active->localPaused = paused;
+        updatePause(active);
+    };
+    auto *timer = new QTimer(socket);
+    timer->setSingleShot(true);
+    connect(timer, &QTimer::timeout, socket, [complete] { complete(false); });
+    connect(socket, &QTcpSocket::connected, this, [socket, request, complete] {
+        if (!writeLine(socket, request)) complete(false);
+    });
+    connect(socket, &QTcpSocket::readyRead, this, [socket, complete] {
+        if (!socket->canReadLine()) return;
+        const auto obj = QJsonDocument::fromJson(socket->readLine()).object();
+        complete(obj.value("status").toString() == "flow-ok");
+    });
+    connect(socket, &QTcpSocket::disconnected, this, [complete] { complete(false); });
+    connect(socket, &QTcpSocket::errorOccurred, this, [complete] { complete(false); });
+    // Do not resume locally until the remote acknowledges the command.
+    if (paused) updatePause(job);
+    else emit changed();
+    if (lookup(id) != job) return;
+    timer->start(5000);
+    socket->connectToHost(endpoint.first, endpoint.second);
+}
+void LocalTransfers::updatePause(Job *job) {
+    job->sampleStart = job->transferred();
+    job->sample.restart();
+    job->timer->start(job->paused() ? pausedTimeout : transferTimeout);
+    if (!job->paused()) {
+        const auto id = job->id;
+        QTimer::singleShot(0, job->socket, [this, id] {
+            if (auto *active = lookup(id)) {
+                if (active->stage == Job::Send) pump(active);
+                else if (active->stage == Job::Receive || active->stage == Job::Ack) advance(active);
+            }
+        });
+    }
+    reportProgress(job, true);
+}
+void LocalTransfers::reportProgress(Job *job, bool force) {
+    const bool hasBytes = job->transferred() > 0;
+    if (force || (hasBytes && !job->reportedBytes) || !job->ui.isValid() || job->ui.elapsed() >= 250) {
+        job->reportedBytes = hasBytes;
+        job->ui.restart();
+        emit changed();
+    }
+}
+void LocalTransfers::finish(Job *job, const QString &status, bool abort, bool delivered) {
     if (!jobs_.removeOne(job)) return;
+    if (job->operation == "offer" || job->operation == "get") {
+        const bool outgoing = job->operation == "offer" ? job->client : !job->client;
+        const auto copy = delivered ? (outgoing ? job->path : job->destinationPath) : QString();
+        hub_->finishStreamedFile(job->peer, job->id, outgoing, delivered, status, copy);
+    }
     if (job->client && job->peer == remotePeer_ &&
         (job->operation == "get" || (job->operation == "list" && job->generation == remoteGeneration_)))
         remoteMessage_ = status;
@@ -455,6 +777,12 @@ void LocalTransfers::finish(Job *job, const QString &status, bool abort) {
                                   {"status", status}, {"active", false}});
     }
     job->timer->stop();
+    if (auto *control = job->controlSocket) {
+        control->disconnect(this);
+        if (auto *deadline = control->findChild<QTimer*>()) deadline->stop();
+        control->abort();
+        control->deleteLater();
+    }
     auto *socket = job->socket;
     socket->disconnect(this);
     if (abort) socket->abort();
@@ -465,35 +793,31 @@ void LocalTransfers::finish(Job *job, const QString &status, bool abort) {
         QTimer::singleShot(4000, socket, [socket] { socket->abort(); socket->deleteLater(); });
     }
     const auto copy = job->copyId;
+    const auto root = job->destinationRoot;
     delete job;
-    if (!copy.isEmpty()) QDir(directory_).rmdir(copy); // Removes empty directory only.
-    notify(status);
+    if (!copy.isEmpty() && !root.isEmpty()) QDir(root).rmdir(copy); // Removes empty directory only.
+    if (!status.isEmpty()) notify(status);
 }
 void LocalTransfers::pump(Job *job) {
     auto *socket = job->socket;
-    if (!job->source || job->stage != Job::Send) return;
-    if (job->moved == job->size) {
-        if (socket->bytesToWrite() == 0) {
-            job->stage = Job::Ack;
-            job->timer->start(30000);
-            if (socket->bytesAvailable()) advance(job);
+    if (!job->source || job->stage != Job::Send || job->paused()) return;
+    if (job->moved == job->size && socket->bytesToWrite() == 0) {
+        job->stage = Job::Ack;
+        job->timer->start(transferTimeout);
+        updatePause(job);
+        return;
+    }
+    while (job->moved < job->size && socket->bytesToWrite() < bufferSize) {
+        const auto count = qMin(chunkSize, job->size - job->moved);
+        const auto bytes = job->source->read(count);
+        if (bytes.size() != count || socket->write(bytes) != count) {
+            finish(job, tr("The original file changed or transfer was interrupted"), true);
+            return;
         }
-        return;
+        job->moved += count;
     }
-    if (socket->bytesToWrite() >= bufferSize) return;
-    const auto count = qMin(bufferSize, job->size - job->moved);
-    const auto bytes = job->source->read(count);
-    if (bytes.size() != count || socket->write(bytes) != count) {
-        finish(job, tr("The original file changed or transfer was interrupted"), true);
-        return;
-    }
-    job->moved += count;
-    job->timer->start(30000);
-    // Keep progress updates light enough for large file transfers.
-    if (job->moved == job->size || job->moved - job->lastUi >= 4 * 1024 * 1024) {
-        job->lastUi = job->moved;
-        emit changed();
-    }
+    job->timer->start(transferTimeout);
+    reportProgress(job);
 }
 void LocalTransfers::advance(Job *job) {
     auto *socket = job->socket;
@@ -502,7 +826,7 @@ void LocalTransfers::advance(Job *job) {
         if (socket->bytesAvailable()) finish(job, tr("Data arrived before approval"), true);
         return;
     }
-    if (job->stage == Job::Send) return;
+    if (job->stage == Job::Send || (job->paused() && (job->stage == Job::Receive || job->stage == Job::Ack))) return;
     if (job->stage != Job::Receive) {
         if (!socket->canReadLine()) {
             if (socket->bytesAvailable() >= headerLimit) finish(job, tr("Invalid transfer request"), true);
@@ -517,10 +841,7 @@ void LocalTransfers::advance(Job *job) {
         const auto status = obj.value("status").toString();
         if (job->stage == Job::Ack) {
             if (status != "done") { finish(job, tr("Recipient could not save the file"), true); return; }
-            if (job->operation == "offer")
-                hub_->recordStreamedFile(job->peer, job->id, job->name,
-                    QFileInfo(job->path).isAbsolute() ? job->path : QString(), true);
-            finish(job, tr("Delivered"));
+            finish(job, tr("Delivered"), false, true);
             return;
         }
         if (job->stage == Job::Reply) {
@@ -529,9 +850,9 @@ void LocalTransfers::advance(Job *job) {
                 if (!job->source->open(QIODevice::ReadOnly) || job->source->size() != job->size) {
                     finish(job, tr("The original file is no longer available or changed size"), true); return;
                 }
+                job->pausable = obj.value("pause").toBool();
                 job->stage = Job::Send;
-                job->timer->start(30000);
-                pump(job);
+                updatePause(job);
                 return;
             }
             if (job->operation == "list" && status == "list") {
@@ -567,8 +888,10 @@ void LocalTransfers::advance(Job *job) {
                 if (actual != job->size || (actual > approvalLimit && !job->approvedLarge) || !beginReceive(job)) {
                     finish(job, tr("File changed or not enough space"), true); return;
                 }
+                job->pausable = obj.value("pause").toBool();
                 job->stage = Job::Receive;
-                job->timer->start(30000);
+                updatePause(job);
+                return;
             } else {
                 if (job->operation == "get" && status == "missing")
                     finish(job, tr("File unavailable. Reload the shared list to check what the owner still offers."));
@@ -586,6 +909,28 @@ void LocalTransfers::advance(Job *job) {
             job->peer = from;
             job->id = id;
             job->operation = obj.value("op").toString();
+            job->pausable = obj.value("pause").toBool();
+            if (job->operation == "flow") {
+                auto *target = lookup(obj.value("item").toString());
+                const auto seq = obj.value("sequence").toInt();
+                const bool valid = target && target != job && target->peer == from && target->pausable
+                    && (target->stage == Job::Send || target->stage == Job::Receive || target->stage == Job::Ack
+                        || (target->stage == Job::Reply && (target->operation == "offer" || target->operation == "get")))
+                    && obj.value("paused").isBool() && seq > 0;
+                writeLine(socket, {{"status", valid ? "flow-ok" : "flow-failed"}});
+                finish(job, QString());
+                if (valid && seq > target->remotePauseSequence) {
+                    target->remotePauseSequence = seq;
+                    target->remotePaused = obj.value("paused").toBool();
+                    if (target->stage != Job::Reply) updatePause(target);
+                }
+                return;
+            }
+            if (jobs_.size() > maxTransfers) {
+                writeLine(socket, {{"status", "busy"}});
+                finish(job, QString());
+                return;
+            }
             if (job->operation == "list") {
                 writeLine(socket, manifest());
                 finish(job, tr("Shared list sent"));
@@ -623,13 +968,13 @@ void LocalTransfers::advance(Job *job) {
                     finish(job, tr("Shared file changed; a refreshed request is needed."));
                     return;
                 }
-                if (!writeLine(socket, {{"status", "data"}, {"size", QString::number(job->size)}})) {
+                if (!writeLine(socket, {{"status", "data"}, {"size", QString::number(job->size)}, {"pause", job->pausable}})) {
                     finish(job, tr("Could not start transfer"), true);
                     return;
                 }
                 job->stage = Job::Send;
-                job->timer->start(30000);
-                pump(job);
+                hub_->beginStreamedFile(job->peer, job->id, job->name, true, true);
+                updatePause(job);
                 return;
             }
             if (job->operation != "offer" || (job->size = dataSize(obj.value("size"))) < 0) {
@@ -638,6 +983,7 @@ void LocalTransfers::advance(Job *job) {
             }
             job->name = cleanName(obj.value("name").toString());
             job->stage = Job::WaitApproval;
+            hub_->beginStreamedFile(job->peer, job->id, job->name, false, false);
             if (job->size > approvalLimit) {
                 job->timer->start(115000);
                 emit changed();
@@ -646,28 +992,26 @@ void LocalTransfers::advance(Job *job) {
             return;
         }
     }
-    while (job->moved < job->size && socket->bytesAvailable()) {
+    while (!job->paused() && job->moved < job->size && socket->bytesAvailable()) {
         const auto chunk = socket->read(qMin(job->size - job->moved, bufferSize));
         if (chunk.isEmpty() || job->destination->write(chunk) != chunk.size()) {
             finish(job, tr("Could not save this file"), true); return;
         }
         job->moved += chunk.size();
-        job->timer->start(30000);
-        if (job->moved - job->lastUi >= 4 * 1024 * 1024) {
-            job->lastUi = job->moved;
-            emit changed();
-        }
+        job->timer->start(transferTimeout);
     }
-    if (job->moved != job->size) return;
+    if (job->paused() || job->moved != job->size) {
+        reportProgress(job);
+        return;
+    }
     if (socket->bytesAvailable() || !job->destination->commit()) {
         finish(job, tr("File data could not be saved"), true); return;
     }
     if (downloads_.size() == 250) downloads_.removeLast();
     downloads_.prepend(QVariantMap{{"id", job->copyId}, {"name", job->name}, {"size", job->size},
-                            {"date", QDateTime::currentDateTime().toString(Qt::ISODate)}});
+                            {"date", QDateTime::currentDateTime().toString(Qt::ISODate)}, {"root", job->destinationRoot}});
     persist();
-    if (job->operation == "offer")
-        hub_->recordStreamedFile(job->peer, job->id, job->name, storedFile(job->copyId), false);
+    exportCompletedDownload(job->exportTree, job->destinationPath, job->name);
     writeLine(socket, {{"status", "done"}});
-    finish(job, tr("Saved to Downloads"));
+    finish(job, tr("Saved to Downloads"), false, true);
 }

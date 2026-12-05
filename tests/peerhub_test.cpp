@@ -37,6 +37,13 @@ QString peerId(PeerHub &hub, const QString &name) {
     }
     return {};
 }
+QVariantMap details(PeerHub &hub, const QString &id) {
+    for (const auto &row : hub.peers()) {
+        const auto peer = row.toMap();
+        if (peer.value("id").toString() == id) return peer;
+    }
+    return {};
+}
 QVariantMap message(PeerHub &hub, int number) {
     const auto list = hub.messages();
     return list.size() > number ? list.at(number).toMap() : QVariantMap{};
@@ -82,11 +89,14 @@ int resumeWithoutDiscovery() {
     bob.selectPeer(aliceId);
     CHECK(until([&] { return alice.statusText().startsWith("Direct chat") && bob.statusText().startsWith("Direct chat"); }));
 
+    CHECK(until([&] { return alice.nearbyOnlineMilliseconds(bobId) > 400; }));
+
     forwardUdp = false;
     QThread::msleep(aSettings.expiryMs + 160);
     alice.refresh();
     bob.refresh();
     CHECK(peerId(alice, "Bob").isEmpty() && peerId(bob, "Alice").isEmpty());
+    CHECK(alice.nearbyOnlineMilliseconds(bobId) == -1);
     CHECK(alice.send("Queued while reconnecting from Alice"));
     CHECK(bob.send("Queued while reconnecting from Bob"));
     CHECK(message(alice, 0).value("delivery") == "queued" && message(bob, 0).value("delivery") == "queued");
@@ -97,8 +107,13 @@ int resumeWithoutDiscovery() {
             && message(bob, 1).value("text") == "Queued while reconnecting from Alice";
     }));
     CHECK(alice.messages().size() == 2 && bob.messages().size() == 2);
+    CHECK(alice.nearbyOnlineMilliseconds(bobId) >= 0);
+    CHECK(details(alice, bobId).value("connectionStatus") == "direct");
     bob.setActive(false);
     CHECK(until([&] { return peerId(alice, "Bob").isEmpty(); }));
+    CHECK(alice.nearbyOnlineMilliseconds(bobId) == -1);
+    CHECK(details(alice, bobId).value("connectionStatus") == "offline");
+    CHECK(details(alice, bobId).value("lanAddress").toString().isEmpty());
     CHECK(alice.send("Do not report sent while the other peer is gone"));
     CHECK(message(alice, 2).value("delivery") == "queued");
     std::cout << "Foreground recovery without UDP discovery, bidirectional delivery and real offline state passed\n";
@@ -145,9 +160,12 @@ int missingDeliveryAcknowledgement() {
         }
     });
     QTimer beacon;
+    QJsonValue advertisedType;
     QObject::connect(&beacon, &QTimer::timeout, &beacon, [&] {
-        const auto packet = QJsonDocument(QJsonObject{{"protocol", "nearline/1"}, {"id", id},
-            {"name", "Quiet peer"}, {"port", listener.serverPort()}}).toJson(QJsonDocument::Compact);
+        QJsonObject announcement{{"protocol", "nearline/1"}, {"id", id},
+            {"name", "Quiet peer"}, {"port", listener.serverPort()}};
+        if (!advertisedType.isNull()) announcement.insert("deviceType", advertisedType);
+        const auto packet = QJsonDocument(announcement).toJson(QJsonDocument::Compact);
         discovery.writeDatagram(packet, QHostAddress::LocalHost, options.bindPort);
         while (discovery.hasPendingDatagrams()) discovery.receiveDatagram();
     });
@@ -155,13 +173,23 @@ int missingDeliveryAcknowledgement() {
     PeerHub alice(options);
     alice.setDisplayName("Alice");
     CHECK(until([&] { return peerId(alice, "Quiet peer") == id; }));
+    CHECK(details(alice, id).value("deviceType").toString().isEmpty());
+    CHECK(details(alice, id).value("lanAddress") == "127.0.0.1");
+    CHECK(details(alice, id).value("connectionStatus") == "nearby");
+    advertisedType = QStringLiteral("mobile");
+    CHECK(until([&] { return details(alice, id).value("deviceType") == "mobile"; }));
+    advertisedType = QStringLiteral("<b>unsupported</b>");
+    CHECK(until([&] { return details(alice, id).value("deviceType").toString().isEmpty(); }));
+    CHECK(until([&] { return alice.nearbyOnlineMilliseconds(id) >= 150; }));
     alice.selectPeer(id);
     CHECK(alice.send("Wait for a real acknowledgement"));
     CHECK(until([&] { return attempts >= 2 && alice.statusText().contains("hasn’t confirmed delivery"); }));
     CHECK(peerId(alice, "Quiet peer") == id && message(alice, 0).value("delivery") == "queued");
+    CHECK(details(alice, id).value("connectionStatus") == "no-ack");
     respond = true;
     CHECK(until([&] { return message(alice, 0).value("delivery") == "sent"; }));
     CHECK(alice.statusText().startsWith("Direct chat") && alice.messages().size() == 1);
+    CHECK(details(alice, id).value("connectionStatus") == "nearby");
     std::cout << "Online peer without acknowledgement stays queued with a diagnostic; valid retry clears it\n";
     return 0;
 }
@@ -232,6 +260,9 @@ int main(int argc, char **argv) {
 
     const QString aId = peerId(*b, "Alice");
     const QString bId = peerId(a, "بهرام");
+    CHECK(details(a, bId).value("deviceType") == "desktop");
+    CHECK(details(*b, aId).value("deviceType") == "desktop");
+    if (!runBroadcast) CHECK(details(a, bId).value("lanAddress") == "127.0.0.1");
     QImage testPortrait(180, 180, QImage::Format_RGB32);
     testPortrait.fill(QColor("#116688"));
     const auto jpeg = SharedAvatar::encode(testPortrait);

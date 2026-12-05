@@ -17,6 +17,8 @@ public final class NearlineDeliveryService extends Service {
     private static final String CHANNEL = "nearline.delivery";
     private static final String START = "com.saeed.nearlinechat.DELIVERY_START";
     private static final String STOP = "com.saeed.nearlinechat.DELIVERY_STOP";
+    private static final String PREFS = "nearline.delivery";
+    private static final String STOP_PREFERENCE = "stop_requested";
     private static final String SESSION = "session";
     private static final int NOTICE_ID = 7321;
     private static final Object LOCK = new Object();
@@ -26,6 +28,21 @@ public final class NearlineDeliveryService extends Service {
 
     private long session;
     private PowerManager.WakeLock cpu;
+
+    // The notification can stop delivery before the Qt event loop polls again.
+    static boolean stopPreferencePending(Context context) {
+        synchronized (LOCK) {
+            return context != null
+                && context.getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(STOP_PREFERENCE, false);
+        }
+    }
+
+    static void clearStopPreference(Context context) {
+        synchronized (LOCK) {
+            if (context != null)
+                context.getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove(STOP_PREFERENCE).commit();
+        }
+    }
 
     static int state() {
         synchronized (LOCK) {
@@ -69,6 +86,8 @@ public final class NearlineDeliveryService extends Service {
             long run = intent == null ? 0 : intent.getLongExtra(SESSION, 0);
             if (STOP.equals(action)) {
                 if (run != 0 && run == requested) {
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .putBoolean(STOP_PREFERENCE, true).commit();
                     requested = 0;
                     stopSelfResult(startId);
                 }

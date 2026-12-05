@@ -13,6 +13,7 @@ class Notices final : public QObject {
     Q_PROPERTY(bool enabled READ enabled WRITE setEnabled NOTIFY enabledChanged)
     Q_PROPERTY(bool systemAlerts READ systemAlerts WRITE setSystemAlerts NOTIFY systemAlertsChanged)
     Q_PROPERTY(bool backgroundDelivery READ backgroundDelivery WRITE setBackgroundDelivery NOTIFY androidDeliveryChanged)
+    Q_PROPERTY(bool deliveryNotificationsAllowed READ deliveryNotificationsAllowed NOTIFY androidDeliveryChanged)
     Q_PROPERTY(QString androidDeliveryStatus READ androidDeliveryStatus NOTIFY androidDeliveryChanged)
     Q_PROPERTY(bool fullScreenCallsAllowed READ fullScreenCallsAllowed NOTIFY androidDeliveryChanged)
 public:
@@ -21,13 +22,17 @@ public:
     int unreadCount() const;
     bool enabled() const { return enabled_; }
     bool systemAlerts() const { return systemAlerts_; }
-    bool backgroundDelivery() const { return deliveryState_ != 0; }
+    bool backgroundDelivery() const { return backgroundDelivery_; }
+    bool deliveryNotificationsAllowed() const { return deliveryNotificationsAllowed_; }
     QString androidDeliveryStatus() const { return deliveryStatus_; }
     bool fullScreenCallsAllowed() const { return fullScreenCalls_; }
     Q_INVOKABLE void setEnabled(bool value);
     Q_INVOKABLE void setSystemAlerts(bool value);
     Q_INVOKABLE void setBackgroundDelivery(bool value);
+    Q_INVOKABLE void requestDeliveryNotifications();
     Q_INVOKABLE void openFullScreenCallSettings();
+    void setDeliveryProfileReady(bool ready);
+    void stopBackgroundDeliveryForSession();
     Q_INVOKABLE QString takeOpenedCallRoom();
     Q_INVOKABLE void markRead(const QString &id);
     Q_INVOKABLE void markAllRead();
@@ -43,6 +48,7 @@ signals:
     void systemAlertsChanged();
     void androidDeliveryChanged();
 private:
+    void startAndroidDeliveryIfAllowed();
     void updateAndroidDelivery();
     QSettings settings_;
     QTimer deliveryTimer_;
@@ -50,6 +56,10 @@ private:
     QString deliveryStatus_;
     int deliveryState_ = 0;
     bool fullScreenCalls_ = false;
+    bool backgroundDelivery_ = true;
+    bool deliveryProfileReady_ = false;
+    bool deliverySessionEnded_ = false;
+    bool deliveryNotificationsAllowed_ = false;
     bool enabled_ = true;
     bool systemAlerts_ = false;
 };

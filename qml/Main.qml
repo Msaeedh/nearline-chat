@@ -97,7 +97,9 @@ ApplicationWindow {
     }
     property bool mobileConversation: false
     property string composerNotice: ""
-    property var fileDraft: null
+    property var fileBatch: []
+    readonly property int fileBatchCount: fileBatch.length
+    readonly property var fileDraft: fileBatch.length ? fileBatch[0] : null
     property string filePickFor: ""
     property string attachmentOwner: ""
     property var savePayload: null
@@ -160,8 +162,8 @@ ApplicationWindow {
 
     function showPeerProfile(peer, nearby) {
         if (!peer || !peer.id) return
-        peerProfileSheet.peerDetails = peer
         peerProfileSheet.nearby = nearby === undefined ? !win.internetMode : nearby
+        peerProfileSheet.peerDetails = peer
         peerProfileSheet.photoSource = peer.photo || ""
         peerProfileSheet.loading = peerProfileSheet.nearby && peer.online && !!peer.hasPhoto
         peerProfileSheet.open()
@@ -200,8 +202,40 @@ ApplicationWindow {
         function onPeersChanged() {
             if (!peerProfileSheet.opened || !peerProfileSheet.nearby) return
             const current = lanMesh.peers.find(p => p.id === peerProfileSheet.peerDetails.id)
-            if (!current || !current.hasPhoto) peerProfileSheet.photoSource = ""
+            if (current) peerProfileSheet.peerDetails = current
+            else {
+                const previous = peerProfileSheet.peerDetails
+                peerProfileSheet.peerDetails = {id: previous.id, name: previous.name,
+                    deviceType: previous.deviceType || "", online: false, lanAddress: "",
+                    connectionStatus: win.lanPaused ? "paused" : "offline"}
+            }
+            if (!current || !current.online || !current.hasPhoto) {
+                peerProfileSheet.photoSource = ""
+                peerProfileSheet.loading = false
+            }
         }
+    }
+
+    function nearbyStatus(code) {
+        switch (code) {
+        case "direct": return qsTr("Direct connection")
+        case "checking": return qsTr("Checking connection")
+        case "unreachable": return qsTr("Direct connection unavailable")
+        case "no-ack": return qsTr("Delivery not confirmed")
+        case "paused": return qsTr("Discovery paused")
+        case "nearby": return qsTr("Nearby")
+        default: return qsTr("Offline")
+        }
+    }
+
+    function observedNearbyDuration(milliseconds) {
+        if (milliseconds < 0) return qsTr("Not currently online")
+        const minutes = Math.floor(milliseconds / 60000)
+        if (!minutes) return qsTr("Less than a minute")
+        const hours = Math.floor(minutes / 60)
+        if (!hours) return qsTr("%n min", "", minutes)
+        if (!(minutes % 60)) return qsTr("%n h", "", hours)
+        return qsTr("%1 h %2 min").arg(hours).arg(minutes % 60)
     }
 
     function initials(name) {
@@ -396,7 +430,7 @@ ApplicationWindow {
     function openMySharedFiles() { localFiles.openOwn() }
     function openLocalDownloads() { localFiles.openDownloads() }
     function clearAttachment() {
-        fileDraft = null
+        fileBatch = []
         filePickFor = ""
         attachmentOwner = ""
         if (attachments.playbackKey === "@draft") attachments.clearPlayback()
@@ -410,41 +444,47 @@ ApplicationWindow {
         Qt.inputMethod.hide()
         openFileDialog.open()
     }
-    function stageAttachmentFile(url, destination) {
-        if (!canAttach || destination !== conversationKey || !destination.length
-                || activeAttachment || attachments.fileStageBlockedByAudio()) return false
-        const streamed = !internetMode && lanMesh.localTransferAvailable(activePeerId)
-        const payload = streamed ? localTransfers.draft(url) : attachments.prepareFile(url)
-        if (!payload.kind) {
-            composerNotice = streamed ? "Could not read the file." : attachments.statusText
+    function stageAttachmentFiles(urls, destination, dropped) {
+        if (!canAttach || destination !== conversationKey || !destination.length) {
+            composerNotice = "This conversation is offline. Reconnect before attaching files."
             return false
         }
-        // Assign the owner only after successfully staging, and use the exact
-        // same transport path and recipient-consent flow as the file picker.
+        if (activeAttachment || attachments.fileStageBlockedByAudio()) {
+            composerNotice = "Send or discard the current attachment first."
+            return false
+        }
+        if (!urls.length || urls.length > 5) {
+            composerNotice = "Choose up to five files at a time."
+            return false
+        }
+        const streamed = !internetMode && lanMesh.localTransferAvailable(activePeerId)
+        const staged = []
+        const used = {}
+        let remaining = 50000000
+        for (let i = 0; i < urls.length; ++i) {
+            const url = urls[i]
+            const key = String(url)
+            if (used[key] || (dropped && !attachments.isLocalDropFile(url))) {
+                composerNotice = "Drop readable local files only, without folders or duplicates."
+                return false
+            }
+            used[key] = true
+            const payload = streamed ? localTransfers.draft(url) : attachments.prepareFileWithLimit(url, remaining)
+            if (!payload.kind) {
+                composerNotice = streamed ? "Could not read one of the files."
+                    : "Choose readable files totaling no more than 50 MB."
+                return false
+            }
+            if (!streamed) remaining -= payload.size
+            staged.push(payload)
+        }
         attachmentOwner = destination
-        fileDraft = payload
+        fileBatch = staged
         composerNotice = ""
         return true
     }
     function stageDroppedFiles(urls) {
-        if (!directFileDropTarget) return false
-        if (!canAttach) {
-            composerNotice = "This conversation is offline. Reconnect before attaching a file."
-            return false
-        }
-        if (activeAttachment || attachments.fileStageBlockedByAudio()) {
-            composerNotice = "Send or discard the current attachment before dropping another file."
-            return false
-        }
-        if (urls.length !== 1) {
-            composerNotice = "Drop one file at a time. Nothing from this drop was attached."
-            return false
-        }
-        if (!attachments.isLocalDropFile(urls[0])) {
-            composerNotice = "Drop a readable local file, not a folder or a shortcut to a missing file."
-            return false
-        }
-        return stageAttachmentFile(urls[0], conversationKey)
+        return directFileDropTarget && stageAttachmentFiles(urls, conversationKey, true)
     }
     function tapRecord() {
         if (attachments.recording) {
@@ -459,15 +499,26 @@ ApplicationWindow {
     }
     function sendAttachment() {
         if (!canAttach || !activeAttachment || attachmentOwner !== conversationKey) return
-        const streamed = !!activeAttachment.localSource
-        const sent = streamed ? localTransfers.offer(activePeerId, activeAttachment.localSource)
-                              : mesh.sendPayload(activeAttachment)
-        if (sent) {
-            if (streamed) localFiles.openTransfers()
+        const destination = conversationKey
+        const staged = fileBatch.length ? fileBatch : [activeAttachment]
+        let sent = 0
+        for (let i = 0; i < staged.length; ++i) {
+            if (conversationKey !== destination) break
+            const item = staged[i]
+            if (!(item.localSource ? localTransfers.offer(activePeerId, item.localSource) : mesh.sendPayload(item)))
+                break
+            sent++
+        }
+        if (conversationKey !== destination) return
+        if (sent === staged.length) {
             clearAttachment()
             composerNotice = ""
+        } else if (fileBatch.length) {
+            fileBatch = staged.slice(sent)
+            composerNotice = sent > 0 ? sent + " started. " + fileBatch.length + " still staged; try Send again shortly."
+                : (staged[0].localSource ? localTransfers.message : mesh.statusText) || "Could not start the transfers."
         } else {
-            composerNotice = streamed ? localTransfers.message : (mesh.statusText || "This attachment could not be sent.")
+            composerNotice = mesh.statusText || "This attachment could not be sent."
         }
     }
     function saveAttachment(payload) {
@@ -851,7 +902,8 @@ ApplicationWindow {
                                         width: peopleList.width
                                         height: 53
                                         hoverEnabled: true
-                                        Accessible.name: modelData.name + (modelData.online ? ", nearby" : ", offline")
+                                        Accessible.name: modelData.name + ", " + peerDeviceIcon.typeLabel
+                                            + ", " + win.nearbyStatus(modelData.connectionStatus)
                                         Accessible.description: "Open conversation"
                                         onClicked: win.enterNearby(modelData.id)
                                         background: Rectangle {
@@ -872,9 +924,32 @@ ApplicationWindow {
                                                 Layout.fillWidth: true
                                                 spacing: 2
                                                 LabelText { text: peerRow.modelData.name; font.weight: Font.DemiBold; Layout.fillWidth: true }
-                                                SmallText { text: peerRow.modelData.online ? "Nearby" : "Offline"; Layout.fillWidth: true }
+                                                SmallText { text: win.nearbyStatus(peerRow.modelData.connectionStatus); Layout.fillWidth: true }
                                             }
-                                            LabelText { text: "›"; visible: win.compact; font.pixelSize: 21; color: win.hint; Accessible.ignored: true }
+                                            ToolButton {
+                                                id: inspectNearbyDevice
+                                                objectName: "nearbyDetails_" + peerRow.modelData.id
+                                                implicitWidth: 44
+                                                implicitHeight: 44
+                                                Accessible.name: qsTr("Device details: %1").arg(peerRow.modelData.name)
+                                                ToolTip.visible: hovered
+                                                ToolTip.delay: 450
+                                                ToolTip.text: Accessible.name
+                                                background: Rectangle {
+                                                    radius: 9
+                                                    color: inspectNearbyDevice.hovered || inspectNearbyDevice.down ? win.tone : "transparent"
+                                                    border.color: inspectNearbyDevice.visualFocus ? win.accent : win.divider
+                                                }
+                                                contentItem: Item {
+                                                    NearbyDeviceIcon {
+                                                        id: peerDeviceIcon
+                                                        anchors.centerIn: parent
+                                                        deviceType: peerRow.modelData.deviceType || ""
+                                                        ink: peerRow.modelData.online ? win.accent : win.hint
+                                                    }
+                                                }
+                                                onClicked: win.showPeerProfile(peerRow.modelData, true)
+                                            }
                                         }
                                     }
                                 }
@@ -965,29 +1040,49 @@ ApplicationWindow {
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 spacing: 4
-                                Button {
-                                    objectName: "editNameButton"
-                                    text: "Edit your profile"
-                                    Accessible.name: text
+                                RowLayout {
                                     Layout.fillWidth: true
-                                    implicitHeight: 58
-                                    hoverEnabled: true
-                                    onClicked: win.showSettings(4)
-                                    background: Rectangle {
-                                        color: parent.hovered || parent.visualFocus ? win.tone : win.raised
-                                        border.color: parent.visualFocus ? win.accent : win.divider
-                                        radius: 13
-                                    }
-                                    contentItem: RowLayout {
-                                        spacing: 8
-                                        Avatar { person: lanMesh.displayName; photo: preferences.profilePhoto; side: 34 }
-                                        ColumnLayout {
-                                            Layout.fillWidth: true
-                                            spacing: 2
-                                            LabelText { text: lanMesh.displayName || "This device"; font.weight: Font.DemiBold; Layout.fillWidth: true }
-                                            SmallText { text: "Your profile"; Layout.fillWidth: true }
+                                    spacing: 6
+                                    Button {
+                                        objectName: "editNameButton"
+                                        text: "Edit your profile"
+                                        Accessible.name: text
+                                        Layout.fillWidth: true
+                                        implicitHeight: 58
+                                        hoverEnabled: true
+                                        onClicked: win.showSettings(4)
+                                        background: Rectangle {
+                                            color: parent.hovered || parent.visualFocus ? win.tone : win.raised
+                                            border.color: parent.visualFocus ? win.accent : win.divider
+                                            radius: 13
                                         }
-                                        LabelText { text: "›"; color: win.accent; font.pixelSize: 20; Accessible.ignored: true }
+                                        contentItem: RowLayout {
+                                            spacing: 8
+                                            Avatar { person: lanMesh.displayName; photo: preferences.profilePhoto; side: 34 }
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 2
+                                                LabelText { text: lanMesh.displayName || "This device"; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                                                SmallText { text: "Your profile"; Layout.fillWidth: true }
+                                            }
+                                            LabelText { text: "›"; color: win.accent; font.pixelSize: 20; Accessible.ignored: true }
+                                        }
+                                    }
+                                    Button {
+                                        objectName: "profileSharedFilesShortcut"
+                                        Layout.preferredWidth: 48
+                                        Layout.preferredHeight: 48
+                                        hoverEnabled: true
+                                        Accessible.name: "Edit my Shared Files"
+                                        ToolTip.visible: hovered
+                                        ToolTip.text: Accessible.name
+                                        contentItem: SharedAreaIcon { ink: win.accent }
+                                        background: Rectangle {
+                                            color: parent.hovered || parent.visualFocus ? win.tone : win.raised
+                                            border.color: parent.visualFocus ? win.accent : win.divider
+                                            radius: 12
+                                        }
+                                        onClicked: win.openMySharedFiles()
                                     }
                                 }
                                 RowLayout {
@@ -1055,7 +1150,7 @@ ApplicationWindow {
                             surface: win.sidebar
                             hint: !win.canAttach ? "Reconnect to attach a file"
                                 : win.activeAttachment || attachments.recording ? "Send or discard the current attachment first"
-                                : "Drop one file to attach. It won’t send until you choose Send."
+                                : "Drop up to five files. They won’t send until you choose Send."
                             stageFiles: urls => win.stageDroppedFiles(urls)
                         }
 
@@ -1093,6 +1188,31 @@ ApplicationWindow {
                                         spacing: 2
                                         LabelText { text: mesh.selectedPeerName || "Conversation"; font.pixelSize: 17; font.weight: Font.DemiBold; Layout.fillWidth: true }
                                         SmallText { text: win.selectedOnline ? (win.internetMode ? win.roomTitle + " · Online" : "Nearby · Ready to chat") : "Offline · History on this device"; Layout.fillWidth: true }
+                                    }
+                                    Button {
+                                        id: privateShareButton
+                                        readonly property bool pending: {
+                                            const updated = externalSharedFiles.revision
+                                            return visible && !!(win.mesh.externalShareState(win.activePeerId).pending)
+                                        }
+                                        objectName: "roomDirectSharedFiles"
+                                        visible: win.selected && win.internetDirect && !!win.activeRoom && !win.activeRoom.deviceHosted
+                                        Layout.preferredWidth: win.compact ? 35 : 40
+                                        Layout.preferredHeight: win.compact ? 35 : 40
+                                        hoverEnabled: true
+                                        Accessible.name: "Shared Files with " + mesh.selectedPeerName + (pending ? ", action waiting" : "")
+                                        ToolTip.visible: hovered
+                                        ToolTip.text: Accessible.name
+                                        contentItem: SharedAreaIcon { ink: win.accent }
+                                        background: Rectangle {
+                                            color: privateShareButton.pending || parent.hovered || parent.visualFocus ? win.tone : win.raised
+                                            border.color: privateShareButton.pending || parent.visualFocus ? win.accent : win.divider
+                                            radius: 11
+                                        }
+                                        onClicked: {
+                                            Qt.inputMethod.hide()
+                                            externalSharedFiles.open()
+                                        }
                                     }
                                     Action {
                                         text: "Call"
@@ -1163,6 +1283,13 @@ ApplicationWindow {
                                         readonly property bool outbound: !!modelData.outgoing
                                         readonly property bool media: modelData.kind === "voice" || modelData.kind === "file"
                                         readonly property bool voice: modelData.kind === "voice"
+                                        readonly property bool streamed: !!modelData.streamed
+                                        readonly property bool streamUnfinished: streamed
+                                            && (modelData.delivery === "sending" || modelData.delivery === "failed")
+                                        readonly property var transfer: streamed && modelData.delivery === "sending" && !win.internetMode
+                                            ? localTransfers.tasks.find(task => task.active && task.id === modelData.messageId
+                                                && task.peer === win.activePeerId)
+                                            : null
                                         readonly property bool storedMedia: !!(modelData.data || modelData.archivePath || modelData.localCopy)
                                         readonly property bool supportsInteractions: win.internetMode
                                             ? !!win.relay.messageActivitySupported && win.relayReady
@@ -1172,7 +1299,8 @@ ApplicationWindow {
                                         Accessible.role: media ? Accessible.Grouping : Accessible.StaticText
                                         Accessible.name: (outbound ? "You: " : mesh.selectedPeerName + ": ") +
                                                          (media ? (voice ? "Voice note" : (modelData.name || "File")) : modelData.text)
-                                                         + (outbound ? ", " + win.formattedDelivery(modelData, true) : "")
+                                                         + (streamed ? ", " + (transfer ? transfer.status : modelData.transferResult || "Transfer interrupted")
+                                                                     : outbound ? ", " + win.formattedDelivery(modelData, true) : "")
 
                                         ColumnLayout {
                                             id: messageBody
@@ -1218,12 +1346,49 @@ ApplicationWindow {
                                                     spacing: 6
                                                     BadgeText {
                                                         Layout.fillWidth: true
-                                                        text: messageRow.voice ? "VOICE NOTE" : "FILE ATTACHMENT"
+                                                        text: messageRow.voice ? "VOICE NOTE"
+                                                            : messageRow.modelData.sharedFile ? "SHARED FILE" : "FILE ATTACHMENT"
                                                     }
                                                     LabelText {
                                                         visible: !messageRow.voice
                                                         Layout.fillWidth: true
                                                         text: messageRow.modelData.name || "Attachment"
+                                                    }
+                                                    Action {
+                                                        Layout.alignment: Qt.AlignLeft
+                                                        visible: !messageRow.voice && messageRow.storedMedia && !messageRow.streamUnfinished
+                                                        text: "Open"
+                                                        Accessible.name: "Open " + (messageRow.modelData.name || "attachment")
+                                                        onClicked: attachments.openInViewer(messageRow.modelData)
+                                                    }
+                                                    SmallText {
+                                                        visible: messageRow.streamed
+                                                        Layout.fillWidth: true
+                                                        wrapMode: Text.Wrap
+                                                        text: !messageRow.streamed ? "" : messageRow.transfer
+                                                            ? messageRow.transfer.status
+                                                            : messageRow.modelData.transferResult || "Transfer interrupted"
+                                                    }
+                                                    TransferProgress {
+                                                        visible: !!messageRow.transfer && !messageRow.transfer.approve
+                                                        Layout.fillWidth: true
+                                                        appWindow: win
+                                                        task: messageRow.transfer || ({})
+                                                        onPauseRequested: paused => localTransfers.setPaused(task.id, paused)
+                                                        onCancelRequested: localTransfers.cancel(task.id)
+                                                    }
+                                                    RowLayout {
+                                                        visible: !!messageRow.transfer && !!messageRow.transfer.approve
+                                                        Layout.fillWidth: true
+                                                        Action {
+                                                            text: "Accept"
+                                                            onClicked: localTransfers.accept(messageRow.transfer.id)
+                                                        }
+                                                        Action {
+                                                            text: "Decline"
+                                                            onClicked: localTransfers.decline(messageRow.transfer.id)
+                                                        }
+                                                        Item { Layout.fillWidth: true }
                                                     }
                                                     VoiceNoteControls {
                                                         app: win
@@ -1250,12 +1415,13 @@ ApplicationWindow {
                                                 Layout.fillWidth: true
                                                 horizontalAlignment: messageRow.outbound ? Text.AlignRight : Text.AlignLeft
                                                 visible: text.length > 0
-                                                text: [preferences.showMessageTime ? messageRow.modelData.time || "" : "", messageRow.outbound ? win.formattedDelivery(messageRow.modelData, false) : ""].filter(Boolean).join("  ·  ")
+                                                text: [preferences.showMessageTime ? messageRow.modelData.time || "" : "", messageRow.outbound && !messageRow.streamUnfinished ? win.formattedDelivery(messageRow.modelData, false) : ""].filter(Boolean).join("  ·  ")
                                                 color: messageRow.modelData.delivery === "failed" ? (win.dark ? "#ffac98" : "#973627") : win.hint
                                             }
                                             MessageInteractions {
                                                 Layout.fillWidth: true
                                                 app: win
+                                                visible: !messageRow.streamUnfinished
                                                 message: messageRow.modelData
                                                 peerName: win.mesh.selectedPeerName
                                             }
@@ -1264,6 +1430,7 @@ ApplicationWindow {
                                             id: directMessageMenu
                                             focusColor: win.accent
                                             anchors.fill: messageBody
+                                            enabled: !messageRow.streamUnfinished
                                             messageId: messageRow.modelData.messageId || ""
                                             onMenuRequested: (messageId, position) => win.openMessageMenu(false, messageId, position)
                                         }
@@ -1271,7 +1438,7 @@ ApplicationWindow {
                                             viewport: chatList
                                             row: messageRow
                                             messageId: messageRow.modelData.messageId || ""
-                                            eligible: win.active && !messageRow.outbound && messageRow.supportsInteractions
+                                            eligible: win.active && !messageRow.outbound && !messageRow.streamUnfinished && messageRow.supportsInteractions
                                                       && win.messageViewingAllowed
                                             onViewed: {
                                                 if (win.internetMode) win.relay.markMessageSeen(messageId, false)
@@ -1350,6 +1517,18 @@ ApplicationWindow {
                                 }
                             }
 
+                            AttachmentUploadStatus {
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 14
+                                Layout.rightMargin: 14
+                                Layout.bottomMargin: 5
+                                upload: win.mesh.attachmentUpload
+                                destination: win.activePeerId
+                                ink: win.hint
+                                accent: win.accent
+                                track: win.divider
+                            }
+
                             LabelText {
                                 visible: win.selected && (win.composerNotice.length > 0 || attachments.statusText.length > 0)
                                 objectName: "composerNotice"
@@ -1418,13 +1597,14 @@ ApplicationWindow {
                                         SmallText {
                                             visible: !!win.activeAttachment
                                             Layout.fillWidth: true
-                                            text: win.activeAttachment
-                                                  ? (win.activeAttachment.kind === "voice" ? "Voice note" : win.activeAttachment.name) : ""
+                                            text: !win.activeAttachment ? "" : win.fileBatch.length > 1
+                                                  ? win.fileBatch.length + " files staged" :
+                                                  win.activeAttachment.kind === "voice" ? "Voice note" : win.activeAttachment.name
                                         }
                                         SmallText {
                                             visible: !win.handheld && !win.compact && win.canAttach
                                                      && !win.activeAttachment && !attachments.recording
-                                            text: "Drop a file or press " + openAttachmentShortcut.nativeText
+                                            text: "Drop files or press " + openAttachmentShortcut.nativeText
                                             Layout.fillWidth: true
                                         }
                                         Item { Layout.fillWidth: true; visible: !win.activeAttachment }
@@ -1443,6 +1623,16 @@ ApplicationWindow {
                                             enabled: win.canAttach
                                             onClicked: win.sendAttachment()
                                         }
+                                    }
+
+                                    SmallText {
+                                        visible: win.fileBatch.length > 1
+                                        Layout.fillWidth: true
+                                        text: win.fileBatch.map(file => file.name).join("  ·  ")
+                                        textFormat: Text.PlainText
+                                        wrapMode: Text.Wrap
+                                        maximumLineCount: 3
+                                        elide: Text.ElideRight
                                     }
 
                                     RowLayout {
@@ -1777,6 +1967,17 @@ ApplicationWindow {
         property bool nearby: false
         property bool loading: false
         property url photoSource: ""
+        property double observedOnlineMs: -1
+        function refreshObservedDuration() {
+            observedOnlineMs = nearby && peerDetails.id ? lanMesh.nearbyOnlineMilliseconds(peerDetails.id) : -1
+        }
+        onPeerDetailsChanged: refreshObservedDuration()
+        Timer {
+            interval: 1000
+            repeat: true
+            running: peerProfileSheet.opened && peerProfileSheet.nearby && !!peerProfileSheet.peerDetails.online
+            onTriggered: peerProfileSheet.refreshObservedDuration()
+        }
         onClosed: {
             photoSource = ""
             peerDetails = ({})
@@ -1787,7 +1988,8 @@ ApplicationWindow {
             Avatar {
                 Layout.alignment: Qt.AlignHCenter
                 person: peerProfileSheet.peerDetails.name || "?"
-                side: Math.max(70, Math.min(196, peerProfileSheet.height - 190))
+                visible: !peerProfileSheet.nearby || peerProfileSheet.height >= 330
+                side: peerProfileSheet.nearby ? 76 : Math.max(70, Math.min(196, peerProfileSheet.height - 190))
                 photo: peerProfileSheet.photoSource
                 live: !!peerProfileSheet.peerDetails.online
             }
@@ -1805,6 +2007,33 @@ ApplicationWindow {
                     : "No shared profile photo available"
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignHCenter
+            }
+            GridLayout {
+                visible: peerProfileSheet.nearby
+                Layout.fillWidth: true
+                columns: 2
+                columnSpacing: 12
+                rowSpacing: 7
+                SmallText { text: qsTr("Device") }
+                RowLayout {
+                    Layout.fillWidth: true
+                    NearbyDeviceIcon {
+                        id: profileDeviceIcon
+                        deviceType: peerProfileSheet.peerDetails.deviceType || ""
+                        ink: win.accent
+                    }
+                    LabelText { text: profileDeviceIcon.typeLabel; Layout.fillWidth: true }
+                }
+                SmallText { text: qsTr("Status") }
+                LabelText {
+                    text: win.nearbyStatus(peerProfileSheet.peerDetails.connectionStatus)
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                }
+                SmallText { text: qsTr("LAN address") }
+                LabelText { text: peerProfileSheet.peerDetails.lanAddress || qsTr("Unavailable"); Layout.fillWidth: true }
+                SmallText { text: qsTr("Observed online for") }
+                LabelText { text: win.observedNearbyDuration(peerProfileSheet.observedOnlineMs); Layout.fillWidth: true }
             }
             RowLayout {
                 Layout.fillWidth: true
@@ -2172,6 +2401,12 @@ ApplicationWindow {
         }
     }
 
+    ExternalSharedFiles {
+        id: externalSharedFiles
+        app: win
+        relay: win.internetDirect ? win.mesh : null
+        peerId: win.internetDirect ? win.activePeerId : ""
+    }
     LocalFiles {
         id: localFiles
         appWindow: win
@@ -2181,12 +2416,12 @@ ApplicationWindow {
         id: openFileDialog
         objectName: "openFileDialog"
         title: !win.internetMode && lanMesh.localTransferAvailable(win.activePeerId)
-               ? "Choose a file" : "Choose a file up to 50 MB"
-        fileMode: FileDialog.OpenFile
+               ? "Choose up to five files" : "Choose up to five files (50 MB total)"
+        fileMode: FileDialog.OpenFiles
         onAccepted: {
             const destination = win.filePickFor
             win.filePickFor = ""
-            win.stageAttachmentFile(selectedFile, destination)
+            win.stageAttachmentFiles(selectedFiles, destination, false)
         }
         onRejected: win.filePickFor = ""
     }

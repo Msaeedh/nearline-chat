@@ -1,6 +1,7 @@
 #pragma once
 
 #include "chathistory.h"
+#include "uploadmeter.h"
 
 #include <QElapsedTimer>
 #include <QHash>
@@ -25,6 +26,7 @@ class PeerHub final : public QObject {
     Q_PROPERTY(QString selectedPeerId READ selectedPeerId NOTIFY selectedPeerChanged)
     Q_PROPERTY(QString selectedPeerName READ selectedPeerName NOTIFY selectedPeerChanged)
     Q_PROPERTY(bool selectedPeerSupportsInteractions READ selectedPeerSupportsInteractions NOTIFY selectedPeerChanged)
+    Q_PROPERTY(QVariantMap attachmentUpload READ attachmentUpload NOTIFY attachmentUploadChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY statusTextChanged)
 
 public:
@@ -55,19 +57,23 @@ public:
     QString selectedPeerName() const;
     bool selectedPeerSupportsInteractions() const;
     QString statusText() const;
+    QVariantMap attachmentUpload() const { return uploads_.value(selected_).snapshot(); }
     quint16 discoveryPort() const { return discovery_.localPort(); }
     QString localTransferIdentity() const { return id_; }
     void setLocalTransferPort(quint16 port);
     QPair<QHostAddress, quint16> localTransferRoute(const QString &peerId) const;
     bool localTransferPeer(const QString &peerId, const QHostAddress &source) const;
     Q_INVOKABLE bool localTransferAvailable(const QString &peerId) const;
-    void recordStreamedFile(const QString &peerId, const QString &transferId, const QString &name,
-                            const QString &localCopy, bool outgoing);
+    void beginStreamedFile(const QString &peerId, const QString &transferId, const QString &name,
+                           bool outgoing, bool shared);
+    void finishStreamedFile(const QString &peerId, const QString &transferId, bool outgoing,
+                            bool delivered, const QString &status, const QString &localCopy);
 
 
     void setSharedProfilePhoto(QByteArray jpeg);
     Q_INVOKABLE void requestProfilePhoto(const QString &peerId);
 
+    Q_INVOKABLE qint64 nearbyOnlineMilliseconds(const QString &id) const;
     Q_INVOKABLE void selectPeer(const QString &id);
     Q_INVOKABLE bool send(const QString &message);
     Q_INVOKABLE void notifyRead(const QString &messageId);
@@ -82,6 +88,7 @@ signals:
     void displayNameChanged();
     void peersChanged();
     void messagesChanged();
+    void attachmentUploadChanged();
     void selectedPeerChanged();
     void statusTextChanged();
     void incomingMessage(const QString &senderName, const QString &kind);
@@ -92,6 +99,7 @@ signals:
 private:
     struct Peer {
         QString name;
+        QString deviceType;
         QHostAddress address;
         QSet<QHostAddress> sources;
         QHash<QHostAddress, quint16> routes;
@@ -111,6 +119,7 @@ private:
         qsizetype routeOffset = 0;
         quint16 port = 0;
         qint64 seen = 0;
+        qint64 onlineSince = 0;
         bool online = false;
         bool canAttach = false;
         bool largeFiles = false;
@@ -133,6 +142,7 @@ private:
     void probePeer(const QString &peerId, const QHostAddress &address, quint16 port,
                    const QHostAddress &source, const QString &token);
     bool routeReady(const Peer &peer) const;
+    QString peerStatus(const Peer &peer) const;
     void broadcast();
     void updateMulticastMemberships();
     void flushQueuedText();
@@ -156,6 +166,7 @@ private:
     DiscoveryOptions options_;
     ChatHistory history_;
     QElapsedTimer clock_;
+    QHash<QString, UploadMeter> uploads_;
     QTimer heartbeat_;
     QTcpServer server_;
     QUdpSocket discovery_;

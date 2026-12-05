@@ -317,6 +317,48 @@ class RelayHttpTests(unittest.TestCase):
         self.now += 601
         self.assertEqual(self.sync(self.a, activityWatch=[watch_dm, watch_room], **feature)["messageActivity"], [])
 
+    def test_room_files_are_opted_in_room_messages(self):
+        self.assertTrue(self.sync(self.a)["roomFiles"])
+        self.sync(self.b, roomChat=True)
+        packet = self.msg("@room", kind="room-file", text="", name="release.txt", data="YQ==")
+        self.assertEqual(self.sync(self.a, items=[packet], roomChat=True)["rejected"], [packet["id"]])
+        self.assertEqual(self.sync(self.a, items=[packet], roomChat=True, roomFiles=True)["accepted"], [packet["id"]])
+        self.assertEqual(self.sync(self.b, roomChat=True)["messages"], [])
+        item = self.sync(self.b, roomChat=True, roomFiles=True)["messages"][0]
+        self.assertEqual((item["kind"], item["data"]), ("room-file", "YQ=="))
+        self.assertEqual(self.sync(self.a, roomChat=True, roomFiles=True)["messages"], [])
+        invalid_dest = packet | {"id": str(uuid4()), "to": self.b}
+        self.sync(self.a, items=[invalid_dest], roomChat=True, roomFiles=True, status=400)
+        too_big = packet | {"id": str(uuid4()), "data": base64.b64encode(b"a" * (MAX_ATTACHMENT + 1)).decode()}
+        self.sync(self.a, items=[too_big], roomChat=True, roomFiles=True, status=413)
+
+    def test_external_share_control_is_private_and_authenticated(self):
+        stranger = str(uuid4())
+        self.sync(self.a, externalShares=True)
+        self.sync(self.b, externalShares=True)
+        self.sync(stranger)
+        share = str(uuid4())
+        offer = {"id": str(uuid4()), "to": self.b, "kind": "shared-control",
+                 "share": share, "action": "offer", "name": "personal.txt"}
+        self.assertTrue(self.sync(self.a, externalShares=True)["externalShares"])
+        self.assertEqual(self.sync(self.a, items=[offer], externalShares=True)["accepted"], [offer["id"]])
+        self.assertEqual(self.sync(stranger)["messages"], [])
+        received = self.sync(self.b, externalShares=True)["messages"]
+        self.assertEqual(len(received), 1)
+        self.assertEqual((received[0]["share"], received[0]["from"]), (share, self.a))
+        room_wide = offer | {"id": str(uuid4()), "to": "@room"}
+        self.sync(self.a, items=[room_wide], externalShares=True, status=400)
+        bad_file = offer | {"id": str(uuid4()), "name": "../private.txt"}
+        self.sync(self.a, items=[bad_file], externalShares=True, status=400)
+        with_data = offer | {"id": str(uuid4()), "data": "SGVsbG8K"}
+        self.sync(self.a, items=[with_data], externalShares=True, status=400)
+        legacy = offer | {"id": str(uuid4()), "to": stranger}
+        self.assertEqual(self.sync(self.a, items=[legacy], externalShares=True)["rejected"], [legacy["id"]])
+        spoof = offer | {"id": str(uuid4()), "from": stranger, "action": "request", "name": "", "to": self.a}
+        self.sync(self.b, items=[spoof], key=KEY_A, externalShares=True, status=409)
+        self.assertEqual(self.sync(self.b, items=[spoof], externalShares=True)["accepted"], [spoof["id"]])
+        self.assertEqual(self.sync(self.a, externalShares=True)["messages"][0]["from"], self.b)
+
     def test_direct_voice_consent_auth_and_disconnect(self):
         self.voice(self.a, status=403)
         self.sync(self.a)

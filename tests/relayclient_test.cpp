@@ -1,4 +1,6 @@
 #include "relayclient.h"
+#include "localtransfers.h"
+#include "peerhub.h"
 #include "attachmentpayload.h"
 
 #include <QCoreApplication>
@@ -9,6 +11,7 @@
 #include <QProcess>
 #include <QTcpServer>
 #include <QTemporaryDir>
+#include <QSettings>
 
 #include <functional>
 
@@ -55,6 +58,10 @@ int main(int argc, char **argv) {
         return 2;
     }
     QTemporaryDir tmp;
+    QCoreApplication::setOrganizationName(QStringLiteral("NearlineTests"));
+    QCoreApplication::setApplicationName(QStringLiteral("RelayExternalShares"));
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, tmp.path());
     QFile config(tmp.filePath(QStringLiteral("rooms.json")));
     if (!tmp.isValid() || !config.open(QIODevice::WriteOnly)) return 3;
     const QString key = QStringLiteral("integration_47Pz8vYng20Gm6sCRaF91OwD");
@@ -100,6 +107,21 @@ int main(int argc, char **argv) {
         const QString voice = QStringLiteral("voice.wav");
         // Relay transports encoded bytes opaquely; actual media encoding belongs to the audio recorder.
         const QString voiceData = QStringLiteral("dm9pY2Utbm90ZQ==");
+        bool voiceUploadReported = false, fileUploadReported = false;
+        QObject::connect(&left, &RelayClient::attachmentUploadChanged, &left, [&] {
+            const auto active = left.attachmentUpload();
+            if (active.value("kind").toString() == "voice"
+                && active.value("peer").toString() == left.selectedPeerId()
+                && active.value("percent").toInt() == 100)
+                voiceUploadReported = true;
+        });
+        QObject::connect(&right, &RelayClient::attachmentUploadChanged, &right, [&] {
+            const auto active = right.attachmentUpload();
+            if (active.value("kind").toString() == "file"
+                && active.value("peer").toString() == right.selectedPeerId()
+                && active.value("percent").toInt() == 100)
+                fileUploadReported = true;
+        });
         if (!left.send(greeting) || !right.sendPayload({{"kind", "file"}, {"name", file}, {"data", fileData}})
             || !left.sendPayload({{"kind", "voice"}, {"name", voice}, {"data", voiceData}})
             || left.sendPayload({{"kind", "file"}, {"name", QStringLiteral("../escape.txt")}, {"data", fileData}}))
@@ -119,6 +141,8 @@ int main(int argc, char **argv) {
                 && contains(right, QStringLiteral("voice"), voice, false, voiceData)
                 && contains(left, QStringLiteral("voice"), voice, true, voiceData);
         })) return 11;
+        if (!voiceUploadReported || !fileUploadReported
+            || !left.attachmentUpload().isEmpty() || !right.attachmentUpload().isEmpty()) return 50;
         if (left.messages().size() != 4 || right.messages().size() != 3
             || contains(right, QStringLiteral("file"), canceled, false, fileData)) return 12;
         const auto findMessage = [](const QVariantList &rows, const QString &text) {
@@ -163,6 +187,82 @@ int main(int argc, char **argv) {
             return !findMessage(right.roomMessages(), afterClear).isEmpty();
         }) || right.roomMessages().size() != 1
            || !findMessage(left.roomMessages(), roomClearDraft).isEmpty()) return 48;
+        const auto roomFilesBefore = left.roomMessages().size();
+        const auto roomFile = [&](const QString &name) {
+            return QVariantMap{{"kind", "file"}, {"name", name}, {"data", fileData}};
+        };
+        if (!left.roomFilesSupported() || !right.roomFilesSupported()
+            || left.sendRoomFiles({roomFile("would-not-send.txt"), roomFile("../unsafe.txt")})
+            || left.roomMessages().size() != roomFilesBefore
+            || left.sendRoomFiles({roomFile("1"), roomFile("2"), roomFile("3"), roomFile("4"), roomFile("5"), roomFile("6")}))
+            return 60;
+        const QString fileA = QStringLiteral("room-a.txt"), fileB = QStringLiteral("room-b.txt");
+        if (!left.sendRoomFiles({roomFile(fileA), roomFile(fileB)}) || !await([&] {
+            auto a = findMessage(right.roomMessages(), fileA);
+            auto b = findMessage(right.roomMessages(), fileB);
+            return a.value("kind").toString() == QLatin1String("file") && a.value("data").toString() == fileData
+                && b.value("kind").toString() == QLatin1String("file") && b.value("data").toString() == fileData
+                && findMessage(left.roomMessages(), fileA).value("delivery").toString() == QLatin1String("accepted")
+                && findMessage(left.roomMessages(), fileB).value("delivery").toString() == QLatin1String("accepted");
+        })) return 61;
+        if (findMessage(right.messages(), fileA).contains("kind")) return 62;
+        const QString canceledRoomFile = QStringLiteral("cancel-room-file.txt");
+        if (!left.sendRoomFiles({roomFile(canceledRoomFile)})) return 63;
+        const auto roomFileRow = findMessage(left.roomMessages(), canceledRoomFile);
+        const auto roomFileId = roomFileRow.value("messageId").toString();
+        if (!roomFileRow.value("canCancel").toBool() || !left.cancelQueuedAttachment(roomFileId)
+            || left.cancelQueuedAttachment(roomFileId)
+            || findMessage(left.roomMessages(), canceledRoomFile).value("delivery").toString() != QLatin1String("canceled"))
+            return 64;
+        const auto lpeer = left.selectedPeerId();
+        const auto rpeer = right.selectedPeerId();
+        const auto leftOffer = [&] { return left.externalShareState(lpeer).value("offerState").toString(); };
+        const auto rightOffer = [&] { return right.externalShareState(rpeer).value("incomingState").toString(); };
+        const auto sharedName = QStringLiteral("private-share.txt");
+        const auto privateFile = QVariantMap{{"name", sharedName}, {"data", fileData}};
+        if (!left.externalSharingSupported() || !right.externalSharingSupported() || left.externalShareAutoApprove()
+            || right.requestExternalShare(rpeer) || !left.offerExternalShare(lpeer, privateFile)
+            || left.resolveExternalShare(lpeer, true)
+            || !await([&] { return rightOffer() == QStringLiteral("offered"); })) return 50;
+        if (!right.requestExternalShare(rpeer) || right.requestExternalShare(rpeer)
+            || !await([&] { return leftOffer() == QStringLiteral("requested"); })
+            || contains(right, QStringLiteral("file"), sharedName, false, fileData)
+            || left.resolveExternalShare(QStringLiteral("different-peer"), true)) return 51;
+        left.setExternalShareAutoApprove(true);
+        // Authorizing future offers must not silently approve an existing request.
+        RelayClient readsStoredOptIn(true);
+        if (!readsStoredOptIn.externalShareAutoApprove() || leftOffer() != QStringLiteral("requested")
+            || !left.resolveExternalShare(lpeer, true)
+            || !await([&] { return contains(right, QStringLiteral("file"), sharedName, false, fileData)
+                    && rightOffer() == QStringLiteral("sent"); })) return 52;
+        const auto automaticName = QStringLiteral("automatic-share.txt");
+        if (!left.offerExternalShare(lpeer, {{"name", automaticName}, {"data", fileData}})
+            || !await([&] { return rightOffer() == QStringLiteral("offered"); }) || !right.requestExternalShare(rpeer)
+            || !await([&] { return contains(right, QStringLiteral("file"), automaticName, false, fileData)
+                    && rightOffer() == QStringLiteral("sent"); })) return 53;
+        left.setExternalShareAutoApprove(false);
+        if (readsStoredOptIn.externalShareAutoApprove()
+            || !left.offerExternalShare(lpeer, {{"name", QStringLiteral("withdraw.txt")}, {"data", fileData}})
+            || !await([&] { return rightOffer() == QStringLiteral("offered"); })
+            || !left.withdrawExternalShare(lpeer)
+            || !await([&] { return rightOffer() == QStringLiteral("withdraw"); })
+            || right.requestExternalShare(rpeer)
+            || contains(right, QStringLiteral("file"), QStringLiteral("withdraw.txt"), false, fileData)) return 54;
+        PeerHub localHub;
+        LocalTransfers catalog(&localHub, tmp.filePath(QStringLiteral("local-downloads")), false);
+        QFile source(tmp.filePath(QStringLiteral("catalog.txt")));
+        if (!source.open(QIODevice::WriteOnly) || source.write("original") != 8) return 55;
+        source.close();
+        if (!catalog.addShare(QUrl::fromLocalFile(source.fileName()))) return 55;
+        const auto entry = catalog.shares().first().toMap().value("id").toString();
+        if (!left.offerExternalCatalogShare(lpeer, &catalog, entry)
+            || !await([&] { return rightOffer() == QStringLiteral("offered"); }) || !source.remove()
+            || !right.requestExternalShare(rpeer)
+            || !await([&] { return leftOffer() == QStringLiteral("requested"); })
+            || !left.resolveExternalShare(lpeer, true)
+            || !await([&] { return rightOffer() == QStringLiteral("unavailable"); })
+            || !catalog.shares().isEmpty()
+            || !findMessage(right.messages(), QStringLiteral("catalog.txt")).isEmpty()) return 56;
         stop();
         if (!await([&] { return left.state() == QStringLiteral("retrying")
                                && right.state() == QStringLiteral("retrying"); })) return 13;

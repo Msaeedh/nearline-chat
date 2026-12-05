@@ -11,7 +11,12 @@ Popup {
     property string page: "transfers"
     property string peerId: ""
     property string peerName: ""
+    property bool openFeedbackRequested: false
+    onPageChanged: openFeedbackRequested = false
+    readonly property string openFeedback: openFeedbackRequested ? attachments.statusText : ""
     property var confirmDownload: null
+    property string saveDownloadId: ""
+    property string saveDownloadName: ""
     property var confirmDelete: null
     property var confirmUnshare: null
     readonly property string currentMessage: page === "remote"
@@ -158,14 +163,51 @@ Popup {
             visible: sheet.page === "own" || sheet.page === "remote"
             onClicked: if (sheet.page === "own") picker.open(); else sheet.transferStore.browse(sheet.peerId)
         }
-        FileAction {
-            text: "Open downloads folder"
-            visible: sheet.page === "downloads" && Qt.platform.os !== "android" && Qt.platform.os !== "ios"
-            onClicked: Qt.openUrlExternally(sheet.transferStore.downloadsFolder())
+        Caption {
+            visible: sheet.page === "downloads"
+            color: sheet.appWindow.hint
+            text: (Qt.platform.os === "android" && sheet.transferStore.customDownloadLocation
+                   ? "Also copy new Nearby downloads to: " : "New Nearby downloads: ")
+                  + sheet.transferStore.downloadLocation
+        }
+        Flow {
+            Layout.fillWidth: true
+            Layout.preferredHeight: childrenRect.height
+            spacing: 5
+            visible: sheet.page === "downloads" && Qt.platform.os !== "ios"
+            FileAction {
+                objectName: "chooseDownloadsFolder"
+                text: "Choose folder"
+                onClicked: {
+                    if (Qt.platform.os === "android") sheet.transferStore.chooseAndroidDownloadsFolder()
+                    else {
+                        destinationPicker.currentFolder = sheet.transferStore.downloadsFolder()
+                        destinationPicker.open()
+                    }
+                }
+            }
+            FileAction {
+                text: "Use default"
+                visible: sheet.transferStore.customDownloadLocation
+                onClicked: sheet.transferStore.resetDownloadsFolder()
+            }
+            FileAction {
+                text: "Open folder"
+                visible: Qt.platform.os !== "android"
+                onClicked: {
+                    const folder = sheet.transferStore.downloadsFolder()
+                    if (folder.toString().length) Qt.openUrlExternally(folder)
+                }
+            }
         }
         Caption {
-            visible: !!sheet.currentMessage
-            text: sheet.currentMessage
+            visible: sheet.page === "downloads" && Qt.platform.os === "android" && sheet.transferStore.customDownloadLocation
+            color: sheet.appWindow.hint
+            text: "Nearline keeps a private copy. Deleting it here does not delete the copy in the chosen folder."
+        }
+        Caption {
+            visible: !!sheet.currentMessage || !!sheet.openFeedback
+            text: sheet.openFeedback || sheet.currentMessage
             Accessible.role: Accessible.StaticText
         }
         Caption {
@@ -185,6 +227,10 @@ Popup {
             delegate: Rectangle {
                 id: fileRow
                 required property var modelData
+                readonly property var activeDownload: sheet.page === "remote"
+                    ? sheet.transferStore.tasks.find(task => task.active && task.download
+                        && task.peer === sheet.peerId && task.share === modelData.id)
+                    : null
                 width: ListView.view.width
                 height: rowBody.implicitHeight + 20
                 color: sheet.appWindow.canvas
@@ -200,21 +246,24 @@ Popup {
                     Caption {
                         color: sheet.appWindow.hint
                         text: sheet.readable(fileRow.modelData.size)
-                              + (fileRow.modelData.status ? " · " + fileRow.modelData.status : "")
+                              + ((fileRow.activeDownload || fileRow.modelData).status
+                                 ? " · " + (fileRow.activeDownload || fileRow.modelData).status : "")
                     }
-                    ProgressBar {
+                    TransferProgress {
                         Layout.fillWidth: true
-                        visible: sheet.page === "transfers" && !!fileRow.modelData.active && fileRow.modelData.moved > 0
-                        from: 0
-                        to: Math.max(1, fileRow.modelData.size || 0)
-                        value: fileRow.modelData.moved || 0
+                        visible: !!fileRow.activeDownload
+                            || (sheet.page === "transfers" && !!fileRow.modelData.active && !fileRow.modelData.approve)
+                        appWindow: sheet.appWindow
+                        task: fileRow.activeDownload || fileRow.modelData
+                        onPauseRequested: paused => sheet.transferStore.setPaused(task.id, paused)
+                        onCancelRequested: sheet.transferStore.cancel(task.id)
                     }
                     Flow {
                         Layout.fillWidth: true
                         Layout.preferredHeight: childrenRect.height
                         spacing: 5
                         FileAction {
-                            visible: sheet.page === "remote"
+                            visible: sheet.page === "remote" && !fileRow.activeDownload
                             text: "Download"
                             onClicked: {
                                 const file = fileRow.modelData
@@ -238,7 +287,19 @@ Popup {
                             text: "Open"
                             onClicked: {
                                 const url = sheet.transferStore.copyUrl(fileRow.modelData.id)
-                                if (url.toString()) Qt.openUrlExternally(url)
+                                if (url.toString()) {
+                                    sheet.openFeedbackRequested = true
+                                    attachments.openSavedFile(fileRow.modelData.name, url)
+                                }
+                            }
+                        }
+                        FileAction {
+                            visible: sheet.page === "downloads"
+                            text: "Save as…"
+                            onClicked: {
+                                sheet.saveDownloadId = fileRow.modelData.id
+                                sheet.saveDownloadName = fileRow.modelData.name
+                                downloadSaveDialog.open()
                             }
                         }
                         FileAction {
@@ -264,15 +325,31 @@ Popup {
                             text: "Decline"
                             onClicked: sheet.transferStore.decline(fileRow.modelData.id)
                         }
-                        FileAction {
-                            visible: sheet.page === "transfers" && !!fileRow.modelData.active && !fileRow.modelData.approve
-                            text: "Cancel"
-                            onClicked: sheet.transferStore.cancel(fileRow.modelData.id)
-                        }
                     }
                 }
             }
         }
+    }
+    FileDialog {
+        id: downloadSaveDialog
+        objectName: "downloadSaveAsDialog"
+        fileMode: FileDialog.SaveFile
+        title: sheet.saveDownloadName ? "Save a copy of " + sheet.saveDownloadName : "Save download as"
+        onAccepted: {
+            sheet.openFeedbackRequested = false
+            if (sheet.saveDownloadId) sheet.transferStore.saveDownloadAs(sheet.saveDownloadId, selectedFile)
+            sheet.saveDownloadId = ""
+            sheet.saveDownloadName = ""
+        }
+        onRejected: {
+            sheet.saveDownloadId = ""
+            sheet.saveDownloadName = ""
+        }
+    }
+    FolderDialog {
+        id: destinationPicker
+        title: "Choose a folder for new Nearby downloads"
+        onAccepted: sheet.transferStore.setDownloadsFolder(selectedFolder)
     }
     FileDialog {
         id: picker

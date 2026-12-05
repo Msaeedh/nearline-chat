@@ -272,6 +272,11 @@ int main(int argc, char **argv) {
     VoiceClient voice;
     Invites invites;
     Notices notices;
+    if (!(capture || smoke)) {
+        const auto refreshDeliveryProfile = [&] { notices.setDeliveryProfileReady(!mesh.displayName().isEmpty()); };
+        QObject::connect(&mesh, &PeerHub::displayNameChanged, &notices, refreshDeliveryProfile);
+        refreshDeliveryProfile();
+    }
     Attachments attachments;
     voice.setRelay(rooms.active());
     QObject::connect(&rooms, &RoomHub::activeChanged, &voice, [&] { voice.setRelay(rooms.active()); });
@@ -280,8 +285,10 @@ int main(int argc, char **argv) {
         const auto kind = payloadKind == QStringLiteral("text") ? QStringLiteral("message") : payloadKind;
         const auto title = kind == QStringLiteral("voice") ? QObject::tr("Voice note from %1").arg(sender)
             : kind == QStringLiteral("file") ? QObject::tr("File from %1").arg(sender)
+            : kind == QStringLiteral("shared-request") ? QObject::tr("%1 requested a shared file").arg(sender)
+            : kind == QStringLiteral("shared-offer") ? QObject::tr("%1 offered a shared file").arg(sender)
             : QObject::tr("Message from %1").arg(sender);
-        notices.post(kind, title, roomName, roomId, true);
+        notices.post(kind.startsWith(QStringLiteral("shared-")) ? QStringLiteral("file") : kind, title, roomName, roomId, true);
     };
     QObject::connect(&mesh, &PeerHub::incomingMessage, &notices, [&](const auto &name, const auto &kind) {
         notifyMessage({}, QObject::tr("Nearby"), name, kind);
@@ -347,7 +354,7 @@ int main(int argc, char **argv) {
         attachments.stopPlayback();
         mesh.setActive(false);
         deviceHost.stop();
-        notices.setBackgroundDelivery(false);
+        notices.stopBackgroundDeliveryForSession();
         notices.clearIncomingCallAlert();
 #ifdef Q_OS_ANDROID
         QJniObject::callStaticMethod<void>("com/saeed/nearlinechat/NearlineActivity",
@@ -577,8 +584,8 @@ int main(int argc, char **argv) {
             auto *item = control(name);
             return item && item->isVisible() && item->isEnabled() && QMetaObject::invokeMethod(item, "clicked");
         };
-        const auto drop = [&](const QList<QUrl> &urls, Qt::DropActions actions = Qt::CopyAction) {
-            auto *target = control(QStringLiteral("conversationFileDrop"));
+        const auto drop = [&](const QList<QUrl> &urls, Qt::DropActions actions = Qt::CopyAction, const QString &targetName = QStringLiteral("conversationFileDrop")) {
+            auto *target = control(targetName);
             if (!target || !target->isVisible() || target->boundingRect().isEmpty()) return false;
             const auto point = target->mapToScene(target->boundingRect().center());
             QMimeData mime;
@@ -620,25 +627,32 @@ int main(int argc, char **argv) {
                 if (!window->property("canAttach").toBool()) return;
                 if (drop({QUrl(QStringLiteral("https://example.invalid/file"))})
                     || drop({QUrl::fromLocalFile(fixture.path())})
-                    || drop({first, other})
+                    || drop({first, QUrl::fromLocalFile(fixture.path())})
+                    || drop({first, first})
                     || drop({first}, Qt::MoveAction)
-                    || !draft().isEmpty()) return fail(u"an invalid, multiple, directory or move-only drop staged a file");
-                if (!drop({first}) || draft().value("name").toString() != QStringLiteral("first file.txt")
-                    || !draft().contains("localSource"))
-                    return fail(u"a Nearby drop did not stage the streamed file");
-                if (drop({other}) || draft().value("name").toString() != QStringLiteral("first file.txt")
+                    || !draft().isEmpty()) return fail(u"an invalid, duplicate, folder or move-only drop staged files");
+                if (!drop({first, other}) || draft().value("name").toString() != QStringLiteral("first file.txt")
+                    || !draft().contains("localSource") || window->property("fileBatchCount").toInt() != 2)
+                    return fail(u"a Nearby drop did not stage both streamed files");
+                if (drop({other}) || window->property("fileBatchCount").toInt() != 2
                     || !localTransfers.tasks().isEmpty() || !recipient.downloads().isEmpty())
-                    return fail(u"drop replaced a pending file or sent before confirmation");
+                    return fail(u"drop replaced a pending list or sent before confirmation");
                 if (!click(QStringLiteral("discardAttachmentButton")) || !draft().isEmpty()
-                    || !drop({first}) || !click(QStringLiteral("sendAttachmentButton")))
-                    return fail(u"could not explicitly discard and then send");
+                    || !drop({first, other}) || !click(QStringLiteral("sendAttachmentButton")))
+                    return fail(u"could not explicitly discard and then send both files");
                 ++step;
             } else if (step == 2) {
-                if (recipient.downloads().isEmpty()) return;
-                const auto id = recipient.downloads().first().toMap().value("id").toString();
-                QFile received(recipient.copyUrl(id).toLocalFile());
-                if (!received.open(QIODevice::ReadOnly) || received.readAll() != contents)
-                    return fail(u"Nearby recipient did not get matching bytes");
+                if (recipient.downloads().size() < 2) return;
+                QSet<QString> names;
+                for (const auto &entry : recipient.downloads()) {
+                    const auto row = entry.toMap();
+                    QFile received(recipient.copyUrl(row.value("id").toString()).toLocalFile());
+                    if (!received.open(QIODevice::ReadOnly) || received.readAll() != contents)
+                        return fail(u"Nearby recipient did not get matching bytes");
+                    names.insert(row.value("name").toString());
+                }
+                if (names != QSet<QString>{QStringLiteral("first file.txt"), QStringLiteral("other file.txt")})
+                    return fail(u"Nearby filenames changed");
                 auto *drawer = window->findChild<QObject *>(QStringLiteral("localFilesSheet"));
                 if (drawer) QMetaObject::invokeMethod(drawer, "close");
                 if (!deviceHost.start(QStringLiteral("file-drop-fixture"))
@@ -669,12 +683,40 @@ int main(int argc, char **argv) {
                 if (received.value("kind").toString() != QStringLiteral("file")
                     || received.value("name").toString() != QStringLiteral("other file.txt")
                     || QByteArray::fromBase64(received.value("data").toString().toLatin1()) != contents)
-                    return fail(u"room recipient did not get matching file bytes");
+                    return fail(u"room direct recipient did not get matching file bytes");
+                const auto room = rooms.roomList().value(0).toMap().value("id").toString();
+                if (room.isEmpty() || !window->setProperty("internetDirect", false)
+                    || !click(QStringLiteral("internetRoomCard_") + room))
+                    return fail(u"could not select the public room feed");
+                ++step;
+            } else if (step == 6) {
+                if (!client->roomFilesSupported()) return;
+                const auto groupTarget = QStringLiteral("roomFileDropTarget");
+                if (drop({first, QUrl::fromLocalFile(fixture.path())}, Qt::CopyAction, groupTarget))
+                    return fail(u"room feed accepted a selection containing a folder");
+                if (!drop({first, other}, Qt::CopyAction, groupTarget))
+                    return fail(u"room feed did not stage multiple files");
+                if (!guest.roomMessages().isEmpty())
+                    return fail(u"room feed sent a drop without confirmation");
+                if (!click(QStringLiteral("sendRoomFilesButton")))
+                    return fail(u"room feed did not enable explicit send");
+                ++step;
+            } else if (step == 7 && guest.roomMessages().size() >= 2) {
+                QSet<QString> names;
+                for (const auto &entry : guest.roomMessages()) {
+                    const auto row = entry.toMap();
+                    if (row.value("kind").toString() != QStringLiteral("file")
+                        || QByteArray::fromBase64(row.value("data").toString().toLatin1()) != contents)
+                        return fail(u"room feed recipient did not get matching file bytes");
+                    names.insert(row.value("name").toString());
+                }
+                if (names != QSet<QString>{QStringLiteral("first file.txt"), QStringLiteral("other file.txt")})
+                    return fail(u"room feed filenames changed");
                 app.exit(0);
             }
         });
         scenario.start();
-        QTimer::singleShot(14000, &app, [&] {
+        QTimer::singleShot(22000, &app, [&] {
             qCritical("File drop fixture timed out at step %d", step);
             app.exit(34);
         });
