@@ -1,3 +1,4 @@
+#include "conversationoverview.h"
 #include <QSslSocket>
 #include "peerhub.h"
 #include "privatehost.h"
@@ -7,6 +8,8 @@
 #include "attachmentpayload.h"
 
 #include <QDateTime>
+#include <QCoreApplication>
+#include "deviceversion.h"
 #ifdef Q_OS_ANDROID
 #include <QJniObject>
 #endif
@@ -54,8 +57,12 @@ QByteArray decodeFingerprint(const QJsonValue &value) {
     const auto decoded = QByteArray::fromHex(text);
     return decoded.size() == 32 && decoded.toHex() == text ? decoded : QByteArray{};
 }
-QString readableFingerprint(const QByteArray &raw) {
-    return QString::fromLatin1(raw.toHex(':').toUpper());
+QByteArray photoDigest(const QByteArray &jpeg) {
+    return jpeg.isEmpty() ? QByteArray{} : QCryptographicHash::hash(jpeg, QCryptographicHash::Sha256).first(16).toHex();
+}
+QByteArray validAvatarDigest(const QJsonValue &value) {
+    const auto text = value.toString().toLatin1();
+    return text.size() == 32 && QByteArray::fromHex(text).toHex() == text ? text : QByteArray{};
 }
 const QHostAddress kNearbyGroup(QStringLiteral("239.255.47.59"));
 
@@ -206,6 +213,13 @@ PeerHub::PeerHub(DiscoveryOptions options, QObject *parent)
         peer.messages = history_.load(it.key());
         peer.retainedChat = peer.messages.isEmpty();
         peer.discardedIncoming = history_.discardedIncoming(it.key());
+        if (!nearbyPinnedCertificate(it.key()).isEmpty()) {
+            const auto stored = history_.loadContactMetadata(it.key());
+            peer.lastSeenWallMs = qMax<qint64>(0, stored.value("lastSeen").toLongLong());
+            peer.appVersion = DeviceVersion::validated(QJsonValue::fromVariant(stored.value("version")));
+            peer.deviceType = validDeviceType(QJsonValue::fromVariant(stored.value("type")));
+            peer.cachedAvatar = SharedAvatar::decode(stored.value("photo").toString());
+        }
     }
     // Nearby discovery and direct payloads are confined to the observed
     // local IPv4 link. An application/system proxy is not a LAN route.
@@ -219,6 +233,7 @@ PeerHub::PeerHub(DiscoveryOptions options, QObject *parent)
         expirePeers();
         broadcast();
         probeKnownPeers();
+        refreshPeerPhotos();
         flushQueuedText();
     });
     heartbeat_.start(options_.heartbeatMs);
@@ -255,7 +270,9 @@ void PeerHub::setActive(bool active) {
             socket->abort();
             socket->deleteLater();
         }
-        for (auto &peer : peers_) {
+        for (auto it = peers_.begin(); it != peers_.end(); ++it) {
+            auto &peer = it.value();
+            if (peer.online) savePeerMetadata(it.key(), peer, true);
             peer.online = false;
             peer.sources.clear();
             peer.routes.clear();
@@ -343,6 +360,9 @@ void PeerHub::refresh() {
         return;
     }
     notice_.clear();
+    // Drain queued discovery after a screen lock/sleep before reporting an
+    // expired presence lease for a still responding nearby device.
+    if (discovery_.hasPendingDatagrams()) receiveDiscovery();
     expirePeers();
     broadcast();
     probeKnownPeers();
@@ -386,10 +406,6 @@ bool PeerHub::matchesNearbyCertificate(const QString &peerId, const QSslCertific
     const auto pin = nearbyPinnedCertificate(peerId);
     return !pin.isEmpty() && NearlineSecurity::validLocalCertificate(certificate)
         && NearlineSecurity::fingerprint(certificate) == pin;
-}
-
-QString PeerHub::nearbyFingerprint() const {
-    return readableFingerprint(NearlineSecurity::deviceFingerprint());
 }
 
 bool PeerHub::pinNearbyCertificate(const QString &peerId, const QByteArray &print) {
@@ -490,7 +506,7 @@ bool PeerHub::didReceiveStreamedFile(const QString &peerId, const QString &trans
 }
 
 bool PeerHub::beginStreamedFile(const QString &peerId, const QString &transferId, const QString &name,
-                               bool outgoing, bool shared) {
+                               bool outgoing, bool shared, qint64 size) {
     const auto peer = peers_.constFind(peerId);
     if (peer == peers_.cend()) return false;
     for (qsizetype i = 0; i < peer->messages.size(); ++i) {
@@ -500,6 +516,7 @@ bool PeerHub::beginStreamedFile(const QString &peerId, const QString &transferId
                 && row.value("delivery") == QStringLiteral("queued"))
             || (!outgoing && row.value("streamed").toBool() && row.value("delivery") == QStringLiteral("failed"))) {
             row["delivery"] = QStringLiteral("sending");
+            if (size > 0) row["_fileSize"] = size;
             row.remove("canCancel");
             return setInteractionRow(peerId, i, row, true);
         }
@@ -507,7 +524,7 @@ bool PeerHub::beginStreamedFile(const QString &peerId, const QString &transferId
     }
     return recordMessage(peerId, transferId, {{QStringLiteral("kind"), QStringLiteral("file")},
         {QStringLiteral("name"), name}, {QStringLiteral("streamed"), true},
-        {QStringLiteral("sharedFile"), shared}}, outgoing, QStringLiteral("sending"));
+        {QStringLiteral("sharedFile"), shared}, {QStringLiteral("_fileSize"), size}}, outgoing, QStringLiteral("sending"));
 }
 void PeerHub::finishStreamedFile(const QString &peerId, const QString &transferId, bool outgoing,
                                  bool delivered, const QString &status, const QString &localCopy, bool retry) {
@@ -535,14 +552,17 @@ void PeerHub::finishStreamedFile(const QString &peerId, const QString &transferI
         const QFileInfo file(localCopy);
         if (!queued && delivered && !localCopy.isEmpty() && file.isAbsolute() && file.isFile()) {
             row["localCopy"] = localCopy;
+            row["_fileSize"] = file.size();
             if (outgoing) {
                 row["localSourceLength"] = file.size();
                 row["localSourceModified"] = file.lastModified().toMSecsSinceEpoch();
             }
         }
         const auto name = peer->name;
+        if (delivered && !outgoing && !row.value("sharedFile").toBool()) row["homeUnread"] = true;
         entry = row;
         history_.save(peerId, name, peer->messages);
+        emit peersChanged();
         if (delivered && !outgoing && !row.value("sharedFile").toBool())
             emit incomingMessage(name, QStringLiteral("file"));
         if (selected_ == peerId) emit messagesChanged();
@@ -566,13 +586,22 @@ QVariantList PeerHub::peers() const {
     result.reserve(ids.size());
     for (const auto &id : ids) {
         const auto &peer = peers_[id];
-        result.push_back(QVariantMap{{"id", id}, {"name", peer.name}, {"online", peer.online},
-            {"hasPhoto", !peer.avatarHash.isEmpty()}, {"deviceType", peer.deviceType},
+        QVariantMap item{{"id", id}, {"name", peer.name}, {"online", peer.online},
+            {"hasPhoto", !peer.cachedAvatar.isEmpty() || !(peer.trustedAvatarKnown ? peer.trustedAvatarHash : peer.avatarHash).isEmpty()},
+            {"deviceType", peer.deviceType}, {"photo", SharedAvatar::url(peer.cachedAvatar)},
+            {"appVersion", peer.appVersion}, {"lastSeenMs", peer.lastSeenWallMs},
             {"lanAddress", peer.online && peer.sources.contains(peer.address) ? peer.address.toString() : QString()},
-            {"connectionStatus", peerStatus(peer)},
-            {"fingerprint", readableFingerprint(nearbyPinnedCertificate(id))}});
+            {"connectionStatus", peerStatus(peer)}};
+        const auto summary = ConversationOverview::summary(peer.messages);
+        for (auto it = summary.cbegin(); it != summary.cend(); ++it) item.insert(it.key(), it.value());
+        result.push_back(item);
     }
     return result;
+}
+
+qint64 PeerHub::nearbyLastSeenMilliseconds(const QString &id) const {
+    const auto it = peers_.constFind(id);
+    return it != peers_.cend() ? it->lastSeenWallMs : 0;
 }
 
 qint64 PeerHub::nearbyOnlineMilliseconds(const QString &id) const {
@@ -582,8 +611,8 @@ qint64 PeerHub::nearbyOnlineMilliseconds(const QString &id) const {
 
 QString PeerHub::peerStatus(const Peer &peer) const {
     if (!active_) return QStringLiteral("paused");
-    if (!peer.online) return QStringLiteral("offline");
     if (peer.securityConflict) return QStringLiteral("identity-changed");
+    if (!peer.online) return QStringLiteral("offline");
     if (peer.advertisedCertificate.isEmpty()) return QStringLiteral("upgrade-required");
     if (peer.deliveryFailures >= 2) return QStringLiteral("no-ack");
     if (peer.probeToken.isEmpty()) return QStringLiteral("nearby");
@@ -636,6 +665,19 @@ bool PeerHub::clearSelectedChat() {
     return true;
 }
 
+bool PeerHub::forgetReceivedFiles(const QString &peerId, const QStringList &ids) {
+    auto peer = peers_.find(peerId);
+    if (peer == peers_.end() || selected_ != peerId) return false;
+    const auto previous = peer->messages;
+    const bool ok = history_.forgetReceivedFiles(peerId, peer->name, peer->messages, ids,
+        options_.savePreferences && options_.saveHistory);
+    for (qsizetype i = 0; i < previous.size(); ++i)
+        if (peer->messages.at(i).toMap().value("fileRemoved").toBool()
+            && !previous.at(i).toMap().value("fileRemoved").toBool()) removeAttachmentBytes(previous.at(i));
+    emit messagesChanged();
+    return ok;
+}
+
 QString PeerHub::selectedPeerName() const {
     const auto it = peers_.constFind(selected_);
     return it == peers_.cend() ? QString{} : it->name;
@@ -653,8 +695,8 @@ QString PeerHub::statusText() const {
         return tr("Starting nearby discovery…");
     const auto it = peers_.constFind(selected_);
     if (it != peers_.cend()) {
+        if (it->securityConflict) return tr("This device could not be verified. Nearline blocked the connection.");
         if (!it->online) return tr("This person is offline.");
-        if (it->securityConflict) return tr("The Nearby identity changed. Verify this device before messaging.");
         if (it->advertisedCertificate.isEmpty()) return tr("This device needs a Nearline update for encrypted chat.");
         if (it->deliveryFailures >= 2) return tr("Nearby device found, but it hasn’t confirmed delivery. The queued message will retry.");
         if (!routeReady(*it)) return it->probeFailures < 2 ? tr("Nearby device found. Checking the direct connection…")
@@ -856,9 +898,7 @@ bool PeerHub::observePeer(const QJsonObject &json, const QHostAddress &sender,
     const bool preferSender = becameOnline || sessionChanged || found->address.isNull() || found->address == sender;
     const int advertised = json.value("fileStreamPort").toInt();
     const quint16 transferPort = advertised > 0 && advertised <= 65535 ? quint16(advertised) : 0;
-    const auto avatarVersion = json.value("avatarVersion").toString().toLatin1();
-    const auto announcedPhoto = avatarVersion.size() == 32
-        && QByteArray::fromHex(avatarVersion).size() == 16 ? avatarVersion : QByteArray();
+    const auto announcedPhoto = validAvatarDigest(json.value("avatarVersion"));
     const bool interactions = json.value("interactions").toInt() == kInteractionProtocolVersion;
     const auto type = validDeviceType(json.value("deviceType"));
     const bool changed = found->securityConflict || found->deviceType != type || (preferSender && found->address != sender)
@@ -957,11 +997,12 @@ void PeerHub::probePeer(const QString &peerId, const QHostAddress &address, quin
     const auto challenge = newId();
     auto request = discoveryAnnouncement();
     request["type"] = "nearby-probe";
+    request["appVersion"] = QCoreApplication::applicationVersion();
     request["to"] = peerId;
     request["messageId"] = challenge;
     request["targetToken"] = token;
     const auto bytes = frame(request);
-    const auto finish = [this, socket, peerId, address, port, token, proposed](bool confirmed) {
+    const auto finish = [this, socket, peerId, address, port, token, proposed](bool confirmed, const QJsonObject &metadata = {}) {
         if (probeFlights_.value(peerId) != socket) return;
         if (!confirmed) qCDebug(nearbyDelivery) << "Nearby proof did not complete:" << socket->error() << socket->errorString();
         probeFlights_.remove(peerId);
@@ -982,16 +1023,18 @@ void PeerHub::probePeer(const QString &peerId, const QHostAddress &address, quin
                 peer->probeRouteOffset = 0;
                 peer->sources.insert(address);
                 peer->online = true;
+                const bool metadataChanged = observeAuthenticatedMetadata(peerId, *peer, metadata);
                 if (becameOnline) {
                     peer->onlineSince = peer->seen;
                     emit peerPresenceChanged(name, true);
                 }
-                if (addressChanged || becameOnline || previousStatus != peerStatus(*peer)) {
+                if (addressChanged || becameOnline || metadataChanged || previousStatus != peerStatus(*peer)) {
                     emit peersChanged();
                     emit statusTextChanged();
                     if (peerId == selected_) emit selectedPeerChanged();
                 }
                 QTimer::singleShot(0, this, &PeerHub::flushQueuedText);
+                if (metadataChanged) QTimer::singleShot(0, this, &PeerHub::refreshPeerPhotos);
             } else if (active_) {
                 const auto previousStatus = peerStatus(*peer);
                 peer->probeFailures = qMin(3, peer->probeFailures + 1);
@@ -1012,7 +1055,7 @@ void PeerHub::probePeer(const QString &peerId, const QHostAddress &address, quin
         const auto reply = result == FrameStatus::Ready ? decode(pending->chopped(1)) : QJsonObject{};
         finish(reply.value("protocol").toString() == kProtocol && reply.value("type").toString() == "nearby-proof"
             && reply.value("from").toString() == peerId && reply.value("to").toString() == id_
-            && reply.value("messageId").toString() == challenge && reply.value("probeToken").toString() == token);
+            && reply.value("messageId").toString() == challenge && reply.value("probeToken").toString() == token, reply);
     };
     const auto closed = [socket, consume, finish] {
         if (socket->bytesAvailable()) consume();
@@ -1031,8 +1074,10 @@ void PeerHub::probePeer(const QString &peerId, const QHostAddress &address, quin
 void PeerHub::expirePeers() {
     bool changed = false;
     const auto now = clock_.elapsed();
-    for (auto &peer : peers_) {
+    for (auto it = peers_.begin(); it != peers_.end(); ++it) {
+        auto &peer = it.value();
         if (peer.online && now - peer.seen >= options_.expiryMs) {
+            savePeerMetadata(it.key(), peer, true);
             peer.online = false;
             const auto priorAddress = peer.verifiedAddress;
             const auto priorPort = peer.routes.value(priorAddress);
@@ -1139,6 +1184,8 @@ bool PeerHub::recordMessage(const QString &peerId, const QString &messageId, con
     row["messageId"] = messageId;
     row["delivery"] = delivery;
     row["time"] = QDateTime::currentDateTime().toString("HH:mm");
+    row["receivedAt"] = QDateTime::currentMSecsSinceEpoch();
+    if (!outgoing && !row.value("streamed").toBool()) row["homeUnread"] = true;
     row["_sequence"] = ++sequence_;
     history_.archive(peerId, row);
     const bool inlineAttachment = (row.value("kind") == QStringLiteral("file")
@@ -1156,10 +1203,11 @@ bool PeerHub::recordMessage(const QString &peerId, const QString &messageId, con
     }
     if (displaced.isValid()) removeAttachmentBytes(displaced);
     attachmentHistoryBytes_ += row.value("data").toString().size();
-    const bool wasListed = it->listed();
     const auto name = it->name;
+    const bool firstMessage = it->messages.isEmpty();
     it->messages = std::move(next);
-    if (!wasListed && it->listed()) emit peersChanged();
+    if (firstMessage) savePeerMetadata(peerId, *it, true);
+    emit peersChanged();
     if (!outgoing && !payload.value("streamed").toBool())
         emit incomingMessage(name, payload.value("kind").toString());
     pruneAttachments();
@@ -1204,6 +1252,19 @@ bool PeerHub::setInteractionRow(const QString &peerId, qsizetype position, const
     peer->messages = std::move(next);
     if (notify && selected_ == peerId) emit messagesChanged();
     return true;
+}
+
+void PeerHub::markHomeRead(const QString &messageId) {
+    const auto peerId = selected_;
+    auto peer = peers_.find(peerId);
+    if (peer == peers_.end() || !isId(messageId)) return;
+    for (qsizetype i = 0; i < peer->messages.size(); ++i) {
+        auto row = peer->messages.at(i).toMap();
+        if (row.value("messageId") != messageId || row.value("outgoing").toBool()) continue;
+        if (!row.remove("homeUnread")) return;
+        if (setInteractionRow(peerId, i, row, false)) emit peersChanged();
+        return;
+    }
 }
 
 void PeerHub::notifyRead(const QString &messageId) {
@@ -1298,19 +1359,75 @@ void PeerHub::acknowledgeInteraction(const QString &peerId, const QString &opera
 
 void PeerHub::setSharedProfilePhoto(QByteArray jpeg) {
     sharedAvatar_ = std::move(jpeg);
-    sharedAvatarHash_ = sharedAvatar_.isEmpty() ? QByteArray()
-        : QCryptographicHash::hash(sharedAvatar_, QCryptographicHash::Sha256).first(16).toHex();
+    sharedAvatarHash_ = photoDigest(sharedAvatar_);
     broadcast();
 }
 
+void PeerHub::savePeerMetadata(const QString &id, Peer &peer, bool force) {
+    if (!options_.savePreferences || !options_.saveHistory || (peer.messages.isEmpty() && !peer.retainedChat)
+        || nearbyPinnedCertificate(id).isEmpty() || !peer.lastSeenWallMs) return;
+    if (!force && peer.metadataSavedAt >= 0 && clock_.elapsed() - peer.metadataSavedAt < 30'000) return;
+    history_.saveContactMetadata(id, QVariantMap{{"lastSeen", peer.lastSeenWallMs},
+        {"type", peer.deviceType}, {"version", peer.appVersion}, {"photo", QString::fromLatin1(peer.cachedAvatar.toBase64())}});
+    peer.metadataSavedAt = clock_.elapsed();
+}
+
+bool PeerHub::observeAuthenticatedMetadata(const QString &id, Peer &peer, const QJsonObject &metadata) {
+    const bool firstSeen = !peer.lastSeenWallMs;
+    peer.lastSeenWallMs = QDateTime::currentMSecsSinceEpoch();
+    bool changed = false;
+    if (!metadata.isEmpty()) {
+        const auto version = DeviceVersion::validated(metadata.value("appVersion"));
+        if (peer.appVersion != version) { peer.appVersion = version; changed = true; }
+    }
+    const auto field = metadata.value("avatarVersion");
+    const auto hash = validAvatarDigest(field);
+    if (field.isString() && (field.toString().isEmpty() || !hash.isEmpty())) {
+        if (!peer.trustedAvatarKnown || peer.trustedAvatarHash != hash) {
+            peer.trustedAvatarHash = hash;
+            peer.trustedAvatarKnown = true;
+            peer.avatarRequestedAt = -1;
+            // Do not discard the old photo unless the authenticated peer
+            // explicitly removed it, or a verified replacement arrives.
+            if (hash.isEmpty()) peer.cachedAvatar.clear();
+            changed = true;
+        }
+    }
+    savePeerMetadata(id, peer, firstSeen || changed);
+    return firstSeen || changed;
+}
+
+void PeerHub::refreshPeerPhotos() {
+    if (!active_) return;
+    const auto now = clock_.elapsed();
+    for (auto it = peers_.begin(); it != peers_.end(); ++it) {
+        if (avatarRequests_.size() >= 3) break;
+        const auto expected = it->trustedAvatarKnown ? it->trustedAvatarHash : it->avatarHash;
+        if (!it->online || !routeReady(*it) || avatarRequests_.contains(it.key())
+                || expected == photoDigest(it->cachedAvatar)
+                || (it->avatarRequestedAt >= 0 && now - it->avatarRequestedAt < 12'000)) continue;
+        it->avatarRequestedAt = now;
+        avatarRequests_.insert(it.key());
+        fetchProfilePhoto(it.key(), 6, true);
+    }
+}
+
 void PeerHub::requestProfilePhoto(const QString &peerId) {
-    const auto peer = peers_.constFind(peerId);
-    if (avatarRequests_.contains(peerId)) return;
-    if (avatarRequests_.size() >= 3 || !active_ || peer == peers_.cend() || !peer->online
-        || peer->avatarHash.isEmpty() || !localAddress(peer->address)) {
-        emit profilePhotoReady(peerId, {});
+    auto peer = peers_.find(peerId);
+    if (peer == peers_.end()) { emit profilePhotoReady(peerId, {}); return; }
+    const auto expected = peer->trustedAvatarKnown ? peer->trustedAvatarHash : peer->avatarHash;
+    if (!active_ || !peer->online || expected == photoDigest(peer->cachedAvatar)
+        || !localAddress(peer->address)) {
+        emit profilePhotoReady(peerId, SharedAvatar::url(peer->cachedAvatar));
         return;
     }
+    if (!avatarRequests_.contains(peerId) && avatarRequests_.size() >= 3) {
+        emit profilePhotoReady(peerId, SharedAvatar::url(peer->cachedAvatar));
+        return;
+    }
+    avatarSubscribers_.insert(peerId);
+    if (avatarRequests_.contains(peerId)) return;
+    peer->avatarRequestedAt = clock_.elapsed();
     avatarRequests_.insert(peerId);
     fetchProfilePhoto(peerId, 40, true);
 }
@@ -1318,10 +1435,12 @@ void PeerHub::requestProfilePhoto(const QString &peerId) {
 void PeerHub::fetchProfilePhoto(const QString &peerId, int waitBudget, bool retry) {
     if (!avatarRequests_.contains(peerId)) return;
     const auto complete = [this, peerId](const QUrl &photo) {
-        if (avatarRequests_.remove(peerId)) emit profilePhotoReady(peerId, photo);
+        avatarRequests_.remove(peerId);
+        if (avatarSubscribers_.remove(peerId))
+            emit profilePhotoReady(peerId, photo.isEmpty() ? SharedAvatar::url(peers_.value(peerId).cachedAvatar) : photo);
     };
     const auto peer = peers_.constFind(peerId);
-    if (!active_ || peer == peers_.cend() || !peer->online || peer->avatarHash.isEmpty()
+    if (!active_ || peer == peers_.cend() || !peer->online
         || peer->securityConflict || peer->advertisedCertificate.isEmpty()
         || !localAddress(peer->address)) { complete({}); return; }
 
@@ -1369,12 +1488,18 @@ void PeerHub::fetchProfilePhoto(const QString &peerId, int waitBudget, bool retr
         if (avatar.value("protocol").toString() != kProtocol || avatar.value("type").toString() != "avatar-response"
             || avatar.value("from").toString() != peerId || avatar.value("to").toString() != id_
             || avatar.value("messageId").toString() != messageId) { finish({}); return; }
-        const auto jpeg = SharedAvatar::decode(avatar.value("image").toString());
-        const auto current = peers_.constFind(peerId);
-        if (current == peers_.cend() || current->avatarHash.isEmpty()
-            || QCryptographicHash::hash(jpeg, QCryptographicHash::Sha256).first(16).toHex() != current->avatarHash) {
-            finish({});
-            return;
+        const auto encoded = avatar.value("image");
+        const auto jpeg = SharedAvatar::decode(encoded.toString());
+        auto current = peers_.find(peerId);
+        if (current == peers_.end() || current->securityConflict || !encoded.isString()) { finish({}); return; }
+        const auto expected = current->trustedAvatarKnown ? current->trustedAvatarHash : current->avatarHash;
+        const auto digest = photoDigest(jpeg);
+        if ((jpeg.isEmpty() && (!encoded.toString().isEmpty() || !expected.isEmpty()))
+            || (!jpeg.isEmpty() && digest != expected)) { finish({}); return; }
+        if (current->cachedAvatar != jpeg) {
+            current->cachedAvatar = jpeg;
+            savePeerMetadata(peerId, *current, true);
+            emit peersChanged();
         }
         finish(SharedAvatar::url(jpeg));
     };
@@ -1438,8 +1563,12 @@ void PeerHub::receiveConnections() {
                     && print == decodeFingerprint(json.value("tlsCertificate"))
                     && observePeer(json, socket->peerAddress(), local, 0, false)
                     && pinNearbyCertificate(claimedId, print)) {
+                    const bool metadataChanged = observeAuthenticatedMetadata(claimedId, peers_[claimedId], json);
                     socket->write(frame(QJsonObject{{"protocol", kProtocol}, {"type", "nearby-proof"},
-                        {"from", id_}, {"to", claimedId}, {"messageId", messageId}, {"probeToken", probeToken_}}));
+                        {"from", id_}, {"to", claimedId}, {"messageId", messageId}, {"probeToken", probeToken_},
+                        {"avatarVersion", QString::fromLatin1(sharedAvatarHash_)},
+                        {"appVersion", QCoreApplication::applicationVersion()}}));
+                    if (metadataChanged) emit peersChanged();
                     socket->disconnectFromHost();
                 } else {
                     socket->abort();
@@ -1496,6 +1625,7 @@ void PeerHub::receiveConnections() {
                 const bool changed = !live->online;
                 live->online = true;
                 live->seen = clock_.elapsed();
+                observeAuthenticatedMetadata(peerId, *live, {});
                 if (changed) {
                     live->onlineSince = live->seen;
                     emit peerPresenceChanged(live->name, true);

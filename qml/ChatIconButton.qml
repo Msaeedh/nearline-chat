@@ -87,6 +87,27 @@ NLButton {
                 case "stop":
                     ctx.fillRect(6, 6, 8, 8)
                     break
+                case "play":
+                    ctx.moveTo(6, 4)
+                    ctx.lineTo(16, 10)
+                    ctx.lineTo(6, 16)
+                    ctx.closePath()
+                    ctx.fill()
+                    break
+                case "pause":
+                    ctx.fillRect(6, 4.5, 2.8, 11)
+                    ctx.fillRect(11.2, 4.5, 2.8, 11)
+                    break
+                case "trash":
+                    ctx.moveTo(4, 5.5); ctx.lineTo(16, 5.5)
+                    ctx.moveTo(8, 5.5); ctx.lineTo(8, 3.5)
+                    ctx.lineTo(12, 3.5); ctx.lineTo(12, 5.5)
+                    ctx.moveTo(5.5, 5.5); ctx.lineTo(6.7, 16.5)
+                    ctx.lineTo(13.3, 16.5); ctx.lineTo(14.5, 5.5)
+                    ctx.moveTo(8.7, 8.5); ctx.lineTo(8.7, 13.5)
+                    ctx.moveTo(11.3, 8.5); ctx.lineTo(11.3, 13.5)
+                    ctx.stroke()
+                    break
                 case "close":
                     ctx.moveTo(6, 6); ctx.lineTo(14, 14)
                     ctx.moveTo(14, 6); ctx.lineTo(6, 14)

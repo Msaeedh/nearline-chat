@@ -20,19 +20,80 @@ ApplicationWindow {
     readonly property var wallpaperPreferences: preferences
     LayoutMirroring.enabled: rtl
     LayoutMirroring.childrenInherit: true
-    readonly property bool mainNavigationAvailable: !needsProfile && !openRoomId.length
+    readonly property bool mainNavigationAvailable: !needsProfile && !conversationPageOpen
         && (!compact || !mobileConversation) && !settings.opened && !localFiles.opened
         && !helpAbout.opened && !noticeSheet.opened && !nameSheet.opened
     readonly property int directFileCountLimit: Qt.platform.os === "android" ? 10 : 5
     readonly property bool needsProfile: lanMesh.displayName.length === 0
+    property int homeTab: 0
+    onHomeTabChanged: selectedHomeChats = []
+    property bool selectingHomeChats: false
+    property var selectedHomeChats: []
+    readonly property var sortedNearby: sortedChats(lanMesh.peers, "peer:")
+    readonly property var sortedRooms: sortedChats(rooms.roomList, "room:")
+    function sortedChats(rows, kind) {
+        const pins = preferences.conversationPins
+        const conversations = (rows || []).slice()
+        return conversations.sort((a, b) => {
+            const ai = pins.indexOf(kind + a.id), bi = pins.indexOf(kind + b.id)
+            if (ai >= 0 || bi >= 0) return (ai < 0 ? pins.length : ai) - (bi < 0 ? pins.length : bi)
+            return (b.lastActivity || 0) - (a.lastActivity || 0)
+        })
+    }
+    function previewChat(item) {
+        if (item.lastKind === "voice") return qsTr("Voice message")
+        if (item.lastKind === "file") return item.lastText || qsTr("File")
+        return (item.lastText || "").replace(/\s+/g, " ").trim()
+    }
+    function chooseHomeChat(key) {
+        const chosen = selectedHomeChats.slice()
+        const index = chosen.indexOf(key)
+        if (index < 0) chosen.push(key)
+        else chosen.splice(index, 1)
+        selectedHomeChats = chosen
+    }
+    function setChatPins(keys, makePinned) {
+        const pins = preferences.conversationPins.slice()
+        for (const key of keys) {
+            const index = pins.indexOf(key)
+            if (makePinned && index < 0) pins.push(key)
+            if (!makePinned && index >= 0) pins.splice(index, 1)
+        }
+        preferences.conversationPins = pins
+    }
+    function saveSelectedPins(makePinned) {
+        setChatPins(selectedHomeChats, makePinned)
+        selectedHomeChats = []
+    }
+    function moveChatPin(key, visible, direction) {
+        const pins = preferences.conversationPins.slice()
+        const index = pins.indexOf(key)
+        if (index < 0) return
+        const step = direction < 0 ? -1 : 1
+        for (let next = index + step; next >= 0 && next < pins.length; next += step) {
+            if (visible.indexOf(pins[next]) < 0) continue
+            pins[index] = pins[next]
+            pins[next] = key
+            preferences.conversationPins = pins
+            return
+        }
+    }
+    function moveSelectedPin(direction) {
+        if (selectedHomeChats.length !== 1) return
+        const visible = (homeTab === 0 ? sortedNearby : sortedRooms).map(item =>
+            (homeTab === 0 ? "peer:" : "room:") + item.id)
+        moveChatPin(selectedHomeChats[0], visible, direction)
+    }
     property bool internetMode: false
     property string openRoomId: ""
     property bool internetDirect: false
     readonly property bool roomWorkspaceVisible: internetMode && !internetDirect
+    readonly property bool conversationPageOpen: roomWorkspaceVisible ? !!openRoomId.length
+        : ((compact ? mobileConversation : selected) || internetDirect)
     readonly property bool sidebarVisible: !compact || (!roomWorkspaceVisible && !mobileConversation)
     readonly property bool canGoBack: !nameSheet.opened && !settings.opened && !inviteSheet.opened
         && !noticeSheet.opened && !leaveRoomSheet.opened && !deleteChatSheet.opened
-        && !peerProfileSheet.opened && !fingerprintSheet.opened && !roomQrScanner.opened && !helpAbout.opened && !mainNavigation.visible
+        && !peerProfileSheet.opened && !roomQrScanner.opened && !helpAbout.opened && !mainNavigation.visible
         && (internetMode || mobileConversation || selected)
     onOpenRoomIdChanged: rooms.setViewedRoom(internetMode ? openRoomId : "")
     onActiveRoomChanged: {
@@ -110,6 +171,10 @@ ApplicationWindow {
     readonly property var fileDraft: fileBatch.length ? fileBatch[0] : null
     property string filePickFor: ""
     property string attachmentOwner: ""
+    property string pendingVoiceSend: ""
+    readonly property bool ownsDirectAttachment: !!attachmentOwner.length && attachmentOwner === conversationKey
+    readonly property bool voicePreviewActive: attachments.playbackKey === "@draft"
+    readonly property color discardInk: dark ? "#ff9d91" : "#a12527"
     property var savePayload: null
     readonly property var activeAttachment: fileDraft ||
           ((attachments.voiceDraft && attachments.voiceDraft.kind) ? attachments.voiceDraft : null)
@@ -117,21 +182,14 @@ ApplicationWindow {
     readonly property var headerPeer: (peerData || []).find(p => p.id === activePeerId) || null
     readonly property string nearbyHeaderPhotoKey: !internetMode && headerPeer && headerPeer.hasPhoto
         ? activePeerId : ""
-    property url nearbyHeaderPhoto: ""
-    onNearbyHeaderPhotoKeyChanged: {
-        nearbyHeaderPhoto = ""
-        if (nearbyHeaderPhotoKey.length && selectedOnline) lanMesh.requestProfilePhoto(nearbyHeaderPhotoKey)
-    }
-    onSelectedOnlineChanged: {
-        if (selectedOnline && nearbyHeaderPhotoKey.length && String(nearbyHeaderPhoto).length === 0)
-            lanMesh.requestProfilePhoto(nearbyHeaderPhotoKey)
-    }
+    readonly property url nearbyHeaderPhoto: nearbyHeaderPhotoKey.length && headerPeer.photo ? headerPeer.photo : ""
     // A room may accept messages for a known member even while its roster is
     // briefly stale. Nearby offline text uses the local outbox instead.
     readonly property bool messageViewingAllowed: !settings.opened && !noticeSheet.opened
         && !peerProfileSheet.opened && !inviteSheet.opened && !localFiles.opened
         && !helpAbout.opened && !nameSheet.opened && !leaveRoomSheet.opened && !deleteChatSheet.opened
-        && !roomQrScanner.opened && !fingerprintSheet.opened && !mainNavigation.opened
+        && !conversationFiles.opened && !savePayload && !accountSheet.opened
+        && !roomQrScanner.opened && !mainNavigation.opened
     readonly property bool directFileDropTarget: !handheld && selected && !roomWorkspaceVisible
         && messageViewingAllowed && !messageReaction.opened && !saveFileDialog.visible && !filePickFor
     readonly property bool canSendText: selected && (!internetMode || relayReady)
@@ -170,7 +228,7 @@ ApplicationWindow {
             mainNavigation.close()
             return
         }
-        if (canHostInTray && deviceHost.active) {
+        if (canHostInTray && (deviceHost.active || (notices.backgroundDelivery && !win.needsProfile))) {
             event.accepted = false
             hide()
             return
@@ -178,6 +236,9 @@ ApplicationWindow {
         if (Qt.platform.os === "android" && compact && canGoBack) {
             event.accepted = false
             goBack()
+        } else if (Qt.platform.os === "android" && notices.backgroundDelivery && !win.needsProfile
+                && notices.moveAppToBackground()) {
+            event.accepted = false
         }
     }
     property var drafts: ({})
@@ -190,24 +251,9 @@ ApplicationWindow {
         peerProfileSheet.nearby = nearby === undefined ? !win.internetMode : nearby
         peerProfileSheet.peerDetails = peer
         peerProfileSheet.photoSource = peer.photo || ""
-        peerProfileSheet.loading = peerProfileSheet.nearby && peer.online && !!peer.hasPhoto
+        peerProfileSheet.loading = peerProfileSheet.nearby && peer.online && !!peer.hasPhoto && !String(peer.photo || "").length
         peerProfileSheet.open()
         if (peerProfileSheet.loading) lanMesh.requestProfilePhoto(peer.id)
-    }
-    function openFingerprint(value, peerName) {
-        fingerprintSheet.value = value === undefined ? lanMesh.nearbyFingerprint() : value
-        fingerprintSheet.peerName = peerName || ""
-        fingerprintSheet.copied = false
-        fingerprintSheet.open()
-    }
-    // The networking heartbeat stays independent of the window and radar.
-    // Refresh immediately when returning from suspension or minimizing.
-    Connections {
-        target: Qt.application
-        function onStateChanged() {
-            if (Qt.application.state === Qt.ApplicationActive && !win.needsProfile && !win.lanPaused)
-                lanMesh.refresh()
-        }
     }
     Timer {
         interval: 450
@@ -225,8 +271,6 @@ ApplicationWindow {
     Connections {
         target: lanMesh
         function onProfilePhotoReady(peerId, photo) {
-            if (win.nearbyHeaderPhotoKey === peerId && String(photo).length)
-                win.nearbyHeaderPhoto = photo
             if (peerProfileSheet.opened && peerProfileSheet.peerDetails.id === peerId) {
                 peerProfileSheet.photoSource = photo
                 peerProfileSheet.loading = false
@@ -235,17 +279,30 @@ ApplicationWindow {
         function onPeersChanged() {
             if (!peerProfileSheet.opened || !peerProfileSheet.nearby) return
             const current = lanMesh.peers.find(p => p.id === peerProfileSheet.peerDetails.id)
-            if (current) peerProfileSheet.peerDetails = current
-            else {
+            if (current) {
+                peerProfileSheet.peerDetails = current
+                peerProfileSheet.photoSource = current.photo || ""
+                if (!current.online || !current.hasPhoto || String(current.photo || "").length)
+                    peerProfileSheet.loading = false
+            } else {
                 const previous = peerProfileSheet.peerDetails
                 peerProfileSheet.peerDetails = {id: previous.id, name: previous.name,
                     deviceType: previous.deviceType || "", online: false, lanAddress: "",
+                    appVersion: previous.appVersion, lastSeenMs: previous.lastSeenMs,
                     connectionStatus: win.lanPaused ? "paused" : "offline"}
-            }
-            if (!current || !current.online || !current.hasPhoto) {
-                peerProfileSheet.photoSource = ""
                 peerProfileSheet.loading = false
             }
+        }
+    }
+
+    Connections {
+        target: win.relay
+        function onPeersChanged() {
+            if (!peerProfileSheet.opened || peerProfileSheet.nearby || !win.relay) return
+            const current = win.relay.peers.find(p => p.id === peerProfileSheet.peerDetails.id)
+            if (!current) return
+            peerProfileSheet.peerDetails = current
+            peerProfileSheet.photoSource = current.photo || ""
         }
     }
 
@@ -255,7 +312,7 @@ ApplicationWindow {
         case "checking": return qsTr("Checking connection")
         case "unreachable": return qsTr("Direct connection unavailable")
         case "no-ack": return qsTr("Delivery not confirmed")
-        case "identity-changed": return qsTr("Security identity changed — connection blocked")
+        case "identity-changed": return qsTr("Device could not be verified. Connection blocked.")
         case "upgrade-required": return qsTr("Other device must update Nearline")
         case "paused": return qsTr("Discovery paused")
         case "nearby": return qsTr("Nearby")
@@ -465,6 +522,7 @@ ApplicationWindow {
     function openMySharedFiles() { localFiles.openOwn() }
     function openLocalDownloads() { localFiles.openDownloads() }
     function clearAttachment() {
+        pendingVoiceSend = ""
         fileBatch = []
         filePickFor = ""
         attachmentOwner = ""
@@ -540,11 +598,32 @@ ApplicationWindow {
             attachments.stopRecording()
             return
         }
-        if (!canAttach || activeAttachment || voiceBusy) return
+        if (!canAttach || activeAttachment || voiceBusy || attachments.audioCaptureBusy) return
         attachmentOwner = conversationKey
         composerNotice = ""
         Qt.inputMethod.hide()
         attachments.startRecording()
+    }
+    function sendFromComposer() {
+        if (ownsDirectAttachment && (attachments.recording || activeAttachment)) {
+            if (!canAttach || pendingVoiceSend.length) return
+            if (attachments.recording) {
+                pendingVoiceSend = conversationKey
+                attachments.stopRecording()
+            } else {
+                sendAttachment()
+            }
+        } else {
+            sendCurrent()
+        }
+    }
+    function finishDirectVoiceSend() {
+        if (!pendingVoiceSend.length) return
+        const destination = pendingVoiceSend
+        pendingVoiceSend = ""
+        if (!roomWorkspaceVisible && destination === conversationKey && ownsDirectAttachment
+            && activeAttachment && activeAttachment.kind === "voice")
+            sendAttachment()
     }
     function sendAttachment() {
         if (!canAttach || !activeAttachment || attachmentOwner !== conversationKey) return
@@ -575,8 +654,23 @@ ApplicationWindow {
         }
     }
     function saveAttachment(payload) {
-        savePayload = payload
-        saveFileDialog.open()
+        if (savePayload) return
+        if (Qt.platform.os === "android") {
+            if (!attachments.chooseSaveDestination(payload.name || "", "chat")) {
+                composerNotice = qsTr("Could not open Save As.")
+                return
+            }
+            savePayload = payload
+        } else {
+            savePayload = payload
+            const proposed = attachments.suggestedSaveUrl(payload.name || "", saveFileDialog.currentFolder)
+            saveFileDialog.selectedFile = proposed
+            saveFileDialog.open()
+        }
+    }
+    function openConversationFiles(roomWide) {
+        if (roomWide && openRoomId.length) conversationFiles.show(win.relay, "@room", openRoomId, true)
+        else if (!roomWide && selected) conversationFiles.show(win.mesh, activePeerId, conversationKey, false)
     }
     function formattedDuration(seconds) {
         return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0")
@@ -603,6 +697,24 @@ ApplicationWindow {
     component SmallText: LabelText {
         color: win.hint
         font.pixelSize: 12
+    }
+    component CountBadge: Rectangle {
+        id: countBadge
+        property int count: 0
+        visible: count > 0
+        implicitWidth: Math.max(19, countLabel.implicitWidth + 8)
+        implicitHeight: 19
+        radius: height / 2
+        color: win.accent
+        Accessible.ignored: true
+        LabelText {
+            id: countLabel
+            anchors.centerIn: parent
+            color: win.accentInk
+            font.pixelSize: 11
+            font.weight: Font.DemiBold
+            text: countBadge.count > 99 ? "99+" : String(countBadge.count)
+        }
     }
     component BadgeText: LabelText {
         color: win.accent
@@ -637,6 +749,7 @@ ApplicationWindow {
         property url photo
         property bool live: false
         property bool roundPhoto: false
+        property string photoObjectName: ""
         property int side: 42
         implicitWidth: side
         implicitHeight: side
@@ -664,7 +777,7 @@ ApplicationWindow {
         }
         Canvas {
             id: circularAvatar
-            objectName: avatar.roundPhoto ? "chatHeaderProfileImage" : ""
+            objectName: avatar.photoObjectName
             property url pendingPhoto: avatar.roundPhoto ? avatar.photo : ""
             property url cachedPhoto: ""
             property bool imageReady: false
@@ -678,10 +791,17 @@ ApplicationWindow {
             }
             function updateImage() {
                 if (!available) return
-                if (String(cachedPhoto).length) unloadImage(cachedPhoto)
-                cachedPhoto = pendingPhoto
-                imageReady = false
-                if (String(cachedPhoto).length) loadImage(cachedPhoto)
+                if (String(cachedPhoto) !== String(pendingPhoto)) {
+                    if (String(cachedPhoto).length) unloadImage(cachedPhoto)
+                    cachedPhoto = pendingPhoto
+                }
+                if (String(cachedPhoto).length) {
+                    if (!isImageLoaded(cachedPhoto) && !isImageLoading(cachedPhoto))
+                        loadImage(cachedPhoto)
+                    // The same photo may already have been loaded by a Home row.
+                    // Canvas does not emit imageLoaded again for a cache hit.
+                    imageReady = isImageLoaded(cachedPhoto)
+                } else imageReady = false
                 requestPaint()
             }
             onPaint: {
@@ -754,7 +874,8 @@ ApplicationWindow {
 
             RowLayout {
                 Layout.fillWidth: true
-                visible: !(win.compact && win.mobileConversation && win.typingOnPhone)
+                objectName: "mainAppToolbar"
+                visible: !win.conversationPageOpen
                 Layout.preferredHeight: 47
                 Layout.leftMargin: win.compact ? 5 : 0
                 Layout.rightMargin: win.compact ? 5 : 0
@@ -811,18 +932,46 @@ ApplicationWindow {
                         font.letterSpacing: 0.9
                     }
                 }
-                Action {
+                ToolButton {
+                    id: noticesBadge
                     objectName: "notificationsButton"
-                    text: notices.unreadCount > 0 ? (notices.unreadCount > 99 ? "99+" : String(notices.unreadCount)) : qsTr("Alerts")
-                    Accessible.name: notices.unreadCount > 0 ? qsTr("Notifications, ") + notices.unreadCount + " unread" : qsTr("Notifications")
-                    base: notices.unreadCount > 0 ? win.tone : win.raised
+                    Layout.preferredWidth: 46
+                    Layout.preferredHeight: 44
+                    Accessible.name: notices.unreadCount > 0
+                        ? qsTr("%1 unread notifications").arg(notices.unreadCount) : qsTr("Notifications")
+                    ToolTip.visible: hovered
+                    ToolTip.text: Accessible.name
                     onClicked: win.openNotices()
-                }
-                AppIconAction {
-                    objectName: "settingsButton"
-                    glyph: "menu"
-                    Accessible.name: qsTr("Settings")
-                    onClicked: win.showSettings(0)
+                    background: Rectangle {
+                        color: noticesBadge.hovered || noticesBadge.visualFocus ? win.tone : "transparent"
+                        border.color: noticesBadge.visualFocus ? win.accent : "transparent"
+                        radius: 12
+                    }
+                    contentItem: Item {
+                        Canvas {
+                            anchors.centerIn: parent
+                            visible: !notices.unreadCount
+                            width: 20
+                            height: 20
+                            readonly property color ink: win.ink
+                            onInkChanged: requestPaint()
+                            onPaint: {
+                                const ctx = getContext("2d")
+                                ctx.clearRect(0, 0, width, height)
+                                ctx.strokeStyle = ink
+                                ctx.lineWidth = 1.5
+                                ctx.lineJoin = "round"
+                                ctx.beginPath()
+                                ctx.moveTo(4, 14); ctx.lineTo(6, 11); ctx.lineTo(6, 8)
+                                ctx.bezierCurveTo(6, 3, 14, 3, 14, 8)
+                                ctx.lineTo(14, 11); ctx.lineTo(16, 14); ctx.closePath()
+                                ctx.moveTo(8, 16); ctx.quadraticCurveTo(10, 19, 12, 16)
+                                ctx.stroke()
+                            }
+                            Accessible.ignored: true
+                        }
+                        CountBadge { anchors.centerIn: parent; count: notices.unreadCount }
+                    }
                 }
             }
 
@@ -924,236 +1073,349 @@ ApplicationWindow {
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: 6
-                                ColumnLayout {
+                                Rectangle {
                                     Layout.fillWidth: true
-                                    spacing: 2
-                                    BadgeText { text: qsTr("DISCOVERY"); Layout.fillWidth: true }
-                                    LabelText { text: qsTr("Nearby"); font.pixelSize: 22; font.weight: Font.DemiBold; Layout.fillWidth: true }
-                                }
-                                Action {
-                                    objectName: "refreshButton"
-                                    visible: !win.handheld || win.lanPaused
-                                    text: win.lanPaused ? qsTr("Resume") : qsTr("Refresh")
-                                    Accessible.description: qsTr("Scan for nearby devices on this network")
-                                    onClicked: {
-                                        if (win.lanPaused) win.lanPaused = false
-                                        lanMesh.refresh()
-                                    }
-                                }
-                            }
-                            Item {
-                                objectName: "nearbyRadarPanel"
-                                visible: !win.typingOnPhone
-                                readonly property bool tight: win.height < 630
-                                readonly property int contacts: lanMesh.peers.filter(peer => peer.online).length
-                                id: nearbyRadarPanel
-                                Layout.fillWidth: true
-                                Layout.preferredHeight: tight ? 54 : 67
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 3
-                                    anchors.rightMargin: 3
-                                    spacing: 9
-                                    Radar {
-                                        id: nearbyRadar
-                                        objectName: "nearbyRadar"
-                                        Layout.preferredWidth: nearbyRadarPanel.tight ? 44 : 52
-                                        Layout.preferredHeight: Layout.preferredWidth
-                                        accent: win.accent
-                                        ink: win.canvas
-                                        surface: win.tone
-                                        contacts: nearbyRadarPanel.contacts
-                                        scanning: !win.lanPaused
-                                        motion: !preferences.reduceMotion
-                                    }
-                                    ColumnLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 3
-                                        BadgeText { text: qsTr("LOCAL RADAR"); Layout.fillWidth: true }
-                                        LabelText {
-                                            objectName: "nearbyRadarStatus"
-                                            text: win.lanPaused ? qsTr("Discovery paused") :
-                                                nearbyRadarPanel.contacts === 0 ? qsTr("Scanning…") :
-                                                nearbyRadarPanel.contacts === 1 ? "1 device found" :
-                                                nearbyRadarPanel.contacts + " devices found"
-                                            font.pixelSize: 16
-                                            font.weight: Font.DemiBold
-                                            Layout.fillWidth: true
-                                        }
-                                        SmallText {
-                                            visible: !nearbyRadarPanel.tight
-                                            text: win.lanPaused ? qsTr("Tap Resume to scan") : qsTr("Same Wi-Fi or LAN")
-                                            Layout.fillWidth: true
-                                            wrapMode: Text.WordWrap
-                                        }
-                                    }
-                                }
-                            }
-
-                            Item {
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                Layout.minimumHeight: 48
-                                Layout.preferredHeight: 170
-                                ListView {
-                                    id: peopleList
-                                    objectName: "peerList"
-                                    anchors.fill: parent
-                                    model: lanMesh.peers
-                                    clip: true
-                                    spacing: 4
-                                    readonly property bool touchRefresh: !win.lanPaused
-                                        && (Qt.platform.os === "android" || Qt.platform.os === "ios")
-                                    property bool releaseToRefresh: false
-                                    flickableDirection: Flickable.VerticalFlick
-                                    boundsBehavior: touchRefresh ? Flickable.DragOverBounds : Flickable.StopAtBounds
-                                    onVerticalOvershootChanged: if (dragging && verticalOvershoot < -52) releaseToRefresh = true
-                                    onDraggingChanged: if (!dragging && releaseToRefresh) {
-                                        releaseToRefresh = false
-                                        if (touchRefresh) lanMesh.refresh()
-                                    }
-
-                                    ScrollBar.vertical: ScrollBar {}
-                                    delegate: Button {
-                                        id: peerRow
-                                        required property var modelData
-                                        readonly property bool active: !win.internetMode && modelData.id === win.activePeerId
-                                        objectName: "peerRow_" + modelData.id
-                                        width: peopleList.width
-                                        height: 48
-                                        hoverEnabled: true
-                                        Accessible.name: modelData.name + ", " + peerDeviceIcon.typeLabel
-                                            + ", " + win.nearbyStatus(modelData.connectionStatus)
-                                        Accessible.description: qsTr("Open conversation")
-                                        onClicked: win.enterNearby(modelData.id)
-                                        background: Rectangle {
-                                            radius: 13
-                                            color: peerRow.active ? win.tone : ((peerRow.hovered || peerRow.down) ? win.raised : "transparent")
-                                            border.color: peerRow.visualFocus ? win.accent : (peerRow.active ? win.divider : "transparent")
-                                            border.width: peerRow.visualFocus ? 2 : 1
-                                        }
-                                        contentItem: RowLayout {
-                                            spacing: 10
-                                            Avatar {
-                                                person: peerRow.modelData.name
-                                                photo: peerRow.modelData.photo || ""
-                                                live: !!peerRow.modelData.online
-                                                TapHandler { onTapped: win.showPeerProfile(peerRow.modelData, true) }
-                                            }
-                                            ColumnLayout {
+                                    Layout.preferredHeight: 42
+                                    radius: height / 2
+                                    color: win.canvas
+                                    border.color: win.divider
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.margins: 3
+                                        spacing: 1
+                                        Repeater {
+                                            model: [qsTr("Nearby"), qsTr("Rooms")]
+                                            delegate: Button {
+                                                id: homeSegment
+                                                required property int index
+                                                required property string modelData
+                                                objectName: index === 0 ? "homeNearbyTab" : "homeRoomsTab"
                                                 Layout.fillWidth: true
-                                                spacing: 2
-                                                LabelText { text: peerRow.modelData.name; font.weight: Font.DemiBold; Layout.fillWidth: true }
-                                                SmallText { text: win.nearbyStatus(peerRow.modelData.connectionStatus); Layout.fillWidth: true }
-                                            }
-                                            ToolButton {
-                                                id: inspectNearbyDevice
-                                                objectName: "nearbyDetails_" + peerRow.modelData.id
-                                                implicitWidth: 44
-                                                implicitHeight: 44
-                                                Accessible.name: qsTr("Device details: %1").arg(peerRow.modelData.name)
-                                                ToolTip.visible: hovered
-                                                ToolTip.delay: 450
-                                                ToolTip.text: Accessible.name
+                                                Layout.fillHeight: true
+                                                text: modelData
+                                                readonly property bool selectedSegment: win.homeTab === index
+                                                Accessible.description: selectedSegment ? qsTr("Selected") : ""
+                                                onClicked: win.homeTab = index
+                                                contentItem: LabelText {
+                                                    text: homeSegment.text
+                                                    color: homeSegment.selectedSegment ? win.accentInk : win.ink
+                                                    font.weight: Font.DemiBold
+                                                    horizontalAlignment: Text.AlignHCenter
+                                                    verticalAlignment: Text.AlignVCenter
+                                                }
                                                 background: Rectangle {
-                                                    radius: 9
-                                                    color: inspectNearbyDevice.hovered || inspectNearbyDevice.down ? win.tone : "transparent"
-                                                    border.color: inspectNearbyDevice.visualFocus ? win.accent : win.divider
+                                                    radius: height / 2
+                                                    color: homeSegment.selectedSegment ? win.accent : (homeSegment.hovered ? win.tone : "transparent")
+                                                    border.color: homeSegment.visualFocus ? win.hint : "transparent"
                                                 }
-                                                contentItem: Item {
-                                                    NearbyDeviceIcon {
-                                                        id: peerDeviceIcon
-                                                        anchors.centerIn: parent
-                                                        deviceType: peerRow.modelData.deviceType || ""
-                                                        ink: peerRow.modelData.online ? win.accent : win.hint
-                                                    }
-                                                }
-                                                onClicked: win.showPeerProfile(peerRow.modelData, true)
                                             }
                                         }
                                     }
                                 }
-
-                                SmallText {
-                                    visible: peopleList.count === 0
-                                    width: parent.width - 4
-                                    wrapMode: Text.WordWrap
-                                    text: win.lanPaused ? qsTr("Discovery paused.") : qsTr("Open Nearline on another device on this network.")
+                                AppIconAction {
+                                    objectName: "homeSelectConversations"
+                                    glyph: win.selectingHomeChats ? "close" : "menu"
+                                    Accessible.name: win.selectingHomeChats ? qsTr("End selection") : qsTr("Select conversations")
+                                    onClicked: {
+                                        win.selectedHomeChats = []
+                                        win.selectingHomeChats = !win.selectingHomeChats
+                                    }
                                 }
                             }
-
-                            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: win.divider }
                             RowLayout {
                                 Layout.fillWidth: true
-                                spacing: 8
-                                ColumnLayout {
+                                visible: win.selectingHomeChats
+                                spacing: 4
+                                Action { objectName: "homePinSelected"; text: qsTr("Pin"); enabled: win.selectedHomeChats.length > 0; onClicked: win.saveSelectedPins(true) }
+                                Action { objectName: "homeUnpinSelected"; text: qsTr("Unpin"); enabled: win.selectedHomeChats.length > 0; onClicked: win.saveSelectedPins(false) }
+                                Action { text: "↑"; Accessible.name: qsTr("Move selected pin up"); enabled: win.selectedHomeChats.length === 1 && preferences.conversationPins.indexOf(win.selectedHomeChats[0]) >= 0; onClicked: win.moveSelectedPin(-1) }
+                                Action { text: "↓"; Accessible.name: qsTr("Move selected pin down"); enabled: win.selectedHomeChats.length === 1 && preferences.conversationPins.indexOf(win.selectedHomeChats[0]) >= 0; onClicked: win.moveSelectedPin(1) }
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                visible: !win.selectingHomeChats && !win.conversationPageOpen
+                                spacing: 4
+                                Action {
+                                    objectName: "homeLinkedChats"
                                     Layout.fillWidth: true
-                                    spacing: 2
-                                    BadgeText { text: qsTr("LOCAL AND ONLINE"); Layout.fillWidth: true }
-                                    LabelText { text: qsTr("Rooms"); font.pixelSize: 22; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                                    text: qsTr("Linked chats")
+                                    onClicked: accountSheet.openContacts()
                                 }
                                 Action {
-                                    objectName: "chooseInternetNetwork"
-                                    text: qsTr("Open")
-                                    Accessible.name: qsTr("Open Rooms")
-                                    onClicked: win.openRooms()
+                                    objectName: "homeMyDevices"
+                                    Layout.fillWidth: true
+                                    text: qsTr("My Devices")
+                                    onClicked: accountSheet.openMyDevices()
                                 }
                             }
-                            Item {
-                                objectName: "sidebarRooms"
+                            SwipeView {
+                                id: homePages
+                                objectName: "homePages"
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
-                                Layout.minimumHeight: 31
-                                Layout.preferredHeight: 116
-                                ListView {
-                                    id: sidebarRoomList
-                                    anchors.fill: parent
-                                    clip: true
-                                    spacing: 3
-                                    model: rooms.roomList
-                                    ScrollBar.vertical: ScrollBar {}
-                                    delegate: Button {
-                                        id: sidebarRoom
-                                        required property var modelData
-                                        objectName: "sidebarRoomCard_" + modelData.id
-                                        width: ListView.view.width
-                                        height: 45
-                                        hoverEnabled: true
-                                        Accessible.name: (modelData.title || modelData.room) + (modelData.deviceHosted ? ", local room" : qsTr(", Internet room"))
-                                        onClicked: win.switchRoom(modelData.id)
-                                        background: Rectangle {
-                                            radius: 11
-                                            color: sidebarRoom.hovered || sidebarRoom.modelData.id === win.openRoomId ? win.tone : "transparent"
-                                            border.color: sidebarRoom.visualFocus ? win.accent : "transparent"
-                                        }
-                                        contentItem: RowLayout {
-                                            spacing: 7
-                                            SmallDot { live: sidebarRoom.modelData.state === "online" }
-                                            ColumnLayout {
+                                clip: true
+                                currentIndex: win.homeTab
+                                onCurrentIndexChanged: if (currentIndex >= 0 && win.homeTab !== currentIndex) win.homeTab = currentIndex
+                                interactive: !win.selectingHomeChats
+                                Item {
+                                    ColumnLayout {
+                                        anchors.fill: parent
+                                        spacing: 5
+                                            RowLayout {
                                                 Layout.fillWidth: true
-                                                spacing: 1
-                                                LabelText {
-                                                    text: sidebarRoom.modelData.title || sidebarRoom.modelData.room
-                                                    font.weight: Font.DemiBold
+                                                spacing: 6
+                                                ColumnLayout {
                                                     Layout.fillWidth: true
+                                                    spacing: 2
+                                                    BadgeText { text: qsTr("DISCOVERY"); Layout.fillWidth: true }
+                                                    LabelText { text: qsTr("Nearby"); font.pixelSize: 22; font.weight: Font.DemiBold; Layout.fillWidth: true }
                                                 }
-                                                SmallText {
-                                                    text: (sidebarRoom.modelData.deviceHosted ? qsTr("Local") : qsTr("Internet"))
-                                                        + (sidebarRoom.modelData.state === "online" ? qsTr(" · Online")
-                                                           : sidebarRoom.modelData.state === "offline" ? qsTr(" · Offline") : qsTr(" · Connecting"))
-                                                        + (sidebarRoom.modelData.unread > 0 ? " · " + sidebarRoom.modelData.unread + " unread" : "")
-                                                    Layout.fillWidth: true
+                                                Action {
+                                                    objectName: "refreshButton"
+                                                    visible: !win.handheld || win.lanPaused
+                                                    text: win.lanPaused ? qsTr("Resume") : qsTr("Refresh")
+                                                    Accessible.description: qsTr("Scan for nearby devices on this network")
+                                                    onClicked: {
+                                                        if (win.lanPaused) win.lanPaused = false
+                                                        lanMesh.refresh()
+                                                    }
                                                 }
                                             }
-                                            SmallText { text: "›"; color: win.accent; Accessible.ignored: true }
-                                        }
+                                            Item {
+                                                objectName: "nearbyRadarPanel"
+                                                visible: !win.typingOnPhone
+                                                readonly property bool tight: win.height < 630
+                                                readonly property int contacts: lanMesh.peers.filter(peer => peer.online).length
+                                                id: nearbyRadarPanel
+                                                Layout.fillWidth: true
+                                                Layout.preferredHeight: tight ? 54 : 67
+                                                RowLayout {
+                                                    anchors.fill: parent
+                                                    anchors.leftMargin: 3
+                                                    anchors.rightMargin: 3
+                                                    spacing: 9
+                                                    Radar {
+                                                        id: nearbyRadar
+                                                        objectName: "nearbyRadar"
+                                                        Layout.preferredWidth: nearbyRadarPanel.tight ? 44 : 52
+                                                        Layout.preferredHeight: Layout.preferredWidth
+                                                        accent: win.accent
+                                                        ink: win.canvas
+                                                        surface: win.tone
+                                                        contacts: nearbyRadarPanel.contacts
+                                                        scanning: !win.lanPaused
+                                                        motion: !preferences.reduceMotion
+                                                    }
+                                                    ColumnLayout {
+                                                        Layout.fillWidth: true
+                                                        spacing: 3
+                                                        BadgeText { text: qsTr("LOCAL RADAR"); Layout.fillWidth: true }
+                                                        LabelText {
+                                                            objectName: "nearbyRadarStatus"
+                                                            text: win.lanPaused ? qsTr("Discovery paused") :
+                                                                nearbyRadarPanel.contacts === 0 ? qsTr("Scanning…") :
+                                                                nearbyRadarPanel.contacts === 1 ? "1 device found" :
+                                                                nearbyRadarPanel.contacts + " devices found"
+                                                            font.pixelSize: 16
+                                                            font.weight: Font.DemiBold
+                                                            Layout.fillWidth: true
+                                                        }
+                                                        SmallText {
+                                                            visible: !nearbyRadarPanel.tight
+                                                            text: win.lanPaused ? qsTr("Tap Resume to scan") : qsTr("Same Wi-Fi or LAN")
+                                                            Layout.fillWidth: true
+                                                            wrapMode: Text.WordWrap
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            Item {
+                                                Layout.fillWidth: true
+                                                Layout.fillHeight: true
+                                                Layout.minimumHeight: 48
+                                                Layout.preferredHeight: 170
+                                                ListView {
+                                                    id: peopleList
+                                                    objectName: "peerList"
+                                                    anchors.fill: parent
+                                                    model: win.sortedNearby
+                                                    clip: true
+                                                    spacing: 1
+                                                    readonly property bool touchRefresh: !win.lanPaused
+                                                        && (Qt.platform.os === "android" || Qt.platform.os === "ios")
+                                                    property bool releaseToRefresh: false
+                                                    flickableDirection: Flickable.VerticalFlick
+                                                    boundsBehavior: touchRefresh ? Flickable.DragOverBounds : Flickable.StopAtBounds
+                                                    onVerticalOvershootChanged: if (dragging && verticalOvershoot < -52) releaseToRefresh = true
+                                                    onDraggingChanged: if (!dragging && releaseToRefresh) {
+                                                        releaseToRefresh = false
+                                                        if (touchRefresh) lanMesh.refresh()
+                                                    }
+
+                                                    ScrollBar.vertical: ScrollBar {}
+                                                    delegate: Button {
+                                                        id: peerRow
+                                                        required property var modelData
+                                                        readonly property bool active: !win.internetMode && modelData.id === win.activePeerId
+                                                        objectName: "peerRow_" + modelData.id
+                                                        width: peopleList.width
+                                                        height: 48
+                                                        hoverEnabled: true
+                                                        readonly property string chatKey: "peer:" + modelData.id
+                                                        readonly property bool pinned: preferences.conversationPins.indexOf(chatKey) >= 0
+                                                        readonly property bool chosen: win.selectedHomeChats.indexOf(chatKey) >= 0
+                                                        Accessible.name: modelData.name + (modelData.unread ? ", " + qsTr("%1 unread").arg(modelData.unread) : "")
+                                                        Accessible.description: win.selectingHomeChats ? qsTr("Select conversation") : qsTr("Open conversation")
+                                                        onClicked: win.selectingHomeChats ? win.chooseHomeChat(chatKey) : win.enterNearby(modelData.id)
+                                                        onPressAndHold: {
+                                                            if (!win.selectingHomeChats) {
+                                                                win.selectingHomeChats = true
+                                                                win.chooseHomeChat(chatKey)
+                                                            }
+                                                        }
+                                                        background: Rectangle {
+                                                            radius: 13
+                                                            color: peerRow.active || peerRow.chosen ? win.tone : ((peerRow.hovered || peerRow.down) ? win.raised : "transparent")
+                                                            border.color: peerRow.visualFocus ? win.accent : (peerRow.active ? win.divider : "transparent")
+                                                            border.width: peerRow.visualFocus ? 2 : 1
+                                                        }
+                                                        Rectangle {
+                                                            anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                                                            anchors.leftMargin: 5; anchors.rightMargin: 5
+                                                            height: 1; color: win.divider
+                                                        }
+                                                        contentItem: RowLayout {
+                                                            spacing: 8
+                                                            LabelText { text: peerRow.chosen ? "☑" : "☐"; visible: win.selectingHomeChats; color: win.accent }
+                                                            Avatar {
+                                                                person: peerRow.modelData.name
+                                                                photo: peerRow.modelData.photo || ""
+                                                                roundPhoto: true
+                                                                side: 34
+                                                                TapHandler { enabled: !win.selectingHomeChats; onTapped: win.showPeerProfile(peerRow.modelData, true) }
+                                                            }
+                                                            ColumnLayout {
+                                                                Layout.fillWidth: true
+                                                                spacing: 2
+                                                                LabelText { text: peerRow.modelData.name; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                                                                SmallText {
+                                                                    text: win.previewChat(peerRow.modelData)
+                                                                    visible: text.length > 0
+                                                                    maximumLineCount: 1
+                                                                    elide: Text.ElideRight
+                                                                    Layout.fillWidth: true
+                                                                }
+                                                            }
+                                                            SmallText { text: "◆"; visible: peerRow.pinned; color: win.accent; Accessible.ignored: true }
+                                                            CountBadge { count: peerRow.modelData.unread || 0 }
+                                                        }
+                                                    }
+                                                }
+
+                                                SmallText {
+                                                    visible: peopleList.count === 0
+                                                    width: parent.width - 4
+                                                    wrapMode: Text.WordWrap
+                                                    text: win.lanPaused ? qsTr("Discovery paused.") : qsTr("Open Nearline on another device on this network.")
+                                                }
+                                            }
                                     }
                                 }
-                                SmallText {
-                                    visible: sidebarRoomList.count === 0
-                                    width: parent.width - 4
-                                    wrapMode: Text.WordWrap
-                                    text: qsTr("Join or create a room.")
+                                Item {
+                                    ColumnLayout {
+                                        anchors.fill: parent
+                                        spacing: 5
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 8
+                                                ColumnLayout {
+                                                    Layout.fillWidth: true
+                                                    spacing: 2
+                                                    BadgeText { text: qsTr("LOCAL AND ONLINE"); Layout.fillWidth: true }
+                                                    LabelText { text: qsTr("Rooms"); font.pixelSize: 22; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                                                }
+                                                Action {
+                                                    objectName: "chooseInternetNetwork"
+                                                    text: qsTr("Manage")
+                                                    Accessible.name: qsTr("Open Rooms")
+                                                    onClicked: win.openRooms()
+                                                }
+                                            }
+                                            Item {
+                                                objectName: "sidebarRooms"
+                                                Layout.fillWidth: true
+                                                Layout.fillHeight: true
+                                                Layout.minimumHeight: 31
+                                                Layout.preferredHeight: 116
+                                                ListView {
+                                                    id: sidebarRoomList
+                                                    anchors.fill: parent
+                                                    clip: true
+                                                    spacing: 1
+                                                    model: win.sortedRooms
+                                                    ScrollBar.vertical: ScrollBar {}
+                                                    delegate: Button {
+                                                        id: sidebarRoom
+                                                        required property var modelData
+                                                        objectName: "sidebarRoomCard_" + modelData.id
+                                                        width: ListView.view.width
+                                                        height: 45
+                                                        hoverEnabled: true
+                                                        Accessible.name: (modelData.title || modelData.room) + (modelData.deviceHosted ? ", local room" : qsTr(", Internet room"))
+                                                        readonly property string chatKey: "room:" + modelData.id
+                                                        readonly property bool chosen: win.selectedHomeChats.indexOf(chatKey) >= 0
+                                                        readonly property bool pinned: preferences.conversationPins.indexOf(chatKey) >= 0
+                                                        onClicked: win.selectingHomeChats ? win.chooseHomeChat(chatKey) : win.switchRoom(modelData.id)
+                                                        onPressAndHold: {
+                                                            if (!win.selectingHomeChats) {
+                                                                win.selectingHomeChats = true
+                                                                win.chooseHomeChat(chatKey)
+                                                            }
+                                                        }
+                                                        background: Rectangle {
+                                                            radius: 11
+                                                            color: sidebarRoom.hovered || sidebarRoom.chosen || sidebarRoom.modelData.id === win.openRoomId ? win.tone : "transparent"
+                                                            border.color: sidebarRoom.visualFocus ? win.accent : "transparent"
+                                                        }
+                                                        Rectangle {
+                                                            anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                                                            anchors.leftMargin: 5; anchors.rightMargin: 5
+                                                            height: 1; color: win.divider
+                                                        }
+                                                        contentItem: RowLayout {
+                                                            spacing: 7
+                                                            LabelText { text: sidebarRoom.chosen ? "☑" : "☐"; visible: win.selectingHomeChats; color: win.accent }
+                                                            SmallText { text: "#"; color: win.accent; Accessible.ignored: true }
+                                                            ColumnLayout {
+                                                                Layout.fillWidth: true
+                                                                spacing: 1
+                                                                LabelText {
+                                                                    text: sidebarRoom.modelData.title || sidebarRoom.modelData.room
+                                                                    font.weight: Font.DemiBold
+                                                                    Layout.fillWidth: true
+                                                                }
+                                                                SmallText {
+                                                                    text: win.previewChat(sidebarRoom.modelData)
+                                                                        || (sidebarRoom.modelData.deviceHosted ? qsTr("Local room") : qsTr("Internet room"))
+                                                                    maximumLineCount: 1
+                                                                    elide: Text.ElideRight
+                                                                    Layout.fillWidth: true
+                                                                }
+                                                            }
+                                                            SmallText { text: "◆"; visible: sidebarRoom.pinned; color: win.accent; Accessible.ignored: true }
+                                                            CountBadge { count: sidebarRoom.modelData.homeUnread || 0 }
+                                                        }
+                                                    }
+                                                }
+                                                SmallText {
+                                                    visible: sidebarRoomList.count === 0
+                                                    width: parent.width - 4
+                                                    wrapMode: Text.WordWrap
+                                                    text: qsTr("Join or create a room.")
+                                                }
+                                            }
+                                    }
                                 }
                             }
 
@@ -1165,6 +1427,7 @@ ApplicationWindow {
                                     spacing: 6
                                     Button {
                                         objectName: "editNameButton"
+                                        visible: !win.conversationPageOpen
                                         text: qsTr("Edit your profile")
                                         Accessible.name: text
                                         Layout.fillWidth: true
@@ -1289,7 +1552,6 @@ ApplicationWindow {
                                     anchors.rightMargin: win.compact ? 5 : 12
                                     spacing: 5
                                     AppIconAction {
-                                        visible: win.compact || win.internetDirect
                                         objectName: "backToPeopleButton"
                                         glyph: "back"
                                         Accessible.name: win.internetMode ? qsTr("Back to room") : qsTr("Back to nearby people")
@@ -1297,47 +1559,48 @@ ApplicationWindow {
                                     }
                                     Button {
                                         objectName: "chatHeaderProfile"
-                                        Layout.preferredWidth: 44
+                                        Layout.fillWidth: true
                                         Layout.preferredHeight: 44
+                                        hoverEnabled: true
                                         padding: 0
                                         Accessible.name: qsTr("Open profile for %1").arg(mesh.selectedPeerName)
                                         enabled: !!win.headerPeer
                                         background: Rectangle {
-                                            anchors.centerIn: parent
-                                            width: 40
-                                            height: 40
-                                            radius: 20
                                             color: parent.hovered || parent.visualFocus ? win.tone : "transparent"
                                             border.color: parent.visualFocus ? win.accent : "transparent"
+                                            radius: 11
                                         }
-                                        contentItem: Item {
+                                        contentItem: RowLayout {
+                                            spacing: 7
                                             Avatar {
-                                                anchors.centerIn: parent
                                                 person: mesh.selectedPeerName
                                                 photo: win.internetMode ? (win.headerPeer ? win.headerPeer.photo || "" : "")
                                                                         : win.nearbyHeaderPhoto
                                                 live: win.selectedOnline
                                                 side: 32
                                                 roundPhoto: true
+                                                photoObjectName: "chatHeaderProfileImage"
+                                                Layout.preferredWidth: 32
+                                                Layout.preferredHeight: 32
+                                            }
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 2
+                                                LabelText { text: mesh.selectedPeerName || qsTr("Conversation"); font.pixelSize: 17; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                                                SmallText {
+                                                    readonly property string connection: win.headerPeer ? win.headerPeer.connectionStatus || "" : ""
+                                                    readonly property bool securityBlocked: !win.internetMode
+                                                        && (connection === "identity-changed" || connection === "upgrade-required")
+                                                    text: securityBlocked ? win.nearbyStatus(connection)
+                                                        : win.selectedOnline
+                                                          ? (win.internetMode ? win.roomTitle + qsTr(" · Online") : qsTr("Nearby · Ready to chat"))
+                                                          : qsTr("Offline · History on this device")
+                                                    color: securityBlocked ? (win.dark ? "#ffac98" : "#973627") : win.hint
+                                                    Layout.fillWidth: true
+                                                }
                                             }
                                         }
                                         onClicked: win.showPeerProfile(win.headerPeer)
-                                    }
-                                    ColumnLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 2
-                                        LabelText { text: mesh.selectedPeerName || qsTr("Conversation"); font.pixelSize: 17; font.weight: Font.DemiBold; Layout.fillWidth: true }
-                                        SmallText {
-                                            readonly property string connection: win.headerPeer ? win.headerPeer.connectionStatus || "" : ""
-                                            readonly property bool securityBlocked: !win.internetMode
-                                                && (connection === "identity-changed" || connection === "upgrade-required")
-                                            text: securityBlocked ? win.nearbyStatus(connection)
-                                                : win.selectedOnline
-                                                  ? (win.internetMode ? win.roomTitle + qsTr(" · Online") : qsTr("Nearby · Ready to chat"))
-                                                  : qsTr("Offline · History on this device")
-                                            color: securityBlocked ? (win.dark ? "#ffac98" : "#973627") : win.hint
-                                            Layout.fillWidth: true
-                                        }
                                     }
                                     Button {
                                         id: privateShareButton
@@ -1382,6 +1645,10 @@ ApplicationWindow {
                                         Menu {
                                             id: conversationMenu
                                             y: conversationActions.height
+                                            MenuItem {
+                                                text: qsTr("Received files")
+                                                onTriggered: win.openConversationFiles(false)
+                                            }
                                             MenuItem {
                                                 text: qsTr("Clear chat…")
                                                 enabled: mesh.messages.length > 0
@@ -1523,6 +1790,14 @@ ApplicationWindow {
                                                         Layout.fillWidth: true
                                                         text: messageRow.modelData.name || qsTr("Attachment")
                                                     }
+                                                    SmallText {
+                                                        readonly property string sizeLabel: attachments.displaySize(messageRow.modelData)
+                                                        visible: !messageRow.voice && (sizeLabel.length > 0 || !!messageRow.modelData.fileRemoved)
+                                                        Layout.fillWidth: true
+                                                        text: messageRow.modelData.fileRemoved
+                                                            ? qsTr("File removed from this device") + (sizeLabel ? " · " + sizeLabel : "")
+                                                            : sizeLabel
+                                                    }
                                                     Action {
                                                         Layout.alignment: Qt.AlignLeft
                                                         visible: !messageRow.voice && messageRow.storedMedia && !messageRow.streamUnfinished
@@ -1606,11 +1881,16 @@ ApplicationWindow {
                                             viewport: chatList
                                             row: messageRow
                                             messageId: messageRow.modelData.messageId || ""
-                                            eligible: win.active && !messageRow.outbound && !messageRow.streamUnfinished && messageRow.supportsInteractions
+                                            eligible: win.active && !messageRow.outbound && !messageRow.streamUnfinished
                                                       && win.messageViewingAllowed
                                             onViewed: {
-                                                if (win.internetMode) win.relay.markMessageSeen(messageId, false)
-                                                else lanMesh.notifyRead(messageId)
+                                                if (win.internetMode) {
+                                                    win.relay.markHomeRead(messageId, false)
+                                                    if (messageRow.supportsInteractions) win.relay.markMessageSeen(messageId, false)
+                                                } else {
+                                                    lanMesh.markHomeRead(messageId)
+                                                    if (messageRow.supportsInteractions) lanMesh.notifyRead(messageId)
+                                                }
                                             }
                                         }
                                     }
@@ -1737,13 +2017,17 @@ ApplicationWindow {
                                     spacing: 4
 
                                     RowLayout {
-                                        visible: !!win.activeAttachment || attachments.recording
+                                        visible: win.ownsDirectAttachment && (!!win.activeAttachment || attachments.recording)
                                         Layout.fillWidth: true
-                                        spacing: 4
+                                        spacing: 3
                                         AppIconAction {
                                             objectName: "discardAttachmentButton"
-                                            glyph: "close"
-                                            Accessible.name: qsTr("Discard attachment")
+                                            glyph: attachments.recording ? "close" : "trash"
+                                            faceSize: 28
+                                            ink: win.discardInk
+                                            Accessible.name: attachments.recording ? qsTr("Cancel recording")
+                                                : win.activeAttachment && win.activeAttachment.kind === "voice"
+                                                  ? qsTr("Discard voice note") : qsTr("Discard attachment")
                                             onClicked: { win.clearAttachment(); win.composerNotice = "" }
                                         }
                                         SmallText {
@@ -1758,20 +2042,19 @@ ApplicationWindow {
                                                   ? win.fileBatch.length + " files staged" :
                                                   win.activeAttachment.kind === "voice" ? qsTr("Voice note") : win.activeAttachment.name
                                         }
-                                        Action {
+                                        AppIconAction {
                                             visible: !!win.activeAttachment && win.activeAttachment.kind === "voice"
-                                            text: attachments.playbackKey === "@draft" && attachments.playbackState === "playing"
-                                                  ? qsTr("Pause") : qsTr("Play")
-                                            Accessible.name: text + " recorded voice note preview"
+                                            faceSize: 28
+                                            glyph: win.voicePreviewActive && attachments.playbackState === "playing" ? "pause" : "play"
+                                            Accessible.name: glyph === "pause" ? qsTr("Pause voice note preview") : qsTr("Play voice note preview")
                                             onClicked: attachments.play(win.activeAttachment)
                                         }
-                                        AccentAction {
-                                            objectName: "sendAttachmentButton"
-                                            visible: !!win.activeAttachment
-                                            text: qsTr("Send")
-                                            Accessible.name: qsTr("Send attachment")
-                                            enabled: win.canAttach
-                                            onClicked: win.sendAttachment()
+                                        AppIconAction {
+                                            visible: !!win.activeAttachment && win.activeAttachment.kind === "voice" && win.voicePreviewActive
+                                            faceSize: 28
+                                            glyph: "stop"
+                                            Accessible.name: qsTr("Stop voice note preview")
+                                            onClicked: attachments.clearPlayback()
                                         }
                                     }
 
@@ -1801,7 +2084,7 @@ ApplicationWindow {
                                                 spacing: 0
                                                 AppIconAction {
                                                     objectName: "attachFileButton"
-                                                    visible: !win.activeAttachment && !attachments.recording
+                                                    visible: !win.activeAttachment && !attachments.audioCaptureBusy
                                                     glyph: "clip"
                                                     Accessible.name: qsTr("Attach files")
                                                     enabled: win.canAttach
@@ -1825,7 +2108,7 @@ ApplicationWindow {
                                                     leftPadding: 6
                                                     rightPadding: 6
                                                     background: Item {}
-                                                    onAccepted: if (preferences.sendOnEnter) win.sendCurrent()
+                                                    onAccepted: if (preferences.sendOnEnter) win.sendFromComposer()
                                                     onPreeditTextChanged: {
                                                         if (win.pendingComposerSend.length && !preeditText.length)
                                                             Qt.callLater(win.finishPendingComposer)
@@ -1837,7 +2120,8 @@ ApplicationWindow {
                                                     visible: !win.activeAttachment
                                                     glyph: attachments.recording ? "stop" : "mic"
                                                     Accessible.name: attachments.recording ? qsTr("Finish recording voice note") : qsTr("Record voice note")
-                                                    enabled: (win.canAttach && !win.voiceBusy) || attachments.recording
+                                                    enabled: !win.pendingVoiceSend.length
+                                                        && (attachments.recording || (win.canAttach && !win.voiceBusy && !attachments.audioCaptureBusy))
                                                     onClicked: win.tapRecord()
                                                 }
                                             }
@@ -1845,14 +2129,18 @@ ApplicationWindow {
                                         AppIconAction {
                                             objectName: "sendButton"
                                             glyph: "send"
-                                            Accessible.name: qsTr("Send message")
+                                            Accessible.name: win.ownsDirectAttachment && (attachments.recording
+                                                || (win.activeAttachment && win.activeAttachment.kind === "voice")) ? qsTr("Send voice note")
+                                                : win.ownsDirectAttachment && win.activeAttachment ? qsTr("Send attachment") : qsTr("Send message")
                                             base: win.accent
                                             stroke: win.accent
                                             ink: win.accentInk
                                             focusPolicy: win.handheld ? Qt.TabFocus : Qt.StrongFocus
-                                            enabled: win.canSendText
-                                                     && (composer.text.trim().length > 0 || composer.preeditText.trim().length > 0)
-                                            onClicked: win.sendCurrent()
+                                            enabled: !win.pendingVoiceSend.length
+                                                && (win.ownsDirectAttachment && (attachments.recording || win.activeAttachment)
+                                                    ? win.canAttach : win.canSendText
+                                                      && (composer.text.trim().length > 0 || composer.preeditText.trim().length > 0))
+                                            onClicked: win.sendFromComposer()
                                         }
                                     }
                                 }
@@ -1863,7 +2151,7 @@ ApplicationWindow {
             }
 
             RowLayout {
-                visible: !win.compact
+                visible: !win.compact && !win.conversationPageOpen
                 Layout.fillWidth: true
                 spacing: 7
                 SmallDot { live: win.someoneNearby }
@@ -2145,8 +2433,11 @@ ApplicationWindow {
         property bool loading: false
         property url photoSource: ""
         property double observedOnlineMs: -1
+        property double lastSeenMs: 0
         function refreshObservedDuration() {
             observedOnlineMs = nearby && peerDetails.id ? lanMesh.nearbyOnlineMilliseconds(peerDetails.id) : -1
+            lastSeenMs = nearby && peerDetails.id ? (lanMesh.nearbyLastSeenMilliseconds(peerDetails.id)
+                || peerDetails.lastSeenMs || 0) : peerDetails.lastSeenMs || 0
         }
         onPeerDetailsChanged: refreshObservedDuration()
         Timer {
@@ -2212,15 +2503,21 @@ ApplicationWindow {
                 SmallText { text: qsTr("Observed online for") }
                 LabelText { text: win.observedNearbyDuration(peerProfileSheet.observedOnlineMs); Layout.fillWidth: true }
             }
-            Action {
-                text: qsTr("Nearby security fingerprint")
-                visible: peerProfileSheet.nearby && !!peerProfileSheet.peerDetails.fingerprint
+            GridLayout {
                 Layout.fillWidth: true
-                onClicked: {
-                    const person = peerProfileSheet.peerDetails
-                    peerProfileSheet.close()
-                    win.openFingerprint(person.fingerprint, person.name)
+                columns: 2
+                columnSpacing: 12
+                rowSpacing: 7
+                SmallText { text: qsTr("Last seen") }
+                LabelText {
+                    text: peerProfileSheet.peerDetails.online ? qsTr("Now") : peerProfileSheet.lastSeenMs > 0
+                        ? Qt.formatDateTime(new Date(peerProfileSheet.lastSeenMs), Qt.locale().dateTimeFormat(Locale.ShortFormat))
+                        : qsTr("Unknown")
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
                 }
+                SmallText { text: qsTr("Nearline version") }
+                LabelText { text: peerProfileSheet.peerDetails.appVersion || qsTr("Unknown"); Layout.fillWidth: true }
             }
             RowLayout {
                 Layout.fillWidth: true
@@ -2244,68 +2541,6 @@ ApplicationWindow {
                     }
                 }
                 Action { text: qsTr("Done"); Layout.fillWidth: true; onClicked: peerProfileSheet.close() }
-            }
-        }
-    }
-
-    Sheet {
-        id: fingerprintSheet
-        objectName: "nearbyFingerprintSheet"
-        property string value: ""
-        property string peerName: ""
-        property bool copied: false
-        implicitHeight: fingerprintContent.implicitHeight + 2 * padding
-        onClosed: {
-            value = ""
-            peerName = ""
-            copied = false
-        }
-        contentItem: ColumnLayout {
-            id: fingerprintContent
-            spacing: 7
-            LabelText {
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                font.bold: true
-                text: fingerprintSheet.peerName
-                    ? qsTr("Nearby security fingerprint: %1").arg(fingerprintSheet.peerName)
-                    : qsTr("This device’s Nearby security fingerprint")
-            }
-            SmallText {
-                text: qsTr("Compare this fingerprint on both devices in person or through a separate trusted channel.")
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-            }
-            TextEdit {
-                objectName: "nearbyFingerprintValue"
-                Layout.fillWidth: true
-                LayoutMirroring.enabled: false
-                text: fingerprintSheet.value || qsTr("Unavailable")
-                textFormat: TextEdit.PlainText
-                color: win.ink
-                font.family: "monospace"
-                font.pixelSize: 13
-                horizontalAlignment: TextEdit.AlignLeft
-                readOnly: true
-                selectByMouse: true
-                wrapMode: TextEdit.WrapAnywhere
-                Accessible.name: qsTr("Security fingerprint")
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                Action {
-                    text: fingerprintSheet.copied ? qsTr("Copied") : qsTr("Copy fingerprint")
-                    enabled: fingerprintSheet.value.length > 0
-                    Layout.fillWidth: true
-                    onClicked: {
-                        notices.copyText(fingerprintSheet.value)
-                        fingerprintSheet.copied = true
-                    }
-                }
-                Action {
-                    text: qsTr("Done")
-                    onClicked: fingerprintSheet.close()
-                }
             }
         }
     }
@@ -2365,21 +2600,17 @@ ApplicationWindow {
                         Layout.rightMargin: 4
                         text: win.lanPaused ? qsTr("Nearby discovery paused") : qsTr("Nearby discovery active")
                     }
-                    DrawerAction {
-                        text: qsTr("Nearby security fingerprint")
-                        onClicked: { mainNavigation.close(); win.openFingerprint() }
-                    }
                     Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: win.divider }
                     DrawerAction {
                         text: qsTr("Nearby")
                         onClicked: {
                             mainNavigation.close()
-                            if (win.chooseNetwork(false) && win.selected) win.leaveConversation()
+                            if (win.chooseNetwork(false)) win.homeTab = 0
                         }
                     }
                     DrawerAction {
                         text: qsTr("Rooms")
-                        onClicked: { mainNavigation.close(); win.openRooms() }
+                        onClicked: { mainNavigation.close(); if (win.chooseNetwork(false)) win.homeTab = 1 }
                     }
                     DrawerAction {
                         text: qsTr("Join a local room")
@@ -2398,6 +2629,7 @@ ApplicationWindow {
                         onClicked: { mainNavigation.close(); win.openLocalDownloads() }
                     }
                     DrawerAction {
+                        objectName: "drawerSettingsButton"
                         text: qsTr("Settings")
                         onClicked: { mainNavigation.close(); win.showSettings(0) }
                     }
@@ -2408,6 +2640,11 @@ ApplicationWindow {
                 }
             }
         }
+    }
+    AccountSheet {
+        id: accountSheet
+        app: win
+        account: accountClient
     }
     SettingsSheet {
         id: settings
@@ -2760,9 +2997,22 @@ ApplicationWindow {
         appWindow: win
         transferStore: localTransfers
     }
+    ConversationFiles {
+        id: conversationFiles
+        appWindow: win
+        transferStore: localTransfers
+        activeKey: roomWide ? win.openRoomId : win.conversationKey
+    }
     Connections {
         target: attachments
+        function onSaveDestinationChosen(url, owner, error) {
+            if (owner !== "chat") return
+            if (win.savePayload && url.toString()) attachments.save(win.savePayload, url)
+            if (error) win.composerNotice = error
+            win.savePayload = null
+        }
         function onChatFilesChosen(urls, error) { win.acceptChatFiles(urls, error) }
+        function onRecordingFinalized() { win.finishDirectVoiceSend() }
     }
     FileDialog {
         id: openFileDialog

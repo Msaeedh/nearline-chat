@@ -23,6 +23,7 @@ class Preferences final : public QObject {
     Q_PROPERTY(bool compactMessages READ compactMessages WRITE setCompactMessages NOTIFY compactMessagesChanged FINAL)
     Q_PROPERTY(int chatFontSize READ chatFontSize WRITE setChatFontSize NOTIFY chatFontSizeChanged FINAL)
     Q_PROPERTY(bool profilePhotoShared READ profilePhotoShared NOTIFY profilePhotoSharedChanged FINAL)
+    Q_PROPERTY(QStringList conversationPins READ conversationPins WRITE setConversationPins NOTIFY conversationPinsChanged FINAL)
 public:
     explicit Preferences(QObject *parent = nullptr) : QObject(parent) {
         const auto mode = settings_.value(QStringLiteral("appearance/theme")).toString();
@@ -38,6 +39,15 @@ public:
         savedPhoto_ = NearlineProfilePhoto::load();
         if (settings_.value(QStringLiteral("appearance/language")).toString() == QStringLiteral("fa"))
             language_ = QStringLiteral("fa");
+    }
+
+    QStringList conversationPins() const { return settings_.value(QStringLiteral("chat/pins")).toStringList(); }
+    void setConversationPins(QStringList pins) {
+        pins.removeDuplicates();
+        pins = pins.mid(0, 192);
+        if (conversationPins() == pins) return;
+        settings_.setValue(QStringLiteral("chat/pins"), pins);
+        emit conversationPinsChanged();
     }
 
     bool notifyHostOnline() const { return settings_.value(QStringLiteral("alerts/notifyHostOnline"), true).toBool(); }
@@ -169,6 +179,7 @@ public:
     }
 
 signals:
+    void conversationPinsChanged();
     void languageChanged();
     void chatWallpaperChanged();
     void notifyHostOnlineChanged();

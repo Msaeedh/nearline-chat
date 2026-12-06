@@ -46,7 +46,7 @@ inline bool validName(const QString &name) {
     for (const auto ch : name) {
         const auto cat = ch.category();
         if (ch == '/' || ch == '\\' || ch == ':' || cat == QChar::Other_Control
-            || cat == QChar::Other_Format || cat == QChar::Separator_Line || cat == QChar::Separator_Paragraph)
+            || (cat == QChar::Other_Format && ch != QChar(0x200c) && ch != QChar(0x200d)) || cat == QChar::Separator_Line || cat == QChar::Separator_Paragraph)
             return false;
     }
     return true;

@@ -20,7 +20,10 @@ $build = Join-Path $root 'build-windows'
 $stage = Join-Path $root 'build-windows/portable/NearlineChat'
 if (Test-Path $stage) { throw 'Use a fresh build directory or remove the previous portable stage.' }
 
-& cmake -S $root -B $build -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_PREFIX_PATH=$qt" "-DOPENSSL_ROOT_DIR=$ssl" -DOPENSSL_USE_STATIC_LIBS=OFF -DBUILD_TESTING=ON
+$opensslCommand = Join-Path $sslBin 'openssl.exe'
+$accountTestOptions = @()
+if (Test-Path $opensslCommand) { $accountTestOptions += "-DNEARLINE_OPENSSL_COMMAND=$opensslCommand" }
+& cmake -S $root -B $build -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_PREFIX_PATH=$qt" "-DOPENSSL_ROOT_DIR=$ssl" -DOPENSSL_USE_STATIC_LIBS=OFF -DBUILD_TESTING=ON @accountTestOptions
 if ($LASTEXITCODE) { throw 'Configure failed' }
 & cmake --build $build --config Release --target NearlineChat NearlineLocalTransfersTest NearlinePeerTest NearlineChatHistoryTest NearlineDeviceProtocolTest NearlineDeviceHostTest NearlineInvitesTest NearlineReactionPickerTest NearlineChatScrollTest NearlineVoiceTest NearlineRelayTest NearlineDeliveryPreferenceTest --parallel
 if ($LASTEXITCODE) { throw 'Build failed' }
@@ -29,7 +32,7 @@ $testStderr = $env:QT_FORCE_STDERR_LOGGING
 try {
     $env:PATH = "$(Join-Path $qt 'bin');$sslBin;$testPath"
     $env:QT_FORCE_STDERR_LOGGING = '1'
-    & ctest --test-dir $build -C Release --output-on-failure -R '^nearline-(background-delivery-preference|local-transfers|peer-exchange|peer-one-way-discovery|peer-resume-no-discovery|chat-history|device-protocol|device-host-reconnect|qml-reaction-picker|qml-chat-layout|qml-appearance|qml-chat-scroll|qml-room-workspace|qml-invite-layout|qr-invite|qml-file-drop|qml-quit-session|desktop-activation|voice-calls|relay-client|relay-server)$'
+    & ctest --test-dir $build -C Release --output-on-failure -R '^nearline-(background-delivery-preference|local-transfers|peer-exchange|peer-one-way-discovery|peer-resume-no-discovery|chat-history|device-protocol|device-host-reconnect|qml-reaction-picker|qml-chat-layout|qml-linked-account|qml-save-as|qml-appearance|qml-chat-scroll|qml-room-workspace|qml-invite-layout|qr-invite|qml-file-drop|qml-quit-session|desktop-activation|voice-calls|relay-client|relay-server|account-service|account-client-over-https)$'
     if ($LASTEXITCODE) { throw 'One or more Nearline regression checks failed' }
 } finally {
     $env:PATH = $testPath

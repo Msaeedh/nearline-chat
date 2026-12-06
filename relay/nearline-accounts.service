@@ -1,0 +1,22 @@
+[Unit]
+Description=Nearline linked-account service
+After=network.target
+
+[Service]
+Type=simple
+User=nearline-accounts
+Group=nearline-accounts
+ExecStart=/usr/bin/python3 -B /opt/nearline/account_service.py --database /var/lib/nearline-accounts/accounts.sqlite3 --port 8766 --enrollment-key-file /etc/nearline/account-enrollment.key
+StateDirectory=nearline-accounts
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=3
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

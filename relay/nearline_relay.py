@@ -54,6 +54,7 @@ VOICE_FRAME_TTL = 0.65
 VOICE_DIAL_INTERVAL = 2
 ROOM_RE = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{32,128}\Z")
+VERSION_RE = re.compile(r"[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}(?:[-+][A-Za-z0-9.-]{1,23})?\Z")
 ID_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
 
 
@@ -145,6 +146,7 @@ class Member:
     file_chunks: bool = False
     photo: str = ""
     external_shares: bool = False
+    app_version: str = ""
 
 
 @dataclass
@@ -508,6 +510,9 @@ class Relay:
         external_shares = body.get("externalShares", False)
         if type(external_shares) is not bool:
             raise RequestError(400, "Invalid client capability")
+        app_version = body.get("appVersion", "")
+        if not checked(app_version, VERSION_RE):
+            app_version = ""
         photo = body.get("photo", "")
         if not isinstance(photo, str) or len(photo) > 16 * 1024:
             raise RequestError(400, "Invalid profile photo")
@@ -566,7 +571,7 @@ class Relay:
                 if not r.group_calls:
                     r.calls = [call for call in r.calls if call.mode != "group"]
             r.trim(now, identity, cursor)
-            r.members[identity] = Member(key_hash, name.strip(), now, chunks, photo, external_shares)
+            r.members[identity] = Member(key_hash, name.strip(), now, chunks, photo, external_shares, app_version)
             if r.created is not None:
                 r.touched = now
             accepted, rejected = [], []
@@ -646,7 +651,10 @@ class Relay:
             peers = [({"id": peerid, "name": peer.name, "online": now - peer.seen < PRESENCE_TTL}
                       | ({"fileChunks": True} if peer.file_chunks else {})
                       | ({"photo": peer.photo} if peer.photo else {})
-                      | ({"externalShares": True} if peer.external_shares else {}))
+                      | ({"externalShares": True} if peer.external_shares else {})
+                      | ({"appVersion": peer.app_version} if peer.app_version else {})
+                      | ({"lastSeenAgoMs": max(0, int((now - peer.seen) * 1000))}
+                         if peer.app_version or body.get("presenceDetails") is True else {}))
                      for peerid, peer in r.members.items() if peerid != identity]
             call = r.find_call(identity)
             inbound = call and call.mode == "direct" and not call.active and call.caller != identity

@@ -137,12 +137,19 @@ Room creation and calls require the relay to be [updated and configured](docs/re
 
 See the [feature brainstorm and scope decisions](docs/feature-notes.md).
 
+## v1.4.0: Chat inbox, file management, and linked accounts
+
+- Switch between **Nearby** and **Rooms** with the segmented control or a swipe. Tap a conversation to open it. Unread badges, last-message previews, and saved profile photos appear on the list; pin and reorder conversations above recent activity. Global Settings is in the left drawer, and tapping a direct-chat header opens its profile.
+- Use **Received files** from a conversation to see and manage its incoming attachments. Clear the app-managed files without deleting messages or separately saved copies. **Save As** proposes the original name and extension. Shared Files lets you select several entries and unshare them without deleting the original files.
+- Tap normal **Send** while recording to finish and send a voice note. Contact details show last seen and app version when known. Nearby still checks peer certificates internally, while compatible Android devices and the Windows tray can keep receiving when the window is hidden.
+- **Linked chats** and **My Devices** work with an optional [trusted HTTPS account service](docs/linked-accounts.md). Pair multiple phones or PCs with temporary codes and approval, use one profile, and move files to your own devices or receive them according to your preferred destination. Linked attachments are limited to **4 MiB** each. No hosted account service is included; existing Nearby and Room histories are not merged or deleted.
+
 ## v1.3.0: Compact chat, offline attachments, and Persian
 
 - Use the top-left menu button or a left-edge swipe on the main screen. The drawer has shortcuts to Nearby, Local and Internet Rooms, Shared Files, Downloads, profile, Settings and help. Inside a chat, attach files or record a voice note from the composer. The chat header shows the profile photo and reactions stay inside their message bubbles.
 - On Android, choose up to ten files in one selection, review the attachments, then tap **Send**. This changes the number of files you can select, not the existing file-size limits. In a direct chat with an offline recipient, Nearline keeps supported file and voice sends in its local queue. You can cancel unsent items. Delivery needs the sending device to be running and able to reconnect.
 - In **Settings → Appearance**, change the chat background or reset to the current theme's default. Choose **فارسی** from the language setting for a right-to-left interface.
-- Content connections require TLS. Upgrade both Nearby devices and ask the host for a new invite for a device-hosted Room. Compare Nearby fingerprints on a separate trusted channel before sharing sensitive material. Room hosts and Internet relay operators can read Room content. See [connection security](docs/security.md).
+- Content connections require TLS. Upgrade both Nearby devices and ask the host for a new invite for a device-hosted Room. In v1.3.0, Nearby showed certificate fingerprints for comparison through a separate trusted channel. Room hosts and Internet relay operators can read Room content. See [connection security](docs/security.md).
 
 ## v1.2.0: Transfers and Nearby details
 
@@ -388,12 +395,19 @@ If CMake can’t locate Qt, set `CMAKE_PREFIX_PATH` to the Qt installation for y
 
 [ایده‌ها و تصمیم‌های طراحی](docs/feature-notes.md)
 
+#### v1.4.0: فهرست چت‌ها، مدیریت فایل و حساب چنددستگاهی
+
+- با زدن کنترل بالای صفحه یا کشیدن صفحه، بین **Nearby** و **Rooms** جابه‌جا شوید. پیش‌نمایش پیام، تعداد پیام‌های خوانده‌نشده و عکس ذخیره‌شدهٔ مخاطب در فهرست دیده می‌شوند. چت‌های پین‌شده را می‌توانید جابه‌جا کنید؛ بقیه بر اساس آخرین فعالیت مرتب می‌شوند. تنظیمات عمومی در منوی کناری است و با زدن نوار بالای چت خصوصی، پروفایل مخاطب باز می‌شود.
+- از **فایل‌های دریافتی** در هر چت می‌توانید پیوست‌ها را جدا ببینید و نسخه‌های داخل برنامه را پاک کنید، بدون حذف پیام‌ها یا فایل‌هایی که جداگانه ذخیره کرده‌اید. **ذخیره با نام دیگر** نام و پسوند اصلی را پیشنهاد می‌دهد. در **Shared Files** حذف گروهی از فهرست به فایل اصلی دست نمی‌زند.
+- هنگام ضبط ویس، با همان دکمهٔ **ارسال** ضبط را تمام و پیام را ارسال کنید. آخرین حضور و نسخهٔ برنامه، در صورت مشخص‌بودن، در جزئیات دیده می‌شوند. کنترل گواهی دستگاه‌های **Nearby** برقرار است؛ دریافت در پس‌زمینه به شرایط اندروید یا اجرای برنامه در سینی ویندوز بستگی دارد.
+- **چت‌های حساب** و **دستگاه‌های من** به [سرور HTTPS مورداعتماد](docs/linked-accounts.md) نیاز دارند. بعد از اتصال چند گوشی یا کامپیوتر با کد موقت و تأیید، از یک پروفایل استفاده کنید، به دستگاه‌های خودتان فایل بفرستید یا مقصد فایل‌های دریافتی را تنظیم کنید. سقف هر پیوست حساب **۴ MiB** است. سرور عمومی ارائه نمی‌شود و تاریخچهٔ قبلی **Nearby** و **Room** ادغام یا حذف نمی‌شود.
+
 #### v1.3.0: چت جمع‌وجور، پیوست آفلاین و زبان فارسی
 
 - با زدن دکمهٔ بالای سمت چپ یا کشیدن از لبهٔ چپ صفحهٔ اصلی، منوی کناری باز می‌شود. از آنجا به **Nearby**، **Room**‌های محلی و اینترنتی، فایل‌های اشتراکی، دانلودها، پروفایل، تنظیمات و راهنما بروید. داخل چت، پیوست و ضبط پیام صوتی کنار ورودی پیام‌اند. عکس پروفایل کنار نام و واکنش‌ها داخل حباب پیام نمایش داده می‌شوند.
 - در اندروید تا ده فایل را هم‌زمان انتخاب کنید، فهرست را بررسی کنید و بعد **ارسال** را بزنید. محدودیت اندازهٔ فایل‌ها تغییر نکرده است. اگر مخاطب چت خصوصی آفلاین باشد، Nearline فایل‌ها و پیام‌های صوتیِ قابل پشتیبانی را در صف محلی نگه می‌دارد. موارد ارسال‌نشده را می‌شود لغو کرد. برای تحویل، دستگاهِ فرستنده باید روشن و قادر به اتصال دوباره باشد.
 - در بخش **ظاهر** تنظیمات، پس‌زمینهٔ چت را عوض کنید یا به پس‌زمینهٔ پیش‌فرض پوسته برگردید. در تنظیمات زبان، **فارسی** رابط برنامه را راست‌به‌چپ می‌کند.
-- ارتباط محتوای چت به TLS نیاز دارد. هر دو دستگاه **Nearby** را به‌روز کنید و برای **Room** محلی از میزبان دعوت تازه بگیرید. قبل از اشتراک اطلاعات حساس، اثر انگشت دستگاه دیگر را از یک راه مطمئن و جداگانه بررسی کنید. میزبان **Room** و گردانندهٔ رلهٔ اینترنتی می‌توانند محتوای **Room** را بخوانند. [امنیت اتصال](docs/security.md) را ببینید.
+- ارتباط محتوای چت به TLS نیاز دارد. هر دو دستگاه **Nearby** را به‌روز کنید و برای **Room** محلی از میزبان دعوت تازه بگیرید. نسخهٔ v1.3.0 اثر انگشت گواهی دستگاه‌ها را برای مقایسه از یک راه مطمئن و جداگانه نمایش می‌داد. میزبان **Room** و گردانندهٔ رلهٔ اینترنتی می‌توانند محتوای **Room** را بخوانند. [امنیت اتصال](docs/security.md) را ببینید.
 
 #### v1.2.0: پیشرفت انتقال و جزئیات Nearby
 

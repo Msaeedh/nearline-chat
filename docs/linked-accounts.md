@@ -1,0 +1,31 @@
+# Nearline linked accounts
+
+A linked account lets multiple phones and PCs use the same profile and account conversations across networks. Ordinary Nearby chats and Rooms still work without it. It does not merge old conversations just because two installations have the same name or photo.
+
+## Set up the service
+
+Nearline does not provide a hosted account service. Use a server you control or trust, with a publicly trusted HTTPS certificate (or an organizational CA already trusted by every device). The account service is separate from the Room relay; it can share the same public HTTPS hostname without sharing private data or credentials. A Room invite is not an account enrollment key.
+
+1. Copy `relay/account_service.py` from this release to `/opt/nearline/account_service.py` on a Linux server with Python 3 and SQLite. Create the dedicated unprivileged user/group `nearline-accounts`. Make code root-owned and not writable by the service user.
+2. Generate an enrollment key with `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`. Put only the key in `/etc/nearline/account-enrollment.key`, readable by the service user and not by other non-admin accounts (for example `root:nearline-accounts`, mode `0640`). Give the key only to people allowed to create accounts. Existing accounts pair devices with their own temporary codes, not this enrollment key.
+3. Install and start [the optional systemd service](../relay/nearline-accounts.service). It creates a private database directory. Keep both services bound to loopback; **do not** forward ports 8765 or 8766 directly to the Internet. Back up the database securely and consistently using SQLite's backup API rather than copying the live DB file alone.
+4. Add the account route shown in [the Caddy example](../relay/Caddyfile.accounts.example) to your HTTPS reverse proxy. Keep TLS certificate/hostname verification enabled. Open Nearline on two updated devices and enter the same HTTPS server address (for example `https://chat.example.com`) in **Linked chats**. Do not send enrollment keys, pairing secrets or credentials to public issue trackers or enable request-body logging.
+
+## Use it
+
+- Start by creating an account on one device. On a device you already linked, start pairing. Use the temporary code on the new device and approve only the named device you recognize. Each installation keeps an independent credential. Revoke a lost device in **My Devices**.
+- Use the same HTTPS service on both ends. Share your contact identifier directly with the intended person to start an account conversation. Account chats have their own history; they are not a replacement for existing Nearby or Room chats.
+- In **My Devices**, the recipient controls the preferred file destination. The first linked PC is the default unless the recipient selects a different destination; if that PC cannot be reached, an eligible phone can receive the file. Other people select the recipient, not their device. If a transfer expires, the sender can retry from the conversation. **My Devices** also offers explicit self-transfer to one of your own devices.
+- The service coordinates online status, waiting messages and receipts. Delivery and alerts still depend on the app being allowed to run, a working network, and a reachable server. An explicit Quit or Android force-stop is not the same as minimizing.
+
+## Privacy and limits
+
+The linked-account connection uses HTTPS. The trusted administrator can access server-stored account content; linked chats are not end-to-end encrypted. Do not share the database, client credentials or pairing codes. The account service accepts up to **4 MiB** per voice note or file, and retains server messages for up to **7 days**. Capacity and retention limits apply independently of Nearby's local transfer limit. Legacy Nearby, device-hosted Rooms, and the Internet Room relay retain their separate identities and security rules.
+
+## راهنمای فارسی
+
+با **Linked chats** می‌توانید چند گوشی و کامپیوتر را به یک حساب وصل کنید. این قابلیت به نشانی HTTPS یک سرور مورداعتماد نیاز دارد؛ خود برنامه سرور عمومی ارائه نمی‌دهد. برای نصب روی سرور خودتان از سرویس اختیاری و نمونهٔ Caddy بالا استفاده کنید. **Nearby** و **Room**‌های قبلی همچنان جدا کار می‌کنند و با تشابه اسم یا عکس با حساب جدید ادغام نمی‌شوند.
+
+نشانی یکسان سرور را روی دستگاه‌ها وارد کنید. حساب را روی دستگاه اول بسازید؛ برای دستگاه بعدی کد موقت بگیرید و همان دستگاه را روی دستگاه مورداعتماد تأیید کنید. در **My Devices** می‌توانید دستگاه گمشده را جدا کنید، مقصد فایل‌های دریافتی را تعیین کنید یا به دستگاه دیگری از خودتان فایل بفرستید. فرستنده فقط مخاطب را انتخاب می‌کند. گیرنده به‌طور پیش‌فرض فایل را روی اولین کامپیوتر متصل دریافت می‌کند؛ اگر در دسترس نباشد، گوشی واجد شرایط می‌تواند جایگزین شود. در صورت اتمام مهلت تحویل، امکان تلاش دوباره وجود دارد.
+
+HTTPS از ارتباط محافظت می‌کند، ولی مدیر مورداعتماد سرور می‌تواند دادهٔ ذخیره‌شده را بخواند. این قابلیت رمزنگاری سرتاسری ندارد. سقف فایل یا پیام صوتی در چت حساب ۴ MiB است و سرور پیام‌ها را حداکثر هفت روز نگه می‌دارد. کد ورود، کد اتصال دستگاه و نسخهٔ پشتیبان حساب را عمومی نکنید.

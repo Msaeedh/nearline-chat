@@ -116,6 +116,7 @@ public final class NearlineDeliveryService extends Service {
                 // Time-bounded lock; a new explicit session can restore it. An FGS
                 // does not override Doze, network restrictions, or force-stop.
                 if (!cpu.isHeld()) cpu.acquire(4 * 60 * 60 * 1000L);
+                NearlineActivity.updateNearbyMulticastSoon();
             } catch (RuntimeException ignored) {
                 if (run == requested) requested = 0;
                 stopSelfResult(startId);
@@ -165,6 +166,7 @@ public final class NearlineDeliveryService extends Service {
             if (session != 0 && session == requested) requested = 0;
             if (session == promoted) promoted = 0;
         }
+        NearlineActivity.updateNearbyMulticastSoon();
         super.onDestroy();
     }
 }

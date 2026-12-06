@@ -141,6 +141,15 @@ int main(int argc, char **argv) {
     CHECK(a.messages().size() == 2 && b.messages().size() == 2);
     bFiles.removeDownload(newest(bFiles).value("id").toString(), false);
     CHECK(bFiles.downloads().isEmpty() && QFile::exists(copy.toLocalFile()));
+    CHECK(transferRow(b, offerId).value("_fileSize").toLongLong() == 100000001);
+    CHECK(!bFiles.removeConversationCopy(bob, transferRow(b, offerId)));
+    CHECK(QFile::exists(copy.toLocalFile()));
+    CHECK(bFiles.removeConversationCopy(alice, transferRow(b, offerId)));
+    CHECK(!QFile::exists(copy.toLocalFile()));
+    CHECK(QFile::exists(bigUrl.toLocalFile()));
+    CHECK(b.forgetReceivedFiles(alice, {offerId}));
+    CHECK(transferRow(b, offerId).value("fileRemoved").toBool());
+    CHECK(!transferRow(b, offerId).contains("localCopy"));
 
     const auto small = QUrl::fromLocalFile(root.filePath("small.txt"));
     {
@@ -148,6 +157,12 @@ int main(int argc, char **argv) {
         CHECK(f.open(QIODevice::WriteOnly) && f.write("direct download") == 15);
     }
     CHECK(aFiles.addShare(small));
+    const auto renamedId = aFiles.shares().first().toMap().value("id").toString();
+    CHECK(aFiles.renameShare(renamedId, QStringLiteral("Saved copy")));
+    CHECK(aFiles.shares().first().toMap().value("name").toString() == QStringLiteral("Saved copy.txt"));
+    CHECK(!aFiles.renameShare(renamedId, QStringLiteral("../escape")));
+    CHECK(aFiles.renameShare(renamedId, QStringLiteral("small")));
+    CHECK(QFile::exists(small.toLocalFile()));
     CHECK(aFiles.shares().size() == 1 && !aFiles.shares().first().toMap().contains("path"));
     // The pair of 100 MB SHA-256 checks above intentionally runs synchronously.
     // Re-establish the test route if it exceeded the synthetic 500 ms lease.
@@ -164,6 +179,10 @@ int main(int argc, char **argv) {
     const auto saved = bFiles.copyUrl(smallId);
     CHECK(digest(small) == digest(saved));
     CHECK(QFileInfo(saved.toLocalFile()).absolutePath().startsWith(QFileInfo(custom).canonicalFilePath() + '/'));
+    const auto downloadTransfer = newest(bFiles).value("transfer").toString();
+    CHECK(bFiles.removeConversationCopy(alice, transferRow(b, downloadTransfer)));
+    CHECK(QFile::exists(saved.toLocalFile())); // Explicitly chosen external destination.
+
     bFiles.resetDownloadsFolder();
     CHECK(!bFiles.customDownloadLocation() && bFiles.copyUrl(smallId) == saved);
     const auto anotherCopy = QUrl::fromLocalFile(root.filePath("chosen-name.txt"));

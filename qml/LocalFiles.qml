@@ -12,13 +12,38 @@ Popup {
     property string peerId: ""
     property string peerName: ""
     property bool openFeedbackRequested: false
-    onPageChanged: openFeedbackRequested = false
+    onPageChanged: {
+        openFeedbackRequested = false
+        bulkFeedback = ""
+        selecting = false
+        selection = []
+        bulkIds = []
+    }
     readonly property string openFeedback: openFeedbackRequested ? attachments.statusText : ""
     property var confirmDownload: null
     property string saveDownloadId: ""
     property string saveDownloadName: ""
     property var confirmDelete: null
     property var confirmUnshare: null
+    property string renameShareId: ""
+    property string renameSuffix: ""
+    property string bulkFeedback: ""
+    property bool selecting: false
+    property var selection: []
+    property var bulkIds: []
+    property bool bulkKeepCopies: false
+    readonly property bool canSelect: page === "own" || page === "downloads"
+    readonly property var selectableRows: canSelect ? (page === "own" ? transferStore.shares : transferStore.downloads) : []
+    onClosed: { selecting = false; selection = [] }
+    function toggleSelection(id, checked) {
+        selection = checked ? [...selection, id] : selection.filter(value => value !== id)
+    }
+    function askBulk(all, keepCopies) {
+        bulkFeedback = ""
+        bulkIds = selectableRows.filter(row => all || selection.includes(row.id)).map(row => row.id)
+        bulkKeepCopies = keepCopies
+        if (bulkIds.length) bulkConfirm.open()
+    }
     readonly property string currentMessage: page === "remote"
         ? (transferStore.remotePeer === peerId ? transferStore.remoteMessage : "") : transferStore.message
     readonly property bool compact: width < 500
@@ -208,9 +233,42 @@ Popup {
             text: qsTr("Nearline keeps a private copy. Deleting it here does not delete the copy in the chosen folder.")
         }
         Caption {
-            visible: !!sheet.currentMessage || !!sheet.openFeedback
-            text: sheet.openFeedback || sheet.currentMessage
+            visible: !!sheet.currentMessage || !!sheet.openFeedback || !!sheet.bulkFeedback
+            text: sheet.openFeedback || sheet.bulkFeedback || sheet.currentMessage
             Accessible.role: Accessible.StaticText
+        }
+        Flow {
+            Layout.fillWidth: true
+            Layout.preferredHeight: childrenRect.height
+            spacing: 5
+            visible: sheet.canSelect && sheet.selectableRows.length > 0
+            FileAction {
+                text: sheet.selecting ? qsTr("Cancel selection") : qsTr("Select")
+                onClicked: {
+                    sheet.selecting = !sheet.selecting
+                    sheet.selection = []
+                }
+            }
+            FileAction {
+                visible: sheet.selecting
+                text: qsTr("Select all")
+                onClicked: sheet.selection = sheet.selectableRows.map(row => row.id)
+            }
+            FileAction {
+                visible: sheet.selecting && sheet.selection.length > 0
+                text: sheet.page === "own" ? qsTr("Unshare selected") : qsTr("Delete selected")
+                onClicked: sheet.askBulk(false, false)
+            }
+            FileAction {
+                visible: sheet.selecting
+                text: sheet.page === "own" ? qsTr("Unshare all") : qsTr("Delete all files")
+                onClicked: sheet.askBulk(true, false)
+            }
+            FileAction {
+                visible: sheet.selecting && sheet.page === "downloads"
+                text: sheet.selection.length ? qsTr("Clear selected entries") : qsTr("Clear all entries")
+                onClicked: sheet.askBulk(!sheet.selection.length, true)
+            }
         }
         Caption {
             visible: fileRows.count === 0
@@ -244,7 +302,16 @@ Popup {
                     anchors.right: parent.right
                     anchors.top: parent.top
                     anchors.margins: 10
-                    Caption { text: fileRow.modelData.name; font.bold: true }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        CheckBox {
+                            visible: sheet.canSelect && sheet.selecting
+                            checked: sheet.selection.includes(fileRow.modelData.id)
+                            Accessible.name: qsTr("Select %1").arg(fileRow.modelData.name)
+                            onToggled: sheet.toggleSelection(fileRow.modelData.id, checked)
+                        }
+                        Caption { text: fileRow.modelData.name; font.bold: true }
+                    }
                     Caption {
                         color: sheet.appWindow.hint
                         text: sheet.readable(fileRow.modelData.size)
@@ -276,6 +343,21 @@ Popup {
                             }
                         }
                         FileAction {
+                            visible: sheet.page === "own" && !sheet.selecting
+                            text: qsTr("Rename shared label")
+                            onClicked: {
+                                const current = fileRow.modelData.name
+                                const extensionStart = current.lastIndexOf(".")
+                                sheet.bulkFeedback = ""
+                                sheet.renameShareId = fileRow.modelData.id
+                                sheet.renameSuffix = extensionStart > 0 ? current.slice(extensionStart) : ""
+                                renameShareField.text = extensionStart > 0 ? current.slice(0, extensionStart) : current
+                                renameShareDialog.open()
+                                renameShareField.forceActiveFocus()
+                                renameShareField.selectAll()
+                            }
+                        }
+                        FileAction {
                             visible: sheet.page === "own"
                             objectName: "removeSharedFile"
                             text: qsTr("Remove from sharing")
@@ -299,9 +381,16 @@ Popup {
                             visible: sheet.page === "downloads"
                             text: qsTr("Save as…")
                             onClicked: {
+                                if (sheet.saveDownloadId.length) return
+                                if (Qt.platform.os === "android"
+                                    && !attachments.chooseSaveDestination(fileRow.modelData.name, "download")) return
                                 sheet.saveDownloadId = fileRow.modelData.id
                                 sheet.saveDownloadName = fileRow.modelData.name
-                                downloadSaveDialog.open()
+                                if (Qt.platform.os !== "android") {
+                                    downloadSaveDialog.selectedFile = attachments.suggestedSaveUrl(
+                                        sheet.saveDownloadName, downloadSaveDialog.currentFolder)
+                                    downloadSaveDialog.open()
+                                }
                             }
                         }
                         FileAction {
@@ -330,6 +419,69 @@ Popup {
                     }
                 }
             }
+        }
+    }
+    FileConfirmation {
+        id: bulkConfirm
+        contentHeight: 84
+        title: sheet.page === "own" ? qsTr("Unshare files?") : qsTr("Remove downloads?")
+        contentItem: Label {
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            text: sheet.page === "own"
+                ? qsTr("Remove %1 item(s) from sharing? Original files will be kept.").arg(sheet.bulkIds.length)
+                : sheet.bulkKeepCopies
+                  ? qsTr("Remove %1 download entries? Files will be kept.").arg(sheet.bulkIds.length)
+                  : qsTr("Delete %1 downloaded file(s)? This cannot be undone.").arg(sheet.bulkIds.length)
+        }
+        onAccepted: {
+            const ids = sheet.bulkIds
+            for (const id of ids) {
+                if (sheet.page === "own") sheet.transferStore.removeShare(id)
+                else if (sheet.page === "downloads") sheet.transferStore.removeDownload(id, !sheet.bulkKeepCopies)
+            }
+            const remaining = sheet.selectableRows.map(row => row.id)
+            const failures = ids.filter(id => remaining.includes(id)).length
+            sheet.bulkFeedback = failures ? qsTr("Removed %1 item(s); %2 could not be removed.")
+                .arg(ids.length - failures).arg(failures) : ""
+            sheet.selection = []
+            sheet.bulkIds = []
+            sheet.selecting = false
+        }
+        onRejected: sheet.bulkIds = []
+    }
+    FileConfirmation {
+        id: renameShareDialog
+        title: qsTr("Rename shared label")
+        contentItem: ColumnLayout {
+            Caption { text: qsTr("Changes the name others see, not the original file.") }
+            RowLayout {
+                Layout.fillWidth: true
+                TextField {
+                    id: renameShareField
+                    Layout.fillWidth: true
+                    maximumLength: Math.max(1, 128 - sheet.renameSuffix.length)
+                    Accessible.name: qsTr("Shared file name")
+                }
+                Label {
+                    visible: sheet.renameSuffix.length > 0
+                    elide: Text.ElideRight
+                    Layout.maximumWidth: 120
+                    text: sheet.renameSuffix
+                }
+            }
+        }
+        onAccepted: sheet.transferStore.renameShare(sheet.renameShareId, renameShareField.text)
+        onClosed: sheet.renameShareId = ""
+    }
+    Connections {
+        target: attachments
+        function onSaveDestinationChosen(url, owner, error) {
+            if (owner !== "download") return
+            if (sheet.saveDownloadId && url.toString())
+                sheet.transferStore.saveDownloadAs(sheet.saveDownloadId, url)
+            sheet.saveDownloadId = ""
+            sheet.saveDownloadName = ""
         }
     }
     FileDialog {

@@ -72,6 +72,19 @@ class RelayHttpTests(unittest.TestCase):
     def tone(sample, count=1920):
         return base64.b64encode(struct.pack("<h", sample) * count).decode("ascii")
 
+    def test_version_and_last_seen(self):
+        self.sync(self.a, appVersion="1.4.0")
+        peer = self.sync(self.b, presenceDetails=True)["peers"][0]
+        self.assertEqual(peer["appVersion"], "1.4.0")
+        self.assertTrue(peer["online"])
+        self.assertGreater(peer["lastSeenAgoMs"], 0)
+        self.now += 20
+        peer = self.sync(self.b, presenceDetails=True)["peers"][0]
+        self.assertFalse(peer["online"])
+        self.assertGreaterEqual(peer["lastSeenAgoMs"], 20_000)
+        self.sync(self.a, appVersion="<b>spoof</b>")
+        self.assertNotIn("appVersion", self.sync(self.b, presenceDetails=True)["peers"][0])
+
     def test_health_and_private_room(self):
         self.assertEqual(self.request("GET", "/healthz"), (200, {"ok": True}))
         self.assertEqual(self.request("POST", "/v1/sync?token=redacted", {}), (404, {"error": "Not found"}))

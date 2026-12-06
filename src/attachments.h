@@ -19,6 +19,7 @@ class Attachments final : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool microphoneNeedsSettings READ microphoneNeedsSettings NOTIFY stateChanged)
     Q_PROPERTY(bool recording READ recording NOTIFY stateChanged)
+    Q_PROPERTY(bool audioCaptureBusy READ fileStageBlockedByAudio NOTIFY stateChanged)
     Q_PROPERTY(int recordingSeconds READ recordingSeconds NOTIFY stateChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY stateChanged)
     Q_PROPERTY(QVariantMap voiceDraft READ voiceDraft NOTIFY stateChanged)
@@ -64,9 +65,14 @@ public:
     }
     Q_INVOKABLE bool openInViewer(const QVariantMap &payload);
     Q_INVOKABLE bool save(const QVariantMap &payload, const QUrl &url);
+    Q_INVOKABLE QString displaySize(const QVariantMap &payload) const;
+    Q_INVOKABLE QUrl suggestedSaveUrl(const QString &name, const QUrl &folder) const;
+    Q_INVOKABLE bool chooseSaveDestination(const QString &name, const QString &owner);
 signals:
     void stateChanged();
     void playbackChanged();
+    void recordingFinalized();
+    void saveDestinationChosen(const QUrl &url, const QString &owner, const QString &error);
     void chatFilesChosen(const QList<QUrl> &urls, const QString &error);
 private:
     void notice(const QString &message, int dismissAfterMs = 0);
@@ -83,7 +89,8 @@ private:
     bool discard_ = false;
     QElapsedTimer elapsed_;
     QTimer tick_;
-    QTimer chatPickerPoll_;
+    QTimer chatPickerPoll_, savePickerPoll_;
+    QString savePickerOwner_;
     QTimer startDeadline_;
     QTimer noticeDeadline_;
     QString playbackKey_;

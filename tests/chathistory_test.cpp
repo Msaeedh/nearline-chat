@@ -144,6 +144,21 @@ int main(int argc, char **argv) {
     CHECK(b->messages().at(3).toMap().value("text") == "Queued second");
     const auto separateCopy = QDir(preferences.path()).filePath("download.txt");
     CHECK(QFile::copy(archived, separateCopy));
+    CHECK(loaded.value("_fileSize").toLongLong() == attachment.size());
+    const auto inboundId = loaded.value("messageId").toString();
+    CHECK(!a->forgetReceivedFiles(aliceId, {inboundId}));
+    CHECK(QFile::exists(archived));
+    CHECK(a->forgetReceivedFiles(bobId, {inboundId}));
+    CHECK(!QFile::exists(archived) && QFile::exists(separateCopy));
+    CHECK(a->messages().size() == 4 && a->messages().at(1).toMap().value("fileRemoved").toBool());
+    CHECK(a->messages().at(1).toMap().value("archivePath").toString().isEmpty());
+    a.reset();
+    a = std::make_unique<PeerHub>(aOpts);
+    a->selectPeer(bobId);
+    CHECK(a->messages().size() == 4 && a->messages().at(1).toMap().value("fileRemoved").toBool());
+    CHECK(a->messages().at(1).toMap().value("_fileSize").toLongLong() == attachment.size());
+    CHECK(a->messages().at(1).toMap().value("archivePath").toString().isEmpty());
+    CHECK(await([&] { return onlinePeer(*a, "Bob") == bobId; }));
     // Clearing the chat must not hide a device that Nearby still sees.
     CHECK(a->deleteSelectedChat());
     CHECK(a->selectedPeerId().isEmpty() && a->messages().isEmpty());

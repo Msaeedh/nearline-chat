@@ -9,10 +9,15 @@ import org.json.JSONArray;
 import android.content.pm.PackageManager;
 import android.provider.Settings;
 import android.content.Intent;
+import android.database.Cursor;
+import android.provider.OpenableColumns;
+import android.webkit.MimeTypeMap;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import java.util.concurrent.atomic.AtomicReference;
 import org.qtproject.qt.android.bindings.QtActivity;
 
@@ -20,12 +25,19 @@ public final class NearlineActivity extends QtActivity {
     private static final AtomicReference<String> pendingInvite = new AtomicReference<>();
     private static volatile Context application;
     private static volatile boolean nearbyMulticastRequested;
-    private WifiManager.MulticastLock nearbyMulticastLock;
+    // Owned and touched on the Android main looper, not by an Activity
+    // instance: the foreground delivery session also needs LAN discovery.
+    private static final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private static WifiManager.MulticastLock nearbyMulticastLock;
     private static final int MICROPHONE_REQUEST_CODE = 0x4E73;
     private static final int CHAT_FILE_REQUEST_CODE = 0x4E74;
     private static final AtomicBoolean chatPickerOpen = new AtomicBoolean();
     private static final AtomicReference<String> chatPickerResult = new AtomicReference<>();
     private boolean ownsChatPicker;
+    private static final int SAVE_FILE_REQUEST_CODE = 0x4E75;
+    private static final AtomicBoolean savePickerOpen = new AtomicBoolean();
+    private static final AtomicReference<String> savePickerResult = new AtomicReference<>();
+    private boolean ownsSavePicker;
     private long microphoneRequest;
     private static native void microphonePermissionResult(long request, int result);
     private static final AtomicReference<NearlineActivity> resumed = new AtomicReference<>();
@@ -63,22 +75,26 @@ public final class NearlineActivity extends QtActivity {
         updateNearbyMulticast();
     }
 
-    // Only keep the Wi-Fi multicast receive filter open while this Activity
-    // is visible and the user has Nearby enabled; normal unicast is unchanged.
     public static void setNearbyMulticastEnabled(boolean enabled) {
         nearbyMulticastRequested = enabled;
-        final NearlineActivity activity = resumed.get();
-        if (activity != null) activity.runOnUiThread(activity::updateNearbyMulticast);
+        updateNearbyMulticastSoon();
     }
 
-    private void updateNearbyMulticast() {
-        if (!nearbyMulticastRequested || resumed.get() != this || isFinishing()) {
+    static void updateNearbyMulticastSoon() {
+        mainHandler.post(NearlineActivity::updateNearbyMulticast);
+    }
+
+    private static void updateNearbyMulticast() {
+        final NearlineActivity foreground = resumed.get();
+        final Context context = application;
+        if (!nearbyMulticastRequested || context == null
+                || ((foreground == null || foreground.isFinishing()) && NearlineDeliveryService.state() != 2)) {
             releaseNearbyMulticast();
             return;
         }
         try {
             if (nearbyMulticastLock == null) {
-                final WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                final WifiManager wifi = (WifiManager) context.getSystemService(Context.WIFI_SERVICE);
                 if (wifi == null) return;
                 nearbyMulticastLock = wifi.createMulticastLock("nearline:nearby");
                 nearbyMulticastLock.setReferenceCounted(false);
@@ -90,7 +106,7 @@ public final class NearlineActivity extends QtActivity {
         }
     }
 
-    private void releaseNearbyMulticast() {
+    private static void releaseNearbyMulticast() {
         if (nearbyMulticastLock == null) return;
         try {
             if (nearbyMulticastLock.isHeld()) nearbyMulticastLock.release();
@@ -104,25 +120,26 @@ public final class NearlineActivity extends QtActivity {
     @Override
     public void onPause() {
         resumed.compareAndSet(this, null);
-        releaseNearbyMulticast();
+        updateNearbyMulticast();
         super.onPause();
     }
 
     @Override
     public void onDestroy() {
         resumed.compareAndSet(this, null);
-        releaseNearbyMulticast();
         if (microphoneRequest != 0) {
             final long request = microphoneRequest;
             microphoneRequest = 0;
             microphonePermissionResult(request, 3);
         }
         if (ownsChatPicker) finishChatPicker("[]");
+        if (ownsSavePicker) finishSavePicker("");
         if (isFinishing()) {
             NearlineHostService.stop(application);
             NearlineDeliveryService.stop(application);
             NearlineNotifications.clearCalls(application);
         }
+        updateNearbyMulticast();
         super.onDestroy();
     }
 
@@ -135,12 +152,66 @@ public final class NearlineActivity extends QtActivity {
 
     @Override
     public void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == SAVE_FILE_REQUEST_CODE) {
+            if (ownsSavePicker) {
+                Uri uri = resultCode == Activity.RESULT_OK && data != null ? data.getData() : null;
+                finishSavePicker(uri == null ? "" : "content".equals(uri.getScheme())
+                    && uri.toString().length() <= 8192 ? uri.toString() : "invalid");
+            }
+            return;
+        }
         if (requestCode == CHAT_FILE_REQUEST_CODE) {
             if (ownsChatPicker) receiveChatFiles(resultCode, data);
             return;
         }
         if (!NearlineDownloadTree.onActivityResult(this, requestCode, resultCode, data))
             super.onActivityResult(requestCode, resultCode, data);
+    }
+
+    public static String documentName(String documentUri) {
+        final Context context = application;
+        final Uri uri = Uri.parse(documentUri);
+        if (context == null || !"content".equals(uri.getScheme())) return "";
+        try (Cursor cursor = context.getContentResolver().query(uri,
+                 new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            return cursor != null && cursor.moveToFirst() && !cursor.isNull(0) ? cursor.getString(0) : "";
+        } catch (RuntimeException error) {
+            return "";
+        }
+    }
+
+    public static boolean openSavePicker(String name) {
+        final NearlineActivity activity = resumed.get();
+        if (activity == null || activity.isFinishing() || !savePickerOpen.compareAndSet(false, true)) return false;
+        savePickerResult.set(null);
+        activity.runOnUiThread(() -> {
+            activity.ownsSavePicker = true;
+            try {
+                if (activity.isFinishing() || activity.isDestroyed()) throw new IllegalStateException();
+                final int dot = name.lastIndexOf('.');
+                final String mime = dot < 0 ? null : MimeTypeMap.getSingleton().getMimeTypeFromExtension(
+                    name.substring(dot + 1).toLowerCase(java.util.Locale.ROOT));
+                activity.startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType(mime == null ? "application/octet-stream" : mime)
+                    .putExtra(Intent.EXTRA_TITLE, name)
+                    .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION), SAVE_FILE_REQUEST_CODE);
+            } catch (RuntimeException error) {
+                activity.finishSavePicker("invalid");
+            }
+        });
+        return true;
+    }
+
+    private void finishSavePicker(String result) {
+        ownsSavePicker = false;
+        savePickerResult.set(result);
+    }
+
+    public static String takeSaveSelection() {
+        String result = savePickerResult.getAndSet(null);
+        if (result != null) savePickerOpen.set(false);
+        return result;
     }
 
     public static boolean openChatFilePicker() {
@@ -224,6 +295,17 @@ public final class NearlineActivity extends QtActivity {
 
     public static String takePendingInvite() {
         return pendingInvite.getAndSet(null);
+    }
+
+    public static boolean moveNearlineTaskToBackground() {
+        final NearlineActivity activity = resumed.get();
+        if (activity == null || activity.isFinishing()) return false;
+        // A normal Back action hides the task instead of finishing the only
+        // Qt Activity that owns the live messaging session.
+        activity.runOnUiThread(() -> {
+            if (!activity.isFinishing()) activity.moveTaskToBack(true);
+        });
+        return true;
     }
 
     public static void finishNearline() {

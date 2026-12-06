@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(NearlineChat VERSION 1.3.0 LANGUAGES CXX)
+project(NearlineChat VERSION 1.4.0 LANGUAGES CXX)
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network Multimedia QuickDialogs2)
 qt_standard_project_setup(REQUIRES 6.8)
@@ -38,6 +38,7 @@ else()
 endif()
 
 qt_add_executable(NearlineChat MANUAL_FINALIZATION src/main.cpp src/preferences.h src/attachments.cpp src/attachments.h
+    src/accountclient.cpp src/accountclient.h
     src/voiceclient.cpp src/voiceclient.h src/microphoneaccess.cpp src/microphoneaccess.h src/notices.cpp src/notices.h src/invites.cpp src/invites.h
     src/devicehost.cpp src/devicehost.h src/thirdparty/qrcodegen/qrcodegen.cpp)
 target_link_libraries(NearlineChat PRIVATE nearline-network nearline-quirc Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2
@@ -122,6 +123,13 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
     set_tests_properties(nearline-qml-quit-session PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 15)
     add_test(NAME nearline-qml-window COMMAND NearlineChat --smoke)
+    add_test(NAME nearline-qml-linked-account COMMAND NearlineChat --smoke --account-ui-preview)
+    set_tests_properties(nearline-qml-linked-account PROPERTIES TIMEOUT 15
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
+
+    add_test(NAME nearline-qml-save-as COMMAND NearlineChat --smoke --save-as-preview)
+    set_tests_properties(nearline-qml-save-as PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 15)
     add_test(NAME nearline-qml-chat-layout COMMAND NearlineChat --smoke --chat-layout-preview)
     add_test(NAME nearline-qml-appearance COMMAND NearlineChat --smoke --appearance-preview)
     set_tests_properties(nearline-qml-chat-layout nearline-qml-appearance PROPERTIES
@@ -171,6 +179,22 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
     set_tests_properties(nearline-qr-invite PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 20)
     find_package(Python3 3.10 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
+        add_test(NAME nearline-account-service COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/relay/test_account_service.py")
+        set_tests_properties(nearline-account-service PROPERTIES TIMEOUT 65 ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
+        find_program(NEARLINE_OPENSSL_COMMAND openssl)
+        if(NEARLINE_OPENSSL_COMMAND)
+            add_executable(NearlineAccountClientTest tests/accountclient_test.cpp src/accountclient.cpp src/accountclient.h)
+            target_include_directories(NearlineAccountClientTest PRIVATE src)
+            target_link_libraries(NearlineAccountClientTest PRIVATE Qt6::Core Qt6::Network Qt6::Gui)
+            if(MSVC)
+                target_compile_options(NearlineAccountClientTest PRIVATE /utf-8)
+            endif()
+            add_test(NAME nearline-account-client-over-https COMMAND NearlineAccountClientTest
+                "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/account_tls_fixture.py"
+                "${CMAKE_CURRENT_SOURCE_DIR}/relay/account_service.py" "${NEARLINE_OPENSSL_COMMAND}")
+            set_tests_properties(nearline-account-client-over-https PROPERTIES TIMEOUT 90 ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
+        endif()
         add_test(NAME nearline-desktop-activation COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/desktop_activation_test.py" "$<TARGET_FILE:NearlineChat>")
         set_tests_properties(nearline-desktop-activation PROPERTIES TIMEOUT 55 SKIP_RETURN_CODE 77)

@@ -23,8 +23,12 @@ public:
     qint64 roomDiscardBefore() const;
     bool resetRoomDiscardBefore() const;
     QVariantList load(const QString &peerId) const;
+    QVariantMap loadContactMetadata(const QString &peerId) const;
+    void saveContactMetadata(const QString &peerId, const QVariantMap &metadata) const;
     bool save(const QString &peerId, const QString &name, const QVariantList &rows) const;
     bool clear(const QString &peerId) const;
+    bool forgetReceivedFiles(const QString &peerId, const QString &name, QVariantList &rows,
+                             const QStringList &ids, bool persist) const;
     bool clearContents(const QString &peerId, const QString &name, const QStringList &discarded,
                        qint64 roomCursor = -1) const;
     QStringList discardedIncoming(const QString &peerId) const;

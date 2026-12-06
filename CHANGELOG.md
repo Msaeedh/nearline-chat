@@ -1,5 +1,13 @@
 # Nearline Chat changelog
 
+## v1.4.0
+
+- Separate Nearby and Rooms Home pages, saved contact photos, activity-sorted previews, unread badges and persistent conversation pins.
+- Conversation attachment management, Unicode Save As names, file sizes, compact chat headers and one Send action for voice drafts/recording.
+- Trusted device details and background-delivery fixes on Windows and Android, without showing raw Nearby certificate fingerprints.
+- Optional HTTPS linked accounts, device approval/revocation, recipient-controlled file routing and self-transfer. See [setup and limits](docs/linked-accounts.md).
+- See the [manual release notes](docs/releases/v1.4.0.md) and [physical verification checklist](docs/mobile-testing.md).
+
 ## v1.3.0
 
 - Compact conversation layout, inline composer actions, profile photos and reaction chips, plus a left navigation drawer.

@@ -19,10 +19,39 @@ Item {
         function onExternalSharesChanged() { view.sharedFileRevision++ }
     }
     property bool showingPeople: false
+    property bool selectingPeopleChats: false
+    property var selectedPeopleChats: []
+    readonly property string roomPeerKey: "roomPeer:" + roomId + ":"
+    readonly property var sortedRoomPeers: app.sortedChats(relay.peers, roomPeerKey)
+    onShowingPeopleChanged: if (!showingPeople) {
+        selectingPeopleChats = false
+        selectedPeopleChats = []
+    }
+    function selectPeopleChat(key) {
+        const chosen = selectedPeopleChats.slice()
+        const index = chosen.indexOf(key)
+        if (index < 0) chosen.push(key)
+        else chosen.splice(index, 1)
+        selectedPeopleChats = chosen
+    }
+    function savePeoplePins(value) {
+        app.setChatPins(selectedPeopleChats, value)
+        selectedPeopleChats = []
+    }
+    function movePeoplePin(direction) {
+        if (selectedPeopleChats.length !== 1) return
+        app.moveChatPin(selectedPeopleChats[0], sortedRoomPeers.map(peer => roomPeerKey + peer.id), direction)
+    }
+
     property bool refreshArmed: false
     property string sendNotice: ""
     property string pendingRoomSend: ""
     property string voiceDraftRoom: ""
+    property string pendingVoiceSend: ""
+    readonly property bool ownsRoomVoice: !!voiceDraftRoom.length && voiceDraftRoom === roomId
+    readonly property bool recordingHere: ownsRoomVoice && attachments.recording
+    readonly property bool voicePreviewActive: attachments.playbackKey === "@draft"
+    readonly property bool roomVoiceLocked: ownsRoomVoice && (attachments.audioCaptureBusy || hasRoomVoiceDraft)
     property string fileDraftRoom: ""
     property string filePickerRoom: ""
     property var roomFiles: []
@@ -32,7 +61,7 @@ Item {
     readonly property bool canAttachRoom: visible && inRoom && !showingPeople
         && relay.state === "online" && !!relay.roomFilesSupported
     readonly property bool hasRoomFiles: fileDraftRoom === roomId && roomFiles.length > 0
-    readonly property bool mayPickRoomFiles: canAttachRoom && !hasRoomFiles && !voiceDraftRoom.length
+    readonly property bool mayPickRoomFiles: canAttachRoom && !hasRoomFiles && !roomVoiceLocked
         && !attachments.fileStageBlockedByAudio() && !filePickerRoom.length && app.messageViewingAllowed
         && !options.opened && !confirmDelete.opened
     readonly property bool roomDropTarget: visible && inRoom && !showingPeople && !app.handheld
@@ -40,7 +69,7 @@ Item {
     readonly property bool canRecordRoomVoice: inRoom && relay.state === "online"
                                              && !!relay.roomVoiceNotes && !app.voiceBusy
                                              && !hasRoomFiles && !filePickerRoom.length
-    readonly property bool hasRoomVoiceDraft: voiceDraftRoom === roomId
+    readonly property bool hasRoomVoiceDraft: ownsRoomVoice
                                                && !!(attachments.voiceDraft && attachments.voiceDraft.kind)
     property var roomDrafts: ({})
     property string visibleDraftId: ""
@@ -109,7 +138,7 @@ Item {
                 : qsTr("This room’s server does not support public room attachments.")
             return false
         }
-        if (hasRoomFiles || voiceDraftRoom.length || attachments.fileStageBlockedByAudio()) {
+        if (hasRoomFiles || roomVoiceLocked || attachments.fileStageBlockedByAudio()) {
             sendNotice = qsTr("Send or discard the current attachment before selecting more files.")
             return false
         }
@@ -153,6 +182,7 @@ Item {
         return true
     }
     function discardRoomVoice() {
+        pendingVoiceSend = ""
         if (!voiceDraftRoom.length) return
         voiceDraftRoom = ""
         if (attachments.playbackKey === "@draft") attachments.clearPlayback()
@@ -174,6 +204,36 @@ Item {
             view.pendingRoomSend = ""
             if (destination.length && destination === view.roomId)
                 view.sendNotice = qsTr("Finish composing with your keyboard, then tap Send again.")
+        }
+    }
+    function sendFromComposer() {
+        if (hasRoomFiles) {
+            sendRoomFiles()
+        } else if (recordingHere || hasRoomVoiceDraft) {
+            if (!canRecordRoomVoice || pendingVoiceSend.length) return
+            if (recordingHere) {
+                pendingVoiceSend = roomId
+                attachments.stopRecording()
+            } else {
+                sendRoomVoice()
+            }
+        } else {
+            sendText()
+        }
+    }
+    function finishPendingVoiceSend() {
+        if (!pendingVoiceSend.length) return
+        const destination = pendingVoiceSend
+        pendingVoiceSend = ""
+        if (visible && !showingPeople && destination === roomId && hasRoomVoiceDraft)
+            sendRoomVoice()
+    }
+    function sendRoomVoice() {
+        if (canRecordRoomVoice && relay.sendRoomPayload(attachments.voiceDraft)) {
+            discardRoomVoice()
+            sendNotice = ""
+        } else {
+            sendNotice = qsTr("Could not send this voice note.")
         }
     }
     function sendText() {
@@ -262,13 +322,14 @@ Item {
         surface: view.app.sidebar
         hint: !view.relay.roomFilesSupported ? qsTr("This server does not support room attachments")
             : !view.canAttachRoom ? qsTr("Reconnect to attach files")
-            : view.hasRoomFiles || view.voiceDraftRoom.length ? qsTr("Send or discard the current attachment first")
+            : view.hasRoomFiles || view.roomVoiceLocked ? qsTr("Send or discard the current attachment first")
             : qsTr("Drop up to 5 files. They won’t send until you choose Send.")
         stageFiles: urls => view.stageRoomFiles(urls, view.roomId, true)
     }
     Connections {
         target: attachments
         function onChatFilesChosen(urls, error) { view.acceptChatFiles(urls, error) }
+        function onRecordingFinalized() { view.finishPendingVoiceSend() }
     }
     FileDialog {
         id: roomFilePicker
@@ -407,7 +468,7 @@ Item {
                 objectName: "internetRoomDirectory"
                 anchors.fill: parent
                 visible: !view.inRoom
-                model: view.hub.roomList
+                model: view.app.sortedRooms
                 spacing: 7
                 clip: true
                 flickableDirection: Flickable.VerticalFlick
@@ -447,7 +508,7 @@ Item {
                             Layout.fillWidth: true
                             spacing: 2
                             Ink { text: roomCard.modelData.title || roomCard.modelData.room; Layout.fillWidth: true; font.weight: Font.DemiBold }
-                            Quiet { text: view.stateLabel(roomCard.modelData.state) + (roomCard.modelData.deviceHosted ? qsTr(" · Device host") : qsTr(" · HTTPS relay")); Layout.fillWidth: true }
+                            Quiet { text: view.app.previewChat(roomCard.modelData) || (roomCard.modelData.deviceHosted ? qsTr("Local room") : qsTr("Internet room")); maximumLineCount: 1; elide: Text.ElideRight; Layout.fillWidth: true }
                         }
                         Ink {
                             visible: roomCard.modelData.unread > 0
@@ -463,11 +524,35 @@ Item {
                 id: roomPeople
                 anchors.fill: parent
                 visible: view.inRoom && view.showingPeople
-                model: view.relay.peers
+                model: view.sortedRoomPeers
                 spacing: 6
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.vertical: ScrollBar {}
+                headerPositioning: ListView.OverlayHeader
+                header: Rectangle {
+                    width: roomPeople.width
+                    height: 45
+                    color: view.app.canvas
+                    z: 2
+                    RowLayout {
+                        anchors.fill: parent
+                        spacing: 4
+                        RoomIconAction {
+                            glyph: view.selectingPeopleChats ? "close" : "menu"
+                            Accessible.name: view.selectingPeopleChats ? qsTr("End selection") : qsTr("Select conversations")
+                            onClicked: {
+                                view.selectedPeopleChats = []
+                                view.selectingPeopleChats = !view.selectingPeopleChats
+                            }
+                        }
+                        Pill { visible: view.selectingPeopleChats; enabled: view.selectedPeopleChats.length > 0; text: qsTr("Pin"); onClicked: view.savePeoplePins(true) }
+                        Pill { visible: view.selectingPeopleChats; enabled: view.selectedPeopleChats.length > 0; text: qsTr("Unpin"); onClicked: view.savePeoplePins(false) }
+                        Pill { visible: view.selectingPeopleChats; enabled: view.selectedPeopleChats.length === 1; text: "↑"; Accessible.name: qsTr("Move selected pin up"); onClicked: view.movePeoplePin(-1) }
+                        Pill { visible: view.selectingPeopleChats; enabled: view.selectedPeopleChats.length === 1; text: "↓"; Accessible.name: qsTr("Move selected pin down"); onClicked: view.movePeoplePin(1) }
+                        Item { Layout.fillWidth: true }
+                    }
+                }
                 delegate: RowLayout {
                     id: person
                     required property var modelData
@@ -501,11 +586,49 @@ Item {
                         }
                     }
                     Pill {
+                        id: personChat
+                        readonly property string key: view.roomPeerKey + person.modelData.id
+                        readonly property bool chosen: view.selectedPeopleChats.indexOf(key) >= 0
+                        readonly property bool pinned: view.prefs.conversationPins.indexOf(key) >= 0
                         Layout.fillWidth: true
-                        text: person.modelData.name + (person.pendingSharedFile ? qsTr(" · Shared Files")
-                            : person.modelData.online ? qsTr(" · Online") : qsTr(" · Offline"))
-                        emphatic: person.pendingSharedFile
-                        onClicked: view.dmRequested(person.modelData.id)
+                        text: person.modelData.name
+                        emphatic: chosen
+                        onClicked: view.selectingPeopleChats
+                            ? view.selectPeopleChat(key) : view.dmRequested(person.modelData.id)
+                        contentItem: RowLayout {
+                            spacing: 6
+                            Ink { visible: view.selectingPeopleChats; text: personChat.chosen ? "☑" : "☐" }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 0
+                                Ink { text: personChat.text; font.weight: Font.DemiBold; Layout.fillWidth: true; color: personChat.chosen ? view.app.accentInk : view.app.ink }
+                                Quiet {
+                                    text: view.app.previewChat(person.modelData)
+                                        || (person.pendingSharedFile ? qsTr("Shared Files") : "")
+                                    visible: text.length > 0
+                                    maximumLineCount: 1
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                    color: personChat.chosen ? view.app.accentInk : view.app.hint
+                                }
+                            }
+                            Ink { visible: personChat.pinned; text: "◆"; color: personChat.chosen ? view.app.accentInk : view.app.accent }
+                            Rectangle {
+                                Layout.preferredHeight: 19
+                                Layout.preferredWidth: Math.max(19, roomPeerUnread.implicitWidth + 8)
+                                visible: person.modelData.unread > 0
+                                radius: height / 2
+                                color: personChat.chosen ? view.app.raised : view.app.accent
+                                Ink {
+                                    id: roomPeerUnread
+                                    anchors.centerIn: parent
+                                    text: person.modelData.unread > 99 ? "99+" : String(person.modelData.unread || 0)
+                                    color: personChat.chosen ? view.app.ink : view.app.accentInk
+                                    font.pixelSize: 11
+                                    Accessible.ignored: true
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -564,6 +687,14 @@ Item {
                                 wrapMode: Text.Wrap
                                 font.pixelSize: view.prefs.chatFontSize || 15
                             }
+                            Quiet {
+                                readonly property string sizeLabel: attachments.displaySize(message.modelData)
+                                visible: message.modelData.kind === "file" && (sizeLabel.length > 0 || !!message.modelData.fileRemoved)
+                                text: message.modelData.fileRemoved
+                                    ? qsTr("File removed from this device") + (sizeLabel ? " · " + sizeLabel : "")
+                                    : sizeLabel
+                                Layout.fillWidth: true
+                            }
                             RowLayout {
                                 visible: message.modelData.kind === "file"
                                 Layout.fillWidth: true
@@ -619,8 +750,10 @@ Item {
                         eligible: !message.modelData.outgoing
                                   && view.app.active && !view.showingPeople
                                   && !options.opened && !confirmDelete.opened && view.app.messageViewingAllowed
-                                  && !!view.relay.messageActivitySupported && view.relay.state === "online"
-                        onViewed: view.relay.markMessageSeen(messageId, true)
+                        onViewed: {
+                            view.relay.markHomeRead(messageId, true)
+                            if (view.relay.messageActivitySupported) view.relay.markMessageSeen(messageId, true)
+                        }
                     }
                 }
             }
@@ -673,62 +806,55 @@ Item {
             onClicked: attachments.openMicrophoneSettings()
         }
         RowLayout {
-            visible: view.inRoom && !view.showingPeople && view.voiceDraftRoom.length > 0
+            visible: view.inRoom && !view.showingPeople && (view.recordingHere || view.hasRoomVoiceDraft)
             Layout.fillWidth: true
-            Quiet {
-                Layout.fillWidth: true
-                visible: attachments.recording
-                text: qsTr("Recording · %1").arg(view.app.formattedDuration(attachments.recordingSeconds))
-            }
-            Pill {
-                visible: view.hasRoomVoiceDraft
-                text: attachments.playbackKey === "@draft" && attachments.playbackState === "playing" ? qsTr("Pause") : qsTr("Preview")
-                onClicked: attachments.play(attachments.voiceDraft)
-            }
-            Pill {
-                visible: view.voiceDraftRoom.length > 0
-                text: qsTr("Discard")
+            spacing: 3
+            RoomIconAction {
+                objectName: "discardRoomVoiceButton"
+                faceSize: 28
+                glyph: view.recordingHere ? "close" : "trash"
+                ink: view.app.discardInk
+                Accessible.name: view.recordingHere ? qsTr("Cancel recording") : qsTr("Discard voice note")
                 onClicked: view.discardRoomVoice()
             }
-            Item { Layout.fillWidth: true }
-            Pill {
+            Quiet {
+                Layout.fillWidth: true
+                text: view.recordingHere ? qsTr("Recording · %1").arg(view.app.formattedDuration(attachments.recordingSeconds))
+                    : qsTr("Voice note")
+            }
+            RoomIconAction {
                 visible: view.hasRoomVoiceDraft
-                text: qsTr("Send voice")
-                emphatic: true
-                enabled: view.canRecordRoomVoice
-                onClicked: {
-                    if (view.relay.sendRoomPayload(attachments.voiceDraft))
-                        view.discardRoomVoice()
-                    else view.sendNotice = qsTr("Could not send this voice note.")
-                }
+                faceSize: 28
+                glyph: view.voicePreviewActive && attachments.playbackState === "playing" ? "pause" : "play"
+                Accessible.name: glyph === "pause" ? qsTr("Pause voice note preview") : qsTr("Play voice note preview")
+                onClicked: attachments.play(attachments.voiceDraft)
+            }
+            RoomIconAction {
+                visible: view.hasRoomVoiceDraft && view.voicePreviewActive
+                faceSize: 28
+                glyph: "stop"
+                Accessible.name: qsTr("Stop voice note preview")
+                onClicked: attachments.clearPlayback()
             }
         }
-        ColumnLayout {
+        RowLayout {
             objectName: "roomFileDraft"
             visible: view.inRoom && !view.showingPeople && view.hasRoomFiles
             Layout.fillWidth: true
             spacing: 4
+            RoomIconAction {
+                objectName: "discardRoomFilesButton"
+                faceSize: 28
+                glyph: "trash"
+                ink: view.app.discardInk
+                Accessible.name: qsTr("Discard attachment")
+                onClicked: { view.discardRoomFiles(); view.sendNotice = "" }
+            }
             Quiet {
                 Layout.fillWidth: true
                 elide: Text.ElideRight
                 text: view.roomFiles.length === 1 ? view.roomFiles[0].name
                     : view.roomFiles.length + " files · " + view.roomFiles.map(file => file.name).join(", ")
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                Pill {
-                    objectName: "discardRoomFilesButton"
-                    text: qsTr("Discard")
-                    onClicked: { view.discardRoomFiles(); view.sendNotice = "" }
-                }
-                Item { Layout.fillWidth: true }
-                Pill {
-                    objectName: "sendRoomFilesButton"
-                    text: view.roomFiles.length === 1 ? qsTr("Send file") : qsTr("Send files")
-                    emphatic: true
-                    enabled: view.canAttachRoom && view.hasRoomFiles
-                    onClicked: view.sendRoomFiles()
-                }
             }
         }
         Quiet {
@@ -755,7 +881,7 @@ Item {
                     spacing: 0
                     RoomIconAction {
                         objectName: "chooseRoomFilesButton"
-                        visible: !!view.relay.roomFilesSupported && !view.hasRoomFiles && !view.voiceDraftRoom.length
+                        visible: !!view.relay.roomFilesSupported && !view.hasRoomFiles && !view.roomVoiceLocked
                         enabled: view.mayPickRoomFiles
                         glyph: "clip"
                         Accessible.name: qsTr("Attach up to %1 files to this room").arg(view.roomFileCountLimit)
@@ -775,7 +901,7 @@ Item {
                         selectByMouse: true
                         color: view.app.ink
                         placeholderTextColor: view.app.hint
-                        onAccepted: if (view.prefs.sendOnEnter) view.sendText()
+                        onAccepted: if (view.prefs.sendOnEnter) view.sendFromComposer()
                         onPreeditTextChanged: {
                             if (view.pendingRoomSend.length && !preeditText.length)
                                 Qt.callLater(view.finishPendingRoomSend)
@@ -785,12 +911,13 @@ Item {
                     RoomIconAction {
                         objectName: "recordRoomVoiceButton"
                         visible: !view.hasRoomVoiceDraft && !view.hasRoomFiles && !!view.relay.roomVoiceNotes
-                        enabled: view.canRecordRoomVoice || attachments.recording
-                        glyph: attachments.recording ? "stop" : "mic"
-                        Accessible.name: attachments.recording ? qsTr("Finish recording the room voice note")
+                        enabled: !view.pendingVoiceSend.length
+                            && (view.recordingHere || (view.canRecordRoomVoice && !attachments.audioCaptureBusy))
+                        glyph: view.recordingHere ? "stop" : "mic"
+                        Accessible.name: view.recordingHere ? qsTr("Finish recording the room voice note")
                                                                : qsTr("Record a room voice note")
                         onClicked: {
-                            if (attachments.recording) {
+                            if (view.recordingHere) {
                                 attachments.stopRecording()
                             } else {
                                 view.voiceDraftRoom = view.roomId
@@ -805,13 +932,17 @@ Item {
             RoomIconAction {
                 objectName: "sendRoomTextButton"
                 glyph: "send"
-                Accessible.name: qsTr("Send message")
+                Accessible.name: view.recordingHere || view.hasRoomVoiceDraft ? qsTr("Send voice note")
+                    : view.hasRoomFiles ? qsTr("Send attachment") : qsTr("Send message")
                 base: view.app.accent
                 stroke: view.app.accent
                 ink: view.app.accentInk
                 focusPolicy: view.app.handheld ? Qt.TabFocus : Qt.StrongFocus
-                enabled: input.enabled && (input.text.trim().length > 0 || input.preeditText.trim().length > 0)
-                onClicked: view.sendText()
+                enabled: !view.pendingVoiceSend.length
+                    && (view.hasRoomFiles ? view.canAttachRoom
+                        : view.recordingHere || view.hasRoomVoiceDraft ? view.canRecordRoomVoice
+                        : input.enabled && (input.text.trim().length > 0 || input.preeditText.trim().length > 0))
+                onClicked: view.sendFromComposer()
             }
         }
     }
@@ -940,6 +1071,14 @@ Item {
                 onClicked: if (view.relay.updateRoomOptions(titleField.text.trim(), descField.text.trim(),
                                                             voiceNotesOption.checked, groupCallsOption.checked))
                                options.close()
+            }
+            Pill {
+                text: qsTr("Received files")
+                Layout.fillWidth: true
+                onClicked: {
+                    options.close()
+                    view.app.openConversationFiles(true)
+                }
             }
             Pill {
                 text: qsTr("Clear chat…")

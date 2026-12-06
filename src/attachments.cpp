@@ -18,7 +18,10 @@
 #include <QSaveFile>
 #include <QDesktopServices>
 #include <QStandardPaths>
+#include <QRegularExpression>
 #include <QHash>
+#include <QLocale>
+#include <utility>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
 
@@ -43,9 +46,34 @@ QVariantMap packet(const QString &kind, const QString &name, const QByteArray &b
     return {{"kind",kind}, {"name",name}, {"data",QString::fromLatin1(bytes.toBase64())}};
 }
 QString originalName(const QUrl &url, const QString &path) {
-    auto name = QFileInfo(path).fileName();
-    if (!NearlineAttachment::validName(name)) name = url.fileName();
+    QString name;
+#ifdef Q_OS_ANDROID
+    if (url.scheme() == QStringLiteral("content")) {
+        const auto uri = QJniObject::fromString(path);
+        name = QJniObject::callStaticObjectMethod("com/saeed/nearlinechat/NearlineActivity", "documentName",
+            "(Ljava/lang/String;)Ljava/lang/String;", uri.object<jstring>()).toString();
+    }
+#endif
+    if (name.isEmpty()) name = QFileInfo(path).fileName();
+    if (!NearlineAttachment::validName(name) && url.isLocalFile()) name = url.fileName();
     return NearlineAttachment::validName(name) ? name : QStringLiteral("Attachment");
+}
+QString exportName(const QString &candidate) {
+    // Sanitize only filesystem-unsafe characters, not normal Unicode text.
+    auto name = candidate.trimmed().left(160);
+    for (auto i = name.size(); i > 0; --i) {
+        const auto c = name.at(i - 1);
+        if (QStringLiteral(R"(<>:\/"|?*)").contains(c) || c.category() == QChar::Other_Control
+            || c.category() == QChar::Separator_Line || c.category() == QChar::Separator_Paragraph)
+            name[i - 1] = '_';
+    }
+    while (name.endsWith('.') || name.endsWith(' ')) name.chop(1);
+    if (name.isEmpty() || name == QStringLiteral(".") || name == QStringLiteral(".."))
+        return QStringLiteral("Attachment");
+    static const QRegularExpression reserved(QStringLiteral("^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:[.]|$)"),
+                                             QRegularExpression::CaseInsensitiveOption);
+    if (reserved.match(name).hasMatch()) name.prepend('_');
+    return name;
 }
 QByteArray readBounded(const QString &path, qsizetype limit = NearlineAttachment::maxBytes) {
     QFile f(path);
@@ -68,6 +96,20 @@ QByteArray readBounded(const QString &path, qsizetype limit = NearlineAttachment
 
 Attachments::Attachments(QObject *parent) : QObject(parent) {
 #ifdef Q_OS_ANDROID
+    savePickerPoll_.setInterval(150);
+    connect(&savePickerPoll_, &QTimer::timeout, this, [this] {
+        const auto result = QJniObject::callStaticObjectMethod("com/saeed/nearlinechat/NearlineActivity",
+            "takeSaveSelection", "()Ljava/lang/String;");
+        if (!result.isValid()) return;
+        savePickerPoll_.stop();
+        const auto owner = std::exchange(savePickerOwner_, {});
+        const auto value = result.toString();
+        const QUrl url(value, QUrl::StrictMode);
+        if (value.isEmpty()) emit saveDestinationChosen({}, owner, {});
+        else if (url.isValid() && url.scheme() == QStringLiteral("content"))
+            emit saveDestinationChosen(url, owner, {});
+        else emit saveDestinationChosen({}, owner, tr("Could not choose a save destination."));
+    });
     chatPickerPoll_.setInterval(150);
     connect(&chatPickerPoll_, &QTimer::timeout, this, [this] {
         const auto result = QJniObject::callStaticObjectMethod(
@@ -197,6 +239,7 @@ void Attachments::startRecording() {
     }
     const auto epoch = ++permissionGeneration_;
     permissionPending_ = true;
+    emit stateChanged();
     MicrophoneAccess::request(this, [this, epoch](MicrophoneAccess::Result result) {
         if (epoch != permissionGeneration_) return;
         permissionPending_ = false;
@@ -310,10 +353,12 @@ void Attachments::completeRecording() {
     recordingDir_.reset();
     if (!NearlineAttachment::voiceContainerMatches(recordingName_, bytes)) {
         notice(discard_ ? QString{} : tr("No voice note was captured. Hold the recording a little longer."));
+        emit recordingFinalized();
         return;
     }
     voiceDraft_ = packet("voice", recordingName_, bytes);
     notice(tr("Voice note ready to send."));
+    emit recordingFinalized();
 }
 
 void Attachments::clearVoiceDraft() {
@@ -510,6 +555,37 @@ bool Attachments::openInViewer(const QVariantMap &payload) {
     const auto launched = QDesktopServices::openUrl(QUrl::fromLocalFile(source));
     notice(launched ? QString{} : tr("No app could open this file. You can still use Save as."), launched ? 0 : 4500);
     return launched;
+#endif
+}
+
+QString Attachments::displaySize(const QVariantMap &payload) const {
+    qint64 size = payload.value("size").toLongLong();
+    if (size <= 0) size = payload.value("_streamSize").toLongLong();
+    if (size <= 0) size = payload.value("_fileSize").toLongLong();
+    if (size <= 0) return {};
+    return QLocale().formattedDataSize(size, 1, QLocale::DataSizeSIFormat);
+}
+
+QUrl Attachments::suggestedSaveUrl(const QString &name, const QUrl &folder) const {
+    auto root = folder.isLocalFile() ? folder.toLocalFile() : QString{};
+    if (!QFileInfo(root).isDir()) root = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    if (!QFileInfo(root).isDir()) root = QDir::homePath();
+    return QUrl::fromLocalFile(QDir(root).filePath(exportName(name)));
+}
+
+bool Attachments::chooseSaveDestination(const QString &name, const QString &owner) {
+#ifdef Q_OS_ANDROID
+    if (owner.isEmpty() || !savePickerOwner_.isEmpty()) return false;
+    const auto title = QJniObject::fromString(exportName(name));
+    if (!QJniObject::callStaticMethod<jboolean>("com/saeed/nearlinechat/NearlineActivity",
+            "openSavePicker", "(Ljava/lang/String;)Z", title.object<jstring>())) return false;
+    savePickerOwner_ = owner;
+    savePickerPoll_.start();
+    return true;
+#else
+    Q_UNUSED(name);
+    Q_UNUSED(owner);
+    return false;
 #endif
 }
 

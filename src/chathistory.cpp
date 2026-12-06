@@ -145,6 +145,19 @@ QString ChatHistory::archiveFile(const QString &directory, const QVariantMap &ro
                                     + id + QStringLiteral(".bin"));
 }
 
+QVariantMap ChatHistory::loadContactMetadata(const QString &peerId) const {
+    if (!isUuid(peerId)) return {};
+    const auto directory = peerDir(peerId);
+    return directory.isEmpty() ? QVariantMap{} : readObject(QDir(directory).filePath(QStringLiteral("contact.json")));
+}
+
+void ChatHistory::saveContactMetadata(const QString &peerId, const QVariantMap &metadata) const {
+    if (!isUuid(peerId)) return;
+    const auto directory = peerDir(peerId);
+    if (directory.isEmpty() || !QFileInfo::exists(QDir(directory).filePath(QStringLiteral("chat.json")))) return;
+    writeObject(QDir(directory).filePath(QStringLiteral("contact.json")), metadata);
+}
+
 QVariantList ChatHistory::load(const QString &peerId) const {
     const auto directory = peerDir(peerId);
     if (directory.isEmpty()) return {};
@@ -197,6 +210,14 @@ QVariantList ChatHistory::load(const QString &peerId) const {
                 row.remove(QStringLiteral("localCopy"));
         }
         row.remove("archived");
+        if (row.value("fileRemoved").toBool()) {
+            row.remove("archivePath");
+            row.remove("localCopy");
+        }
+        if (kind == QStringLiteral("file") && !row.contains("_fileSize")) {
+            const auto path = row.value("archivePath", row.value("localCopy")).toString();
+            if (!path.isEmpty()) row["_fileSize"] = QFileInfo(path).size();
+        }
         result.push_back(row);
     }
     return result;
@@ -213,7 +234,8 @@ bool ChatHistory::save(const QString &peerId, const QString &name, const QVarian
         auto row = entry.toMap();
         if (!isUuid(row.value("messageId").toString())) continue;
         const auto path = archiveFile(directory, row);
-        if (!path.isEmpty() && QFileInfo(path).isFile()) {
+        row.remove("archived");
+        if (!row.value("fileRemoved").toBool() && !path.isEmpty() && QFileInfo(path).isFile()) {
             mediaAdded |= row.value("_newArchive").toBool();
             row["archived"] = true;
             referenced.insert(QFileInfo(path).fileName());
@@ -287,10 +309,40 @@ bool ChatHistory::clear(const QString &peerId) const {
     const auto index = dir.filePath(QStringLiteral("chat.json"));
     if (QFileInfo::exists(index) && !QFile::remove(index)) return false;
     bool ok = true;
+    const auto contact = dir.filePath(QStringLiteral("contact.json"));
+    if (QFileInfo::exists(contact) && !QFile::remove(contact)) ok = false;
     for (const auto &entry : dir.entryList({"*.bin"}, QDir::Files | QDir::NoSymLinks))
         if (!QFile::remove(dir.filePath(entry))) ok = false;
     if (ok) QDir().rmdir(directory);
     return ok;
+}
+
+bool ChatHistory::forgetReceivedFiles(const QString &peerId, const QString &name, QVariantList &rows,
+                                      const QStringList &ids, bool persist) const {
+    auto updated = rows;
+    QStringList archives;
+    for (auto &entry : updated) {
+        auto row = entry.toMap();
+        if (row.value("kind").toString() != QStringLiteral("file") || row.value("outgoing").toBool()
+            || row.value("delivery").toString() == QStringLiteral("sending")
+            || row.value("fileRemoved").toBool() || !ids.contains(row.value("messageId").toString())) continue;
+        const auto path = archiveFile(peerDir(peerId), row);
+        if (!path.isEmpty()) archives.append(path);
+        row.remove("data");
+        row.remove("localCopy");
+        row.remove("archivePath");
+        row.remove("archived");
+        row["fileRemoved"] = true;
+        entry = row;
+    }
+    if (updated == rows) return true;
+    // Commit metadata first so a removed file can never reappear after restart.
+    if (persist && !save(peerId, name, updated)) return false;
+    rows = std::move(updated);
+    bool removed = true;
+    for (const auto &path : archives)
+        if (QFileInfo::exists(path) && !QFile::remove(path)) removed = false;
+    return removed;
 }
 
 void ChatHistory::archive(const QString &peerId, QVariantMap &row) const {
@@ -304,7 +356,10 @@ void ChatHistory::archive(const QString &peerId, QVariantMap &row) const {
         if (data.isEmpty() || !writeBytes(path, data)) return;
         row["_newArchive"] = true;
     }
-    if (QFileInfo::exists(path)) row["archivePath"] = path;
+    if (QFileInfo::exists(path)) {
+        row["archivePath"] = path;
+        if (kind == QStringLiteral("file")) row["_fileSize"] = QFileInfo(path).size();
+    }
 }
 
 QString ChatHistory::outgoingAttachmentPath(const QString &peerId, const QString &id) const {

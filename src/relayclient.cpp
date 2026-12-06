@@ -1,3 +1,4 @@
+#include "conversationoverview.h"
 #include <QScopeGuard>
 #include "relayclient.h"
 #include "sharedavatar.h"
@@ -7,6 +8,8 @@
 #include "localtransfers.h"
 #include <QCryptographicHash>
 
+#include "deviceversion.h"
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QHostAddress>
 #include <QJsonArray>
@@ -154,6 +157,11 @@ bool RelayClient::connectToRelay(const QUrl &url, const QString &room, const QSt
         peer.messages = history_.load(it.key());
         peer.retainedChat = peer.messages.isEmpty();
         peer.discardedIncoming = history_.discardedIncoming(it.key());
+        const auto stored = history_.loadContactMetadata(it.key());
+        peer.avatarEncoded = stored.value("photo").toString();
+        peer.avatar = SharedAvatar::url(SharedAvatar::decode(peer.avatarEncoded));
+        peer.appVersion = DeviceVersion::validated(QJsonValue::fromVariant(stored.value("version")));
+        peer.lastSeenWallMs = qMax<qint64>(0, stored.value("lastSeen").toLongLong());
     }
     restoreQueuedAttachments();
     roomMessages_ = history_.load(QStringLiteral("@room"));
@@ -202,6 +210,9 @@ void RelayClient::disconnectRelay() {
     id_.clear();
     key_.clear();
     selected_.clear();
+    for (auto it = peers_.begin(); it != peers_.end(); ++it) {
+        if (it->online) savePeerMetadata(it.key(), *it, true);
+    }
     peers_.clear();
     resetExternalShares();
     outbox_.clear();
@@ -274,7 +285,12 @@ QVariantList RelayClient::peers() const {
     for (const auto &id : keys) {
         const auto &peer = peers_[id];
         if (!peer.roomMember && !peer.retainedChat && peer.messages.isEmpty()) continue;
-        result.push_back(QVariantMap{{"id", id}, {"name", peer.name}, {"online", peer.online}, {"photo", peer.avatar}, {"externalShares", peer.externalShares}});
+        QVariantMap row{{"id", id}, {"name", peer.name}, {"online", peer.online}, {"photo", peer.avatar},
+                        {"externalShares", peer.externalShares},
+                        {"lastSeenMs", peer.online ? qint64(0) : peer.lastSeenWallMs}, {"appVersion", peer.appVersion}};
+        const auto summary = ConversationOverview::summary(peer.messages);
+        for (auto it = summary.cbegin(); it != summary.cend(); ++it) row.insert(it.key(), it.value());
+        result.push_back(row);
     }
     return result;
 }
@@ -312,9 +328,11 @@ void RelayClient::applyState(const QString &state, const QString &notice) {
 }
 void RelayClient::clearPresence() {
     bool changed = false;
-    for (auto &peer : peers_) {
-        changed |= peer.online;
-        peer.online = false;
+    for (auto it = peers_.begin(); it != peers_.end(); ++it) {
+        if (!it->online) continue;
+        savePeerMetadata(it.key(), *it, true);
+        it->online = false;
+        changed = true;
     }
     if (changed) {
         emit peersChanged();
@@ -426,6 +444,7 @@ void RelayClient::recordRoomText(const QJsonObject &message, const QString &name
         {"senderName", name}, {"activityAuthor", outgoing ? id_ : message.value("from").toString()},
         {"delivery", outgoing ? QStringLiteral("sending") : QString()},
         {"time", QDateTime::currentDateTime().toString("HH:mm")}, {"receivedAt", QDateTime::currentMSecsSinceEpoch()}};
+    if (!outgoing) row["homeUnread"] = true;
     if ((file || voice) && outgoing) row["canCancel"] = true;
     if (voice || file) {
         row["name"] = fileName;
@@ -527,6 +546,15 @@ void RelayClient::refresh() {
     if (!poll_.isActive()) poll_.start(regularPollMs());
 }
 
+void RelayClient::savePeerMetadata(const QString &id, Peer &peer, bool force) {
+    if (!persistHistory_ || (peer.messages.isEmpty() && !peer.retainedChat)) return;
+    const auto now = QDateTime::currentMSecsSinceEpoch();
+    if (!force && peer.contactSavedWallMs && now - peer.contactSavedWallMs < 30'000) return;
+    history_.saveContactMetadata(id, {{"lastSeen", peer.lastSeenWallMs}, {"version", peer.appVersion},
+        {"photo", peer.avatarEncoded}});
+    peer.contactSavedWallMs = now;
+}
+
 bool RelayClient::deleteSelectedChat() { return removeSelectedChat(false); }
 
 bool RelayClient::clearSelectedChat() { return removeSelectedChat(true); }
@@ -583,6 +611,20 @@ bool RelayClient::clearRoomChat() {
     cancelChatOutbox(QStringLiteral("@room"));
     emit roomMessagesChanged();
     return true;
+}
+
+bool RelayClient::forgetReceivedFiles(const QString &peerId, const QStringList &ids) {
+    if (peerId == QStringLiteral("@room")) {
+        if (endpoint_.isEmpty()) return false;
+        const bool ok = history_.forgetReceivedFiles(peerId, room_, roomMessages_, ids, persistHistory_);
+        emit roomMessagesChanged();
+        return ok;
+    }
+    auto peer = peers_.find(peerId);
+    if (peer == peers_.end() || selected_ != peerId) return false;
+    const bool ok = history_.forgetReceivedFiles(peerId, peer->name, peer->messages, ids, persistHistory_);
+    emit messagesChanged();
+    return ok;
 }
 
 bool RelayClient::cancelQueuedAttachment(const QString &messageId) {
@@ -690,6 +732,22 @@ void RelayClient::setPendingCancelable(const QString &peerId, const QString &id,
     }
 }
 
+void RelayClient::markHomeRead(const QString &messageId, bool roomWide) {
+    const auto peer = peers_.find(selected_);
+    if (!isId(messageId) || (!roomWide && peer == peers_.end())) return;
+    auto &rows = roomWide ? roomMessages_ : peer->messages;
+    for (auto &entry : rows) {
+        auto row = entry.toMap();
+        if (row.value("messageId") != messageId || row.value("outgoing").toBool()) continue;
+        if (!row.remove("homeUnread")) return;
+        entry = row;
+        history_.save(roomWide ? QStringLiteral("@room") : selected_, roomWide ? room_ : peer->name, rows);
+        if (roomWide) emit roomMessagesChanged();
+        else emit peersChanged();
+        return;
+    }
+}
+
 bool RelayClient::record(const QString &peerId, const QJsonObject &message, bool outgoing) {
     auto it = peers_.find(peerId);
     if (it == peers_.end()) return false;
@@ -716,6 +774,7 @@ bool RelayClient::record(const QString &peerId, const QJsonObject &message, bool
                                   {"kind", kind}, {"name", name}, {"data", message.value("data").toString()},
                                   {"time", QDateTime::currentDateTime().toString("HH:mm")},
                                   {"receivedAt", QDateTime::currentMSecsSinceEpoch()}};
+    if (!outgoing) row["homeUnread"] = true;
     if (outgoing && (kind == QStringLiteral("file") || kind == QStringLiteral("voice")))
         row["canCancel"] = true;
     if (durable) {
@@ -729,8 +788,11 @@ bool RelayClient::record(const QString &peerId, const QJsonObject &message, bool
     if (durable && persistHistory_ && !saved) return false;
     row.remove("_newArchive");
     next.back() = row;
+    const bool firstMessage = it->messages.isEmpty();
     it->messages = std::move(next);
+    if (firstMessage) savePeerMetadata(peerId, *it, true);
     const auto senderName = it->name;
+    emit peersChanged();
     if (selected_ == peerId) emit messagesChanged();
     if (!outgoing) emit incomingMessage(senderName, kind);
     return true;
@@ -986,6 +1048,8 @@ void RelayClient::startSync() {
     sentRoomOptions_ = roomOptions_;
     if (!sentRoomOptions_.isEmpty()) content.insert("roomOptions", sentRoomOptions_);
     content.insert("photo", sharedAvatarEncoded_);
+    content.insert("appVersion", QCoreApplication::applicationVersion());
+    content.insert("presenceDetails", true);
     attachMessageActivity(content);
     const auto payload = QJsonDocument(content).toJson(QJsonDocument::Compact);
     QNetworkRequest request(endpoint_);
@@ -1191,6 +1255,10 @@ bool RelayClient::applyResponse(const QJsonObject &response, const QString &sent
     }
     // Update presence before rendering any incoming message. An offline peer may
     // be retained in session history even if it is absent from the latest roster.
+    QSet<QString> previouslyOnline;
+    for (auto it = peers_.cbegin(); it != peers_.cend(); ++it)
+        if (it->online) previouslyOnline.insert(it.key());
+    const auto observedAt = QDateTime::currentMSecsSinceEpoch();
     for (auto &peer : peers_) { peer.online = false; peer.roomMember = false; }
     for (const auto &raw : roster) {
         const auto peer = raw.toObject();
@@ -1213,16 +1281,33 @@ bool RelayClient::applyResponse(const QJsonObject &response, const QString &sent
         item.name = cleanSender(peer.value("name").toString());
         item.online = peer.value("online").toBool();
         item.roomMember = true;
+        // The authenticated Room roster is authoritative when a member
+        // changes or removes a photo. Missing roster entries retain local cache.
         const auto offeredAvatar = peer.value("photo").toString();
-        if (offeredAvatar != item.avatarEncoded) {
-            item.avatar = SharedAvatar::url(SharedAvatar::decode(offeredAvatar));
-            item.avatarEncoded = offeredAvatar.size() <= SharedAvatar::maxEncoded ? offeredAvatar : QString();
+        const auto oldVersion = item.appVersion;
+        const bool changedPhoto = offeredAvatar.size() <= SharedAvatar::maxEncoded && offeredAvatar != item.avatarEncoded;
+        if (changedPhoto) {
+            const auto jpeg = SharedAvatar::decode(offeredAvatar);
+            item.avatar = SharedAvatar::url(jpeg);
+            item.avatarEncoded = jpeg.isEmpty() ? QString{} : offeredAvatar;
         }
+        const auto version = DeviceVersion::validated(peer.value("appVersion"));
+        item.appVersion = version;
+        const auto ago = peer.value("lastSeenAgoMs").toInteger(-1);
+        // Keep the last actually observed time for legacy relays. Modern
+        // relays send a bounded duration, avoiding dependence on their clocks.
+        const bool wasOnline = previouslyOnline.remove(id);
+        if (!item.online && (!item.lastSeenWallMs || wasOnline) && ago >= 0 && ago <= 24 * 60 * 60 * 1000)
+            item.lastSeenWallMs = observedAt - ago;
+        else if (item.online)
+            item.lastSeenWallMs = observedAt;
+        savePeerMetadata(id, item, wasOnline != item.online || changedPhoto || oldVersion != item.appVersion);
 
         item.fileChunks = peer.value("fileChunks").toBool();
         item.externalShares = peer.value("externalShares").toBool();
     }
 
+    for (const auto &id : previouslyOnline) savePeerMetadata(id, peers_[id], true);
     for (const auto &raw : incoming) {
         const auto item = raw.toObject();
         const auto id = item.value("id").toString(), sender = item.value("from").toString();

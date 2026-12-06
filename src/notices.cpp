@@ -44,7 +44,7 @@ Notices::Notices(QObject *parent) : QObject(parent) {
     backgroundDelivery_ = settings_.value(QStringLiteral("notices/backgroundDelivery"), true).toBool();
     enabled_ = settings_.value(QStringLiteral("notices/enabled"), true).toBool();
 #ifdef Q_OS_ANDROID
-    systemAlerts_ = settings_.value(QStringLiteral("notices/androidSystem"), false).toBool();
+    systemAlerts_ = settings_.value(QStringLiteral("notices/androidSystem"), true).toBool();
     deliveryTimer_.setInterval(1100);
     connect(&deliveryTimer_, &QTimer::timeout, this, &Notices::updateAndroidDelivery);
     if (qGuiApp) connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState s) {
@@ -113,6 +113,15 @@ void Notices::stopBackgroundDeliveryForSession() {
 #ifdef Q_OS_ANDROID
     QJniObject::callStaticMethod<void>(kActivity, "stopDeliveryForeground", "()V");
     updateAndroidDelivery();
+#endif
+}
+
+bool Notices::moveAppToBackground() {
+#ifdef Q_OS_ANDROID
+    return backgroundDelivery_ && deliveryProfileReady_ && !deliverySessionEnded_
+        && QJniObject::callStaticMethod<jboolean>(kActivity, "moveNearlineTaskToBackground", "()Z");
+#else
+    return false;
 #endif
 }
 
@@ -209,6 +218,8 @@ void Notices::post(const QString &kind, const QString &title, const QString &bod
     emit changed();
 #ifdef Q_OS_ANDROID
     if (system && systemAlerts_) platformAlert("post", kind, roomId);
+#elif defined(Q_OS_WIN)
+    if (system) emit systemNotificationRequested(kind);
 #else
     Q_UNUSED(system);
 #endif

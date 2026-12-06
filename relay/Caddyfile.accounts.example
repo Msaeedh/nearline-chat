@@ -1,0 +1,13 @@
+# Optional configuration when running both daemons. Change the hostname.
+chat.example.com {
+    handle /account/v1/* {
+        reverse_proxy 127.0.0.1:8766
+    }
+    @nearline path /v1/sync /v1/rooms /v1/voice /healthz
+    handle @nearline {
+        reverse_proxy 127.0.0.1:8765
+    }
+    handle {
+        respond "Not found" 404
+    }
+}

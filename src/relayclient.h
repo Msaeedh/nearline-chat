@@ -84,6 +84,7 @@ public:
     Q_INVOKABLE void refresh();
     Q_INVOKABLE bool deleteSelectedChat();
     Q_INVOKABLE bool clearSelectedChat();
+    Q_INVOKABLE bool forgetReceivedFiles(const QString &peerId, const QStringList &ids);
     Q_INVOKABLE bool clearRoomChat();
     Q_INVOKABLE bool cancelQueuedAttachment(const QString &messageId);
     bool externalSharingSupported() const { return externalSharingSupported_; }
@@ -96,6 +97,7 @@ public:
     Q_INVOKABLE bool resolveExternalShare(const QString &peer, bool approve);
     Q_INVOKABLE bool withdrawExternalShare(const QString &peer);
     bool messageActivitySupported() const { return messageActivitySupported_; }
+    Q_INVOKABLE void markHomeRead(const QString &messageId, bool roomWide);
     Q_INVOKABLE bool markMessageSeen(const QString &messageId, bool roomWide);
     Q_INVOKABLE bool setMessageReaction(const QString &messageId, const QString &emoji, bool roomWide);
 
@@ -123,7 +125,8 @@ private:
         bool roomMember = false;
         bool fileChunks = false;
         bool externalShares = false;
-        QString avatarEncoded;
+        QString avatarEncoded, appVersion;
+        qint64 lastSeenWallMs = 0, contactSavedWallMs = 0;
         QUrl avatar;
         QVariantList messages;
         QStringList discardedIncoming;
@@ -137,6 +140,7 @@ private:
         QElapsedTimer age;
     };
 
+    void savePeerMetadata(const QString &id, Peer &peer, bool force = false);
     bool removeSelectedChat(bool keepConversation);
     void cancelChatOutbox(const QString &recipient);
     bool enqueue(QJsonObject message, const QString &recipient = {});

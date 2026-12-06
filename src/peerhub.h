@@ -65,10 +65,9 @@ public:
     bool localTransferPeer(const QString &peerId, const QHostAddress &source) const;
     QByteArray nearbyPinnedCertificate(const QString &peerId) const;
     bool matchesNearbyCertificate(const QString &peerId, const QSslCertificate &certificate) const;
-    Q_INVOKABLE QString nearbyFingerprint() const;
     Q_INVOKABLE bool localTransferAvailable(const QString &peerId) const;
     bool beginStreamedFile(const QString &peerId, const QString &transferId, const QString &name,
-                           bool outgoing, bool shared);
+                           bool outgoing, bool shared, qint64 size = 0);
     void finishStreamedFile(const QString &peerId, const QString &transferId, bool outgoing,
                             bool delivered, const QString &status, const QString &localCopy, bool retry = false);
     QString prepareStreamedFile(const QString &peerId, const QString &transferId, const QString &name, qint64 size);
@@ -80,9 +79,11 @@ public:
     void setSharedProfilePhoto(QByteArray jpeg);
     Q_INVOKABLE void requestProfilePhoto(const QString &peerId);
 
+    Q_INVOKABLE qint64 nearbyLastSeenMilliseconds(const QString &id) const;
     Q_INVOKABLE qint64 nearbyOnlineMilliseconds(const QString &id) const;
     Q_INVOKABLE void selectPeer(const QString &id);
     Q_INVOKABLE bool send(const QString &message);
+    Q_INVOKABLE void markHomeRead(const QString &messageId);
     Q_INVOKABLE void notifyRead(const QString &messageId);
     Q_INVOKABLE bool react(const QString &messageId, const QString &emoji);
     Q_INVOKABLE bool sendPayload(const QVariantMap &payload);
@@ -90,6 +91,7 @@ public:
     Q_INVOKABLE void refresh();
     Q_INVOKABLE bool deleteSelectedChat();
     Q_INVOKABLE bool clearSelectedChat();
+    Q_INVOKABLE bool forgetReceivedFiles(const QString &peerId, const QStringList &ids);
 
 signals:
     void activeChanged();
@@ -135,6 +137,12 @@ private:
         bool interactions = false;
         quint16 transferPort = 0;
         QByteArray avatarHash, advertisedCertificate;
+        QByteArray trustedAvatarHash, cachedAvatar;
+        QString appVersion;
+        qint64 lastSeenWallMs = 0;
+        qint64 metadataSavedAt = -1;
+        qint64 avatarRequestedAt = -1;
+        bool trustedAvatarKnown = false;
         bool securityConflict = false;
         QVariantList messages;
         QStringList discardedIncoming;
@@ -149,6 +157,9 @@ private:
     bool observePeer(const QJsonObject &announcement, const QHostAddress &sender,
                      const QHostAddress &local, quint16 discoveryPort, bool trustedRoute);
     void probeKnownPeers();
+    bool observeAuthenticatedMetadata(const QString &id, Peer &peer, const QJsonObject &metadata);
+    void savePeerMetadata(const QString &id, Peer &peer, bool force = false);
+    void refreshPeerPhotos();
     void fetchProfilePhoto(const QString &peerId, int waitBudget, bool retry);
     void probePeer(const QString &peerId, const QHostAddress &address, quint16 port,
                    const QHostAddress &source, const QString &token);
@@ -195,6 +206,7 @@ private:
     QByteArray sharedAvatar_;
     QByteArray sharedAvatarHash_;
     QSet<QString> avatarRequests_;
+    QSet<QString> avatarSubscribers_;
     QString selected_;
     QString notice_;
     bool active_ = true;

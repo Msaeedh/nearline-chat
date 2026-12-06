@@ -43,6 +43,7 @@ public:
     Q_INVOKABLE bool browse(const QString &peerId);
     Q_INVOKABLE bool addShare(const QUrl &file);
     Q_INVOKABLE bool addShares(const QList<QUrl> &files);
+    Q_INVOKABLE bool renameShare(const QString &id, const QString &requestedName);
     Q_INVOKABLE void removeShare(const QString &id);
     Q_INVOKABLE bool download(const QString &peerId, const QString &shareId, bool confirmed);
     Q_INVOKABLE void accept(const QString &id);
@@ -51,6 +52,7 @@ public:
     Q_INVOKABLE void setPaused(const QString &id, bool paused);
     Q_INVOKABLE void cancelChatOffers(const QString &peerId);
     Q_INVOKABLE void removeDownload(const QString &id, bool removeFile);
+    Q_INVOKABLE bool removeConversationCopy(const QString &peer, const QVariantMap &row);
     Q_INVOKABLE bool saveDownloadAs(const QString &id, const QUrl &destination);
     Q_INVOKABLE QUrl copyUrl(const QString &id) const;
     QString downloadLocation() const;

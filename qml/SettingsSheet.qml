@@ -1123,11 +1123,15 @@ Popup {
                             onToggled: value => sheet.alertCenter.systemAlerts = value
                         }
                         ToggleRow {
-                            visible: Qt.platform.os === "android"
+                            visible: Qt.platform.os === "android" || Qt.platform.os === "windows"
                             text: qsTr("Keep receiving in the background")
                             testName: "androidBackgroundDelivery"
                             checked: sheet.alertCenter.backgroundDelivery
                             onToggled: value => sheet.alertCenter.backgroundDelivery = value
+                        }
+                        Helper {
+                            visible: Qt.platform.os === "windows"
+                            text: qsTr("Closing the window keeps Nearline in the system tray while this is on. Use Quit Nearline to stop receiving.")
                         }
                         Helper {
                             visible: Qt.platform.os === "android"
@@ -1249,13 +1253,6 @@ Popup {
                             text: qsTr("Connection: ") + (sheet.appWindow.internetMode ? sheet.appWindow.relayLabel
                                 : sheet.appWindow.lanPaused ? qsTr("Nearby discovery paused") : qsTr("Nearby discovery active"))
                                 + (sheet.host && sheet.host.active ? (sheet.host.error ? qsTr(" · Host offline") : qsTr(" · Hosting a room")) : "")
-                        }
-                        Action {
-                            visible: typeof sheet.appWindow.openFingerprint === "function"
-                            text: qsTr("Nearby security fingerprint")
-                            objectName: "settingsOpenFingerprint"
-                            Layout.fillWidth: true
-                            onClicked: { sheet.close(); sheet.appWindow.openFingerprint() }
                         }
                         Action {
                             id: profileSharedFilesButton

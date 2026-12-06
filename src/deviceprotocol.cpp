@@ -1,4 +1,5 @@
 #include "deviceprotocol.h"
+#include "deviceversion.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -252,6 +253,7 @@ DeviceProtocol::Response DeviceProtocol::sync(const QJsonObject &body, const QSt
     member->seen = now;
     member->fileChunks = body.value("fileChunks").toBool();
     member->photo = photo;
+    member->appVersion = DeviceVersion::validated(body.value("appVersion"));
 
     QJsonArray accepted, rejected, pending, peers;
     for (auto &item : out) {
@@ -333,9 +335,11 @@ DeviceProtocol::Response DeviceProtocol::sync(const QJsonObject &body, const QSt
     }
     member->deliveredThrough = std::max(member->deliveredThrough, through);
     for (auto it = members_.cbegin(); it != members_.cend(); ++it) {
-        if (it.key() != identity)
-            peers.append(QJsonObject{{"id", it.key()}, {"name", it->name}, {"online", now - it->seen < presenceTtl},
-                {"fileChunks", it->fileChunks}, {"photo", it->photo}});
+        if (it.key() == identity) continue;
+        QJsonObject entry{{"id", it.key()}, {"name", it->name}, {"online", now - it->seen < presenceTtl},
+            {"fileChunks", it->fileChunks}, {"photo", it->photo}, {"lastSeenAgoMs", qMax<qint64>(0, now - it->seen)}};
+        if (!it->appVersion.isEmpty()) entry.insert("appVersion", it->appVersion);
+        peers.append(entry);
     }
     const int ci = callFor(identity);
     const bool inbound = ci >= 0 && !calls_.at(ci).active && calls_.at(ci).caller != identity;

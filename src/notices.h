@@ -30,6 +30,7 @@ public:
     Q_INVOKABLE void setSystemAlerts(bool value);
     Q_INVOKABLE void setBackgroundDelivery(bool value);
     Q_INVOKABLE void requestDeliveryNotifications();
+    Q_INVOKABLE bool moveAppToBackground();
     Q_INVOKABLE void openFullScreenCallSettings();
     void setDeliveryProfileReady(bool ready);
     void stopBackgroundDeliveryForSession();
@@ -45,6 +46,7 @@ public:
 signals:
     void changed();
     void enabledChanged();
+    void systemNotificationRequested(const QString &kind);
     void systemAlertsChanged();
     void androidDeliveryChanged();
 private:

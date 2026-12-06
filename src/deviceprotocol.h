@@ -33,7 +33,7 @@ private:
         qint64 dial = -100'000;
         qint64 deliveredThrough = 0;
         bool fileChunks = false;
-        QString photo;
+        QString photo, appVersion;
     };
     struct Message {
         QJsonObject value;

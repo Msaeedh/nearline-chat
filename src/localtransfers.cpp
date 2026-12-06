@@ -54,7 +54,8 @@ QString filePath(const QUrl &file) {
 QString cleanName(const QString &input) {
     QString name;
     for (const auto c : input.left(128)) {
-        if (c.category() == QChar::Other_Control || c.category() == QChar::Other_Format
+        if (c.category() == QChar::Other_Control
+            || (c.category() == QChar::Other_Format && c != QChar(0x200c) && c != QChar(0x200d))
             || c.category() == QChar::Separator_Line || c.category() == QChar::Separator_Paragraph
             || QStringLiteral("<>:\\/\"|?*").contains(c)) continue;
         name += c;
@@ -67,7 +68,12 @@ QString fileName(const QUrl &file, const QString &path) {
     QFileInfo info(path);
     auto label = info.fileName();
 #ifdef Q_OS_ANDROID
-    if (file.scheme() == QStringLiteral("content") && label.isEmpty()) label = file.fileName();
+    if (file.scheme() == QStringLiteral("content")) {
+        const auto uri = QJniObject::fromString(path);
+        const auto display = QJniObject::callStaticObjectMethod("com/saeed/nearlinechat/NearlineActivity", "documentName",
+            "(Ljava/lang/String;)Ljava/lang/String;", uri.object<jstring>()).toString();
+        if (!display.isEmpty()) label = display;
+    }
 #else
     Q_UNUSED(file);
 #endif
@@ -399,6 +405,28 @@ bool LocalTransfers::eraseShare(const QString &id) {
     }
     return false;
 }
+bool LocalTransfers::renameShare(const QString &id, const QString &requestedName) {
+    for (auto &entry : shares_) {
+        auto row = entry.toMap();
+        if (row.value("id").toString() != id) continue;
+        const auto previous = row.value("name").toString();
+        const auto lastDot = previous.lastIndexOf('.');
+        const auto extension = lastDot > 0 ? previous.mid(lastDot) : QString{};
+        const auto base = requestedName.trimmed();
+        const auto updated = base + extension;
+        if (base.isEmpty() || cleanName(updated) != updated || !NearlineAttachment::validName(updated)) {
+            notify(tr("Enter a valid shared file name."));
+            return false;
+        }
+        row["name"] = updated;
+        entry = row;
+        persist();
+        notify(tr("Shared label updated. The original file is unchanged."));
+        return true;
+    }
+    return false;
+}
+
 void LocalTransfers::removeShare(const QString &id) {
     if (!eraseShare(id)) return;
     for (auto *job : QList<Job *>(jobs_))
@@ -662,6 +690,40 @@ void LocalTransfers::removeDownload(const QString &id, bool removeFile) {
         return;
     }
 }
+bool LocalTransfers::removeConversationCopy(const QString &peer, const QVariantMap &row) {
+    if (row.value("outgoing").toBool() || row.value("kind").toString() != QStringLiteral("file")
+        || row.value("peerId").toString() != peer || !row.value("streamed").toBool()) return false;
+    const auto path = QDir::cleanPath(row.value("localCopy").toString());
+    const auto root = QFileInfo(directory_).canonicalFilePath();
+    if (root.isEmpty() || !QDir::isAbsolutePath(path)) return true;
+    // Do not touch copies in a user-selected folder; only the private app-managed directory.
+    const auto parts = QDir(root).relativeFilePath(path).split('/');
+    if (parts.size() != 2 || !isId(parts[0]) || !parts[1].startsWith(QStringLiteral("Nearline-"))) return true;
+    const auto folder = QDir(root).filePath(parts[0]);
+    const QFileInfo dir(folder), file(path);
+    if (!file.exists() && !file.isSymLink()) return true;
+    if (dir.isSymLink() || file.isSymLink() || !file.isFile()
+        || QDir::cleanPath(dir.canonicalFilePath()) != QDir::cleanPath(folder)
+        || file.canonicalFilePath() != path) return false;
+    const auto id = parts[0];
+    const auto saved = std::find_if(downloads_.cbegin(), downloads_.cend(), [&](const QVariant &entry) {
+        return entry.toMap().value("id").toString() == id;
+    });
+    if (saved != downloads_.cend()) {
+        const auto record = saved->toMap();
+        if (storedFile(id) != path || (record.contains("peer") && record.value("peer").toString() != peer)
+            || (record.contains("transfer") && record.value("transfer") != row.value("messageId"))) return false;
+        removeDownload(id, true);
+        return !QFileInfo::exists(path);
+    }
+    // History may outlive the general Downloads index. The locally generated
+    // path is still strictly under the app-owned directory.
+    if (parts[1] != QStringLiteral("Nearline-") + cleanName(row.value("name").toString())
+        || !QFile::remove(path)) return false;
+    QDir(root).rmdir(id);
+    return true;
+}
+
 QVariantList LocalTransfers::tasks() const {
     QVariantList list;
     for (auto *job : jobs_) {
@@ -756,7 +818,7 @@ bool LocalTransfers::start(const QString &peer, const QString &operation, const 
     const auto status = operation == "list" ? tr("Loading shared files...") : tr("Transfer requested");
     if (operation != "offer" && peer == remotePeer_) remoteMessage_ = status;
     if ((operation == "offer" || operation == "get")
-        && !hub_->beginStreamedFile(peer, job->id, name, operation == "offer", operation == "get")
+        && !hub_->beginStreamedFile(peer, job->id, name, operation == "offer", operation == "get", size)
         && job->queuedOffer) {
         finish(job, tr("Could not update the offline outbox."), true);
         return false;
@@ -1110,7 +1172,7 @@ void LocalTransfers::advance(Job *job) {
                     return;
                 }
                 job->stage = Job::Send;
-                hub_->beginStreamedFile(job->peer, job->id, job->name, true, true);
+                hub_->beginStreamedFile(job->peer, job->id, job->name, true, true, job->size);
                 updatePause(job);
                 return;
             }
@@ -1129,7 +1191,7 @@ void LocalTransfers::advance(Job *job) {
                 return;
             }
             job->stage = Job::WaitApproval;
-            hub_->beginStreamedFile(job->peer, job->id, job->name, false, false);
+            hub_->beginStreamedFile(job->peer, job->id, job->name, false, false, job->size);
             if (job->size > approvalLimit) {
                 job->timer->start(115000);
                 emit changed();
@@ -1156,7 +1218,7 @@ void LocalTransfers::advance(Job *job) {
     if (downloads_.size() == 250) downloads_.removeLast();
     QVariantMap saved{{"id", job->copyId}, {"name", job->name}, {"size", job->size},
                       {"date", QDateTime::currentDateTime().toString(Qt::ISODate)}, {"root", job->destinationRoot}};
-    if (!job->client && job->operation == QStringLiteral("offer")) {
+    if (job->operation == QStringLiteral("offer") || job->operation == QStringLiteral("get")) {
         saved["transfer"] = job->id;
         saved["peer"] = job->peer;
     }

@@ -12,6 +12,8 @@
 #include <QNetworkProxy>
 #include <QSettings>
 #include <QTemporaryDir>
+#include <QStandardPaths>
+#include <QDir>
 #include <QThread>
 #include <QTimer>
 #include <QUdpSocket>
@@ -199,12 +201,70 @@ int missingDeliveryAcknowledgement() {
     CHECK(until([&] { return message(alice, 0).value("delivery") == "sent"; }));
     CHECK(alice.statusText().startsWith("Encrypted direct chat") && alice.messages().size() == 1);
     CHECK(details(alice, id).value("connectionStatus") == "direct");
-    const auto pin = details(alice, id).value("fingerprint");
-    CHECK(!pin.toString().isEmpty());
+    CHECK(!details(alice, id).contains("fingerprint"));
+    CHECK(alice.nearbyPinnedCertificate(id) == expectedPin);
     advertised = QByteArray(32, 'w');
     CHECK(until([&] { return details(alice, id).value("connectionStatus") == "identity-changed"; }));
-    CHECK(details(alice, id).value("fingerprint") == pin && alice.nearbyPinnedCertificate(id) == expectedPin);
+    CHECK(!details(alice, id).contains("fingerprint") && alice.nearbyPinnedCertificate(id) == expectedPin);
     std::cout << "Online peer without acknowledgement stays queued with a diagnostic; valid retry clears it\n";
+    return 0;
+}
+
+int contactMetadataPersists() {
+    // Separate profile identity/cache from the test's main instance.
+    const auto testName = QCoreApplication::applicationName();
+    QCoreApplication::setApplicationName(QStringLiteral("Nearline-contact-") + QUuid::createUuid().toString(QUuid::WithoutBraces));
+    const auto cache = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    QUdpSocket left, right;
+    CHECK(left.bind(QHostAddress::LocalHost, 0, QUdpSocket::DontShareAddress));
+    CHECK(right.bind(QHostAddress::LocalHost, 0, QUdpSocket::DontShareAddress));
+    PeerHub::DiscoveryOptions x, y;
+    x.bindPort = left.localPort();
+    y.bindPort = right.localPort();
+    x.loopbackTargets = {y.bindPort};
+    y.loopbackTargets = {x.bindPort};
+    x.heartbeatMs = y.heartbeatMs = 90;
+    x.expiryMs = y.expiryMs = 750;
+    y.savePreferences = y.saveHistory = false;
+    left.close();
+    right.close();
+    auto alice = std::make_unique<PeerHub>(x);
+    PeerHub bob(y);
+    alice->setDisplayName("Alice");
+    bob.setDisplayName("Bob (persistent)");
+    QImage first(80, 80, QImage::Format_RGB32);
+    first.fill(QColor("#115594"));
+    const auto original = SharedAvatar::encode(first);
+    CHECK(!original.isEmpty());
+    bob.setSharedProfilePhoto(original);
+    const auto bid = bob.localTransferIdentity();
+    CHECK(until([&] { return details(*alice, bid).value("photo").toUrl() == SharedAvatar::url(original); }));
+    alice->selectPeer(bid);
+    CHECK(alice->send("Persist the contact details with this chat"));
+    CHECK(until([&] { return message(*alice, 0).value("delivery") == "sent"; }));
+    const auto firstSeen = alice->nearbyLastSeenMilliseconds(bid);
+    CHECK(firstSeen > 0);
+    bob.setActive(false);
+    CHECK(until([&] { return details(*alice, bid).value("connectionStatus") == "offline"; }));
+    alice.reset();
+    alice = std::make_unique<PeerHub>(x);
+    CHECK(details(*alice, bid).value("photo").toUrl() == SharedAvatar::url(original));
+    CHECK(details(*alice, bid).value("appVersion") == "1.4.0");
+    CHECK(alice->nearbyLastSeenMilliseconds(bid) >= firstSeen);
+    CHECK(!details(*alice, bid).value("online").toBool());
+    first.fill(QColor("#bc4166"));
+    const auto replacement = SharedAvatar::encode(first);
+    bob.setSharedProfilePhoto(replacement);
+    bob.setActive(true);
+    CHECK(until([&] { return details(*alice, bid).value("photo").toUrl() == SharedAvatar::url(replacement); }));
+    bob.setSharedProfilePhoto({});
+    CHECK(until([&] { return details(*alice, bid).value("photo").toUrl().isEmpty(); }));
+    alice->selectPeer(bid);
+    CHECK(alice->deleteSelectedChat());
+    alice.reset();
+    QSettings().clear();
+    QDir(cache).removeRecursively();
+    QCoreApplication::setApplicationName(testName);
     return 0;
 }
 
@@ -213,6 +273,7 @@ int missingDeliveryAcknowledgement() {
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     app.setApplicationName("Nearline Chat Test");
+    app.setApplicationVersion("1.4.0");
     app.setOrganizationName("Nearline Test");
     QTemporaryDir preferences;
     CHECK(preferences.isValid());
@@ -222,6 +283,11 @@ int main(int argc, char **argv) {
     if (app.arguments().contains("--resume-no-discovery")) {
         const auto resumed = resumeWithoutDiscovery();
         return resumed ? resumed : missingDeliveryAcknowledgement();
+    }
+
+    if (!app.arguments().contains("--broadcast") && !app.arguments().contains("--one-way-beacon")) {
+        const auto persistent = contactMetadataPersists();
+        if (persistent) return persistent;
     }
 
     PeerHub::DiscoveryOptions aSettings, bSettings;
@@ -276,6 +342,10 @@ int main(int argc, char **argv) {
     const QString bId = peerId(a, "بهرام");
     CHECK(details(a, bId).value("deviceType") == "desktop");
     CHECK(details(*b, aId).value("deviceType") == "desktop");
+    CHECK(until([&] { return details(a, bId).value("appVersion") == "1.4.0"
+        && details(*b, aId).value("appVersion") == "1.4.0"; }));
+    CHECK(a.nearbyLastSeenMilliseconds(bId) > 0 && b->nearbyLastSeenMilliseconds(aId) > 0);
+    CHECK(!details(a, bId).contains("fingerprint"));
     if (!runBroadcast) CHECK(details(a, bId).value("lanAddress") == "127.0.0.1");
     QImage testPortrait(180, 180, QImage::Format_RGB32);
     testPortrait.fill(QColor("#116688"));
@@ -294,10 +364,12 @@ int main(int argc, char **argv) {
     a.requestProfilePhoto(bId);
     CHECK(until([&] { return photoReplies == 2; }));
     CHECK(photo == SharedAvatar::url(jpeg));
+    CHECK(details(a, bId).value("photo").toUrl() == SharedAvatar::url(jpeg));
     b->setSharedProfilePhoto({});
     CHECK(until([&] { return !a.peers().first().toMap().value("hasPhoto").toBool(); }));
     a.requestProfilePhoto(bId);
     CHECK(photoReplies == 3 && photo.isEmpty());
+    CHECK(details(a, bId).value("photo").toUrl().isEmpty());
     CHECK(!a.send("no peer selected"));
     a.selectPeer(bId);
     b->selectPeer(aId);
@@ -307,6 +379,13 @@ int main(int argc, char **argv) {
         && message(*b, 0).value("text").toString() == "Hello from Alice 🖐"; }));
     CHECK(message(a, 0).value("outgoing").toBool());
     CHECK(!message(*b, 0).value("outgoing").toBool());
+    CHECK(details(a, bId).value("lastActivity").toLongLong() > 0);
+    CHECK(details(a, bId).value("lastText") == QStringLiteral("Hello from Alice 🖐"));
+    CHECK(details(a, bId).value("unread").toInt() == 0);
+    CHECK(details(*b, aId).value("unread").toInt() == 1);
+    b->markHomeRead(message(*b, 0).value("messageId").toString());
+    CHECK(details(*b, aId).value("unread").toInt() == 0);
+
     if (!runBroadcast) {
         // Simulate a sender retrying an already accepted message after losing
         // its acknowledgement: return a fresh ACK without adding another row.

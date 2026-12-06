@@ -1,3 +1,4 @@
+#include "conversationoverview.h"
 #include "roomhub.h"
 #include "privatehost.h"
 #include "transportsecurity.h"
@@ -39,6 +40,7 @@ QVariantList RoomHub::roomList() const {
     list.reserve(rooms_.size());
     for (const auto &room : rooms_) {
         if (!room.verified) continue;
+        const auto summary = ConversationOverview::summary(room.client->roomMessages());
         list.append(QVariantMap{
             {QStringLiteral("id"), room.id}, {QStringLiteral("room"), room.name},
             {QStringLiteral("address"), room.base.toString(QUrl::FullyEncoded)},
@@ -48,6 +50,10 @@ QVariantList RoomHub::roomList() const {
             {QStringLiteral("description"), room.client->roomDescription()},
             {QStringLiteral("active"), room.client == selected_},
             {QStringLiteral("unread"), room.unread},
+            {QStringLiteral("homeUnread"), summary.value("unread")},
+            {QStringLiteral("lastActivity"), summary.value("lastActivity")},
+            {QStringLiteral("lastKind"), summary.value("lastKind")},
+            {QStringLiteral("lastText"), summary.value("lastText")},
         });
     }
     return list;
@@ -202,6 +208,7 @@ bool RoomHub::joinRemembering(const QUrl &url, const QString &room, const QStrin
         emit roomListChanged();
         emit connectionChanged(id, room, client->state());
     });
+    connect(client, &RelayClient::roomMessagesChanged, this, &RoomHub::roomListChanged);
     connect(client, &RelayClient::incomingMessage, this, [this, client, id, room](
                 const QString &senderName, const QString &kind) {
         if (pendingJoinId_ == id) return;

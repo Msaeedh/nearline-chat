@@ -8,6 +8,7 @@ The **Package Nearline Chat** workflow builds both platforms. A manual run build
 2. Keep the same version in `CMakeLists.txt` and [release-version.txt](release-version.txt). Verify the Windows regression and portable startup checks and the exact Android APK install-and-launch check.
 3. To authorize a stable release on push, explicitly set `publish-version.txt` to match the new release version. Publication then uses the tested bytes at the verified build commit and refuses to replace an existing release. Check both SHA-256 files, include exact download and pipeline links, and preserve older tags and assets. The Android package is debug-signed; do not describe it as permanently signed or promise in-place upgrades.
 4. To publish an explicitly prerelease build on push, select the [preview channel](release-channel.txt) and bump the CMake and release version together. The workflow requires the handwritten note and attaches it as written.
+5. After a successful release, open a fresh GitHub issue for the next update's requests (or use the dedicated issue already created for the next update). Link it in the handoff alongside the exact downloads and build run. Keep unshipped work open rather than marking it done in the release issue.
 
 ## Windows x64 portable ZIP
 
