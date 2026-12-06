@@ -25,7 +25,8 @@ $accountTestOptions = @()
 if (Test-Path $opensslCommand) { $accountTestOptions += "-DNEARLINE_OPENSSL_COMMAND=$opensslCommand" }
 & cmake -S $root -B $build -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_PREFIX_PATH=$qt" "-DOPENSSL_ROOT_DIR=$ssl" -DOPENSSL_USE_STATIC_LIBS=OFF -DBUILD_TESTING=ON @accountTestOptions
 if ($LASTEXITCODE) { throw 'Configure failed' }
-& cmake --build $build --config Release --target NearlineChat NearlineLocalTransfersTest NearlinePeerTest NearlineChatHistoryTest NearlineDeviceProtocolTest NearlineDeviceHostTest NearlineInvitesTest NearlineReactionPickerTest NearlineChatScrollTest NearlineVoiceTest NearlineRelayTest NearlineDeliveryPreferenceTest --parallel
+# Build the app and every configured test target, so additions are never omitted.
+& cmake --build $build --config Release --parallel
 if ($LASTEXITCODE) { throw 'Build failed' }
 $testPath = $env:PATH
 $testStderr = $env:QT_FORCE_STDERR_LOGGING
