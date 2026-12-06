@@ -1311,45 +1311,90 @@ void PeerHub::requestProfilePhoto(const QString &peerId) {
         emit profilePhotoReady(peerId, {});
         return;
     }
-    auto *socket = NearlineSecurity::newDirectSocket(this, nearbyPinnedCertificate(peerId));
-    if (!socket) { emit profilePhotoReady(peerId, {}); return; }
     avatarRequests_.insert(peerId);
+    fetchProfilePhoto(peerId, 40, true);
+}
+
+void PeerHub::fetchProfilePhoto(const QString &peerId, int waitBudget, bool retry) {
+    if (!avatarRequests_.contains(peerId)) return;
+    const auto complete = [this, peerId](const QUrl &photo) {
+        if (avatarRequests_.remove(peerId)) emit profilePhotoReady(peerId, photo);
+    };
+    const auto peer = peers_.constFind(peerId);
+    if (!active_ || peer == peers_.cend() || !peer->online || peer->avatarHash.isEmpty()
+        || peer->securityConflict || peer->advertisedCertificate.isEmpty()
+        || !localAddress(peer->address)) { complete({}); return; }
+
+    // Seeing an avatar announcement does not mean the two-way TLS proof has
+    // finished. Wait for the authenticated route, never fetch from the beacon alone.
+    if (!routeReady(*peer) || nearbyPinnedCertificate(peerId).isEmpty()) {
+        if (waitBudget <= 0) { complete({}); return; }
+        probeKnownPeers();
+        QTimer::singleShot(90, this, [this, peerId, waitBudget, retry] {
+            fetchProfilePhoto(peerId, waitBudget - 1, retry);
+        });
+        return;
+    }
+
+    auto *socket = NearlineSecurity::newDirectSocket(this, nearbyPinnedCertificate(peerId));
+    if (!socket) { complete({}); return; }
     socket->setReadBufferSize(SharedAvatar::maxEncoded + 1024);
-    const auto messageId = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    const auto finish = [this, socket, peerId](const QUrl &photo) {
-        if (!avatarRequests_.remove(peerId)) return;
+    const auto messageId = newId();
+    const auto finished = std::make_shared<bool>(false);
+    const auto finish = [this, socket, peerId, finished, retry, complete](const QUrl &photo, bool transient = false) {
+        if (std::exchange(*finished, true)) return;
+        const bool mayRetry = transient && retry && !socket->property("nearlineTlsRejected").toBool();
         socket->disconnect(this);
         socket->abort();
         socket->deleteLater();
-        emit profilePhotoReady(peerId, photo);
+        if (mayRetry) {
+            QTimer::singleShot(120, this, [this, peerId] { fetchProfilePhoto(peerId, 20, false); });
+        } else {
+            complete(photo);
+        }
     };
-    QObject::connect(socket, &QSslSocket::encrypted, this, [this, socket, peerId, messageId] {
-        if (!socket->property("nearlineTlsVerified").toBool()) return;
-        socket->write(frame(QJsonObject{{"protocol", kProtocol}, {"type", "avatar-request"},
-            {"from", id_}, {"to", peerId}, {"messageId", messageId}, {"fromToken", probeToken_}}));
+    connect(socket, &QSslSocket::encrypted, this, [this, socket, peerId, messageId, finish] {
+        if (!socket->property("nearlineTlsVerified").toBool()) { finish({}); return; }
+        const auto bytes = frame(QJsonObject{{"protocol", kProtocol}, {"type", "avatar-request"},
+            {"from", id_}, {"to", peerId}, {"messageId", messageId}, {"fromToken", probeToken_}});
+        if (socket->write(bytes) != bytes.size()) finish({}, true);
     });
-    QObject::connect(socket, &QTcpSocket::readyRead, this,
-        [this, socket, peerId, messageId, finish, pending = QByteArray{}]() mutable {
-        const auto state = readFrame(socket, pending, SharedAvatar::maxEncoded + 1023);
+    const auto pending = std::make_shared<QByteArray>();
+    const auto consume = [this, socket, peerId, messageId, finish, pending, finished] {
+        if (*finished) return;
+        const auto state = readFrame(socket, *pending, SharedAvatar::maxEncoded + 1023);
         if (state == FrameStatus::Pending) return;
         if (state != FrameStatus::Ready) { finish({}); return; }
-        const auto avatar = decode(pending.chopped(1), SharedAvatar::maxEncoded + 1023);
+        const auto avatar = decode(pending->chopped(1), SharedAvatar::maxEncoded + 1023);
         if (avatar.value("protocol").toString() != kProtocol || avatar.value("type").toString() != "avatar-response"
             || avatar.value("from").toString() != peerId || avatar.value("to").toString() != id_
             || avatar.value("messageId").toString() != messageId) { finish({}); return; }
         const auto jpeg = SharedAvatar::decode(avatar.value("image").toString());
-        const auto peer = peers_.constFind(peerId);
-        if (peer == peers_.cend() || peer->avatarHash.isEmpty()
-            || QCryptographicHash::hash(jpeg, QCryptographicHash::Sha256).first(16).toHex() != peer->avatarHash) {
+        const auto current = peers_.constFind(peerId);
+        if (current == peers_.cend() || current->avatarHash.isEmpty()
+            || QCryptographicHash::hash(jpeg, QCryptographicHash::Sha256).first(16).toHex() != current->avatarHash) {
             finish({});
             return;
         }
         finish(SharedAvatar::url(jpeg));
+    };
+    const auto closed = [socket, consume, finish] {
+        if (socket->bytesAvailable()) consume();
+        finish({}, true);
+    };
+    connect(socket, &QTcpSocket::readyRead, this, consume);
+    connect(socket, &QTcpSocket::disconnected, this, closed);
+    connect(socket, &QTcpSocket::errorOccurred, this, [closed](QAbstractSocket::SocketError error) {
+        // On Winsock a normal TLS close can precede the last readyRead.
+        if (error != QAbstractSocket::RemoteHostClosedError) closed();
     });
-    QObject::connect(socket, &QTcpSocket::disconnected, this, [finish] { finish({}); });
-    QObject::connect(socket, &QTcpSocket::errorOccurred, this, [finish](QAbstractSocket::SocketError) { finish({}); });
-    QTimer::singleShot(4500, socket, [finish] { finish({}); });
-    socket->connectToHostEncrypted(peer->address.toString(), peer->port);
+    QTimer::singleShot(4500, socket, [finish] { finish({}, true); });
+    const auto address = peer->address;
+    if (!NearlineSecurity::bindDirectSource(socket, linkSource(address, 0, peer->localRoutes.value(address)))) {
+        finish({}, true);
+        return;
+    }
+    socket->connectToHostEncrypted(address.toString(), peer->port);
 }
 
 void PeerHub::receiveConnections() {

@@ -149,6 +149,7 @@ private:
     bool observePeer(const QJsonObject &announcement, const QHostAddress &sender,
                      const QHostAddress &local, quint16 discoveryPort, bool trustedRoute);
     void probeKnownPeers();
+    void fetchProfilePhoto(const QString &peerId, int waitBudget, bool retry);
     void probePeer(const QString &peerId, const QHostAddress &address, quint16 port,
                    const QHostAddress &source, const QString &token);
     bool routeReady(const Peer &peer) const;
