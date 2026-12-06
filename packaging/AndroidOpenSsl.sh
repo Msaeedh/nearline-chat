@@ -22,6 +22,9 @@ export PATH="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
 ./Configure android-arm64 -D__ANDROID_API__=28 shared no-tests \
     -Wl,-z,max-page-size=16384
 make -j"${NEARLINE_OPENSSL_JOBS:-2}" build_libs
+mkdir -p "$out/include"
+cp -R include/openssl "$out/include/"
+test -f "$out/include/openssl/configuration.h"
 cp "libcrypto.so" "$out/libcrypto_3.so"
 cp "libssl.so" "$out/libssl_3.so"
 patchelf --set-soname libcrypto_3.so "$out/libcrypto_3.so"

@@ -11,7 +11,7 @@ The **Package Nearline Chat** workflow builds both platforms. A manual run build
 
 ## Windows x64 portable ZIP
 
-Uses Qt 6.8.3 for MSVC 2022 (including Qt Multimedia) and Visual Studio 2022's x64 Build Tools. To build locally, set `QT_ROOT_DIR` to the Qt kit (for example `C:\Qt\6.8.3\msvc2022_64`) and run:
+Uses Qt 6.8.3 for MSVC 2022 (including Qt Multimedia) and Visual Studio 2022's x64 Build Tools. The build also needs an x64 OpenSSL 3 SDK with headers, import libraries, and DLLs. Set `NEARLINE_WINDOWS_OPENSSL_DIR` if it is not installed at `C:\Program Files\OpenSSL`. To build locally, set `QT_ROOT_DIR` to the Qt kit (for example `C:\Qt\6.8.3\msvc2022_64`) and run:
 
 ```powershell
 ./packaging/WindowsPortable.ps1 -Version v1.0.0

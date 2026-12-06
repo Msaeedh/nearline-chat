@@ -47,7 +47,7 @@ Popup {
 
     function previewInvite(candidate) {
         if (!candidate.length) {
-            feedback = "No valid Nearline invite was found. Try a clear photo of the whole code."
+            feedback = qsTr("No valid Nearline invite was found. Try a clear photo of the whole code.")
             return
         }
         showCamera = false
@@ -62,7 +62,7 @@ Popup {
                 && Qt.application.state === Qt.ApplicationActive && !qrFile.visible
         onErrorOccurred: function(error, message) {
             sheet.showCamera = false
-            sheet.feedback = "Camera unavailable. You can choose a QR image instead."
+            sheet.feedback = qsTr("Camera unavailable. You can choose a QR image instead.")
         }
     }
     CaptureSession {
@@ -80,7 +80,7 @@ Popup {
                 sheet.showCamera = true
                 sheet.feedback = ""
             } else {
-                sheet.feedback = "Camera access is off. Allow it in system settings or choose a QR image."
+                sheet.feedback = qsTr("Camera access is off. Allow it in system settings or choose a QR image.")
             }
         }
         function onScannerInviteDecoded(value) {
@@ -91,9 +91,9 @@ Popup {
     FileDialog {
         id: qrFile
         objectName: "openInviteQrImageDialog"
-        title: "Choose an invite QR image"
+        title: qsTr("Choose an invite QR image")
         fileMode: FileDialog.OpenFile
-        nameFilters: ["Images (*.jpg *.jpeg *.png)"]
+        nameFilters: [qsTr("Images (*.jpg *.jpeg *.png)")]
         onAccepted: sheet.previewInvite(sheet.inviteTools.decodeQrFile(selectedFile))
     }
 
@@ -105,20 +105,22 @@ Popup {
     }
 
     contentItem: ColumnLayout {
+        LayoutMirroring.enabled: !!sheet.appWindow.rtl
+        LayoutMirroring.childrenInherit: true
         spacing: 10
         RowLayout {
             Layout.fillWidth: true
             Label {
-                text: "Scan room QR"
+                text: qsTr("Scan room QR")
                 color: sheet.appWindow.ink
                 font.pixelSize: 24
                 font.weight: Font.DemiBold
                 Layout.fillWidth: true
             }
-            ScannerAction { text: "Cancel"; onClicked: sheet.close() }
+            ScannerAction { text: qsTr("Cancel"); onClicked: sheet.close() }
         }
         Label {
-            text: "Point the camera at a private Nearline QR code, or pick an image. You’ll review the room before joining."
+            text: qsTr("Point the camera at a private Nearline QR code, or pick an image. You’ll review the room before joining.")
             wrapMode: Text.WordWrap
             color: sheet.appWindow.hint
             Layout.fillWidth: true
@@ -153,7 +155,7 @@ Popup {
                 anchors.centerIn: parent
                 width: Math.max(0, parent.width - 20)
                 horizontalAlignment: Text.AlignHCenter
-                text: sheet.cameraAvailable ? "Camera is off" : "No camera found"
+                text: sheet.cameraAvailable ? qsTr("Camera is off") : qsTr("No camera found")
                 color: sheet.appWindow.hint
             }
         }
@@ -170,7 +172,7 @@ Popup {
                 objectName: "startInviteScannerCamera"
                 visible: sheet.cameraAvailable
                 Layout.fillWidth: true
-                text: sheet.showCamera ? "Stop camera" : "Start camera"
+                text: sheet.showCamera ? qsTr("Stop camera") : qsTr("Start camera")
                 enabled: !sheet.requesting
                 onClicked: {
                     if (sheet.showCamera) {
@@ -182,7 +184,7 @@ Popup {
             ScannerAction {
                 objectName: "chooseInviteQrImage"
                 Layout.fillWidth: true
-                text: "Choose QR image"
+                text: qsTr("Choose QR image")
                 base: sheet.appWindow.accent
                 ink: sheet.appWindow.accentInk
                 filled: true

@@ -2,6 +2,10 @@ package com.saeed.nearlinechat;
 
 import android.Manifest;
 import android.content.Context;
+import android.content.ClipData;
+import android.app.Activity;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.json.JSONArray;
 import android.content.pm.PackageManager;
 import android.provider.Settings;
 import android.content.Intent;
@@ -18,6 +22,10 @@ public final class NearlineActivity extends QtActivity {
     private static volatile boolean nearbyMulticastRequested;
     private WifiManager.MulticastLock nearbyMulticastLock;
     private static final int MICROPHONE_REQUEST_CODE = 0x4E73;
+    private static final int CHAT_FILE_REQUEST_CODE = 0x4E74;
+    private static final AtomicBoolean chatPickerOpen = new AtomicBoolean();
+    private static final AtomicReference<String> chatPickerResult = new AtomicReference<>();
+    private boolean ownsChatPicker;
     private long microphoneRequest;
     private static native void microphonePermissionResult(long request, int result);
     private static final AtomicReference<NearlineActivity> resumed = new AtomicReference<>();
@@ -109,6 +117,7 @@ public final class NearlineActivity extends QtActivity {
             microphoneRequest = 0;
             microphonePermissionResult(request, 3);
         }
+        if (ownsChatPicker) finishChatPicker("[]");
         if (isFinishing()) {
             NearlineHostService.stop(application);
             NearlineDeliveryService.stop(application);
@@ -126,8 +135,67 @@ public final class NearlineActivity extends QtActivity {
 
     @Override
     public void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == CHAT_FILE_REQUEST_CODE) {
+            if (ownsChatPicker) receiveChatFiles(resultCode, data);
+            return;
+        }
         if (!NearlineDownloadTree.onActivityResult(this, requestCode, resultCode, data))
             super.onActivityResult(requestCode, resultCode, data);
+    }
+
+    public static boolean openChatFilePicker() {
+        final NearlineActivity activity = resumed.get();
+        if (activity == null || activity.isFinishing() || !chatPickerOpen.compareAndSet(false, true)) return false;
+        chatPickerResult.set(null);
+        activity.runOnUiThread(() -> {
+            activity.ownsChatPicker = true;
+            try {
+                if (activity.isFinishing() || activity.isDestroyed()) throw new IllegalStateException();
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("*/*")
+                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                activity.startActivityForResult(intent, CHAT_FILE_REQUEST_CODE);
+            } catch (RuntimeException error) {
+                activity.finishChatPicker("unavailable");
+            }
+        });
+        return true;
+    }
+
+    private void receiveChatFiles(int resultCode, Intent data) {
+        if (resultCode != Activity.RESULT_OK || data == null) {
+            finishChatPicker("[]");
+            return;
+        }
+        final ClipData clip = data.getClipData();
+        final int count = clip != null ? clip.getItemCount() : 1;
+        if (count > 10) {
+            finishChatPicker("limit");
+            return;
+        }
+        final JSONArray urls = new JSONArray();
+        for (int i = 0; i < count; ++i) {
+            Uri uri = clip != null ? clip.getItemAt(i).getUri() : data.getData();
+            if (uri == null || !"content".equals(uri.getScheme()) || uri.toString().length() > 8192) {
+                finishChatPicker("invalid");
+                return;
+            }
+            urls.put(uri.toString());
+        }
+        finishChatPicker(urls.toString());
+    }
+
+    private void finishChatPicker(String result) {
+        ownsChatPicker = false;
+        chatPickerResult.set(result);
+    }
+
+    public static String takeChatFileSelection() {
+        final String result = chatPickerResult.getAndSet(null);
+        if (result != null) chatPickerOpen.set(false);
+        return result;
     }
 
     public static boolean openDownloadFolderPicker() {

@@ -1,4 +1,5 @@
 #include "devicehost.h"
+#include "transportsecurity.h"
 #include "deviceprotocol.h"
 #include "privatehost.h"
 
@@ -10,6 +11,7 @@
 #include <QRegularExpression>
 #include <QSettings>
 #include <QTcpSocket>
+#include <QSslSocket>
 #include <QUuid>
 #include <utility>
 #include <algorithm>
@@ -75,7 +77,8 @@ DeviceHost::DeviceHost(bool testLoopback, QObject *parent) : QObject(parent), te
     // Room listeners and their guests are direct/private, not web-proxy traffic.
     server_.setProxy(QNetworkProxy::NoProxy);
     server_.setMaxPendingConnections(socketLimit);
-    connect(&server_, &QTcpServer::newConnection, this, &DeviceHost::accept);
+    server_.setHandshakeTimeout(5000);
+    connect(&server_, &QTcpServer::pendingConnectionAvailable, this, &DeviceHost::accept);
     monitor_.setInterval(1600);
     connect(&monitor_, &QTimer::timeout, this, &DeviceHost::maintain);
 }
@@ -126,7 +129,18 @@ bool DeviceHost::start(const QString &room, const QString &network) {
     auto key = value(QStringLiteral("inviteKey"), QStringLiteral("inviteKey")).toString();
     const auto previousAddress = value(QStringLiteral("address"), QStringLiteral("lastAddress")).toString();
     const int rememberedPort = value(QStringLiteral("port"), QStringLiteral("lastPort")).toInt();
+    const auto security = NearlineSecurity::deviceConfiguration();
+    const auto fingerprint = NearlineSecurity::fingerprint(security.localCertificate());
+    if (fingerprint.isEmpty()) return fail(tr("A secure local identity couldn’t be loaded. No unencrypted room was started."));
+    const bool previousRoom = !key.isEmpty();
+    if (NearlineSecurity::inviteFingerprint(key) != fingerprint) {
+        key = NearlineSecurity::newDeviceInvite();
+        if (key.isEmpty()) return fail(tr("Couldn’t generate a secure room invite."));
+    }
     if (!active()) {
+        auto tls = security;
+        tls.setPeerVerifyMode(QSslSocket::VerifyNone); // Room member proof is verified after TLS.
+        server_.setSslConfiguration(tls);
         bind_.clear();
         for (const auto &entry : privateAddresses()) {
             if (wanted.isEmpty() || wanted == entry.ip().toString()) {
@@ -143,7 +157,7 @@ bool DeviceHost::start(const QString &room, const QString &network) {
             return fail(wanted.isEmpty() ? tr("Connect to trusted Wi-Fi or a private VPN first.")
                 : tr("That address is no longer available. Refresh the list and choose your active trusted network."));
         }
-        const auto preferredPort = key.size() == 72 && PrivateHost::allowedPort(rememberedPort)
+        const auto preferredPort = previousRoom && PrivateHost::allowedPort(rememberedPort)
             ? static_cast<quint16>(rememberedPort) : PrivateHost::port;
         if (!listenAvailable(preferredPort)) return false;
         if (!startPlatformHost()) {
@@ -160,13 +174,11 @@ bool DeviceHost::start(const QString &room, const QString &network) {
             + QUuid::createUuid().toString(QUuid::WithoutBraces);
     };
     auto ownerKey = value(QStringLiteral("ownerKey"), QStringLiteral("ownerKey")).toString();
-    const bool previousRoom = key.size() == 72;
-    if (!previousRoom) key = makeKey();
     if (ownerKey.size() != 72) ownerKey = makeKey();
     room_ = room;
     key_ = key;
     ownerKey_ = ownerKey;
-    address_ = QStringLiteral("http://%1:%2").arg(bind_.toString()).arg(activePort_);
+    address_ = QStringLiteral("https://%1:%2").arg(bind_.toString()).arg(activePort_);
     inviteEndpointChanged_ = previousRoom && !previousAddress.isEmpty() && previousAddress != address_;
     settings.setValue(setting + QStringLiteral("inviteKey"), key);
     settings.setValue(setting + QStringLiteral("ownerKey"), ownerKey);

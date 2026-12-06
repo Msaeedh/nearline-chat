@@ -3,7 +3,7 @@
 #include <QObject>
 #include <QHash>
 #include <QHostAddress>
-#include <QTcpServer>
+#include "transportsecurity.h"
 #include <QTimer>
 #include <QStringList>
 #include <memory>
@@ -53,7 +53,7 @@ private:
     void maintain();
     bool fail(const QString &why);
     const bool testLoopback_;
-    QTcpServer server_;
+    NearlineSecurity::BoundedTlsServer server_;
     QList<QTcpSocket *> clients_;
     qsizetype ingress_ = 0;
     struct HostedRoom {

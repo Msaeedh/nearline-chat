@@ -12,6 +12,7 @@
 #include <QNetworkRequest>
 #include <QNetworkProxy>
 #include "privatehost.h"
+#include "transportsecurity.h"
 #include "microphoneaccess.h"
 
 #include <algorithm>
@@ -47,8 +48,9 @@ void appendSample(QByteArray &bytes, qint16 sample) {
     bytes.append(char(quint16(sample) & 255));
     bytes.append(char(quint16(sample) >> 8));
 }
-QNetworkRequest postRequest(const QUrl &url) {
+QNetworkRequest postRequest(const QUrl &url, bool pinnedHost) {
     QNetworkRequest req(url);
+    NearlineSecurity::configureHttps(req, pinnedHost);
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     req.setRawHeader("Accept", "application/json");
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
@@ -88,6 +90,7 @@ void VoiceClient::setRelay(RelayClient *relay) {
     disconnect(relayState_);
     disconnect(relayDestroyed_);
     reset();
+    network_.clearConnectionCache();
     relay_ = relay;
     if (relay_) {
         relayState_ = connect(relay_, &RelayClient::stateChanged, this, [this] {
@@ -160,11 +163,14 @@ void VoiceClient::bestEffortLeave() {
     auto body = relay_->voiceCredentials();
     if (!endpoint.isValid() || body.isEmpty()) return;
     body.insert(QStringLiteral("action"), QStringLiteral("leave"));
-    QTimer::singleShot(100, this, [this, endpoint, body] {
-        network_.setProxy(PrivateHost::address(endpoint) ? QNetworkProxy(QNetworkProxy::NoProxy) : QNetworkProxy());
-        auto *r = network_.post(postRequest(endpoint), QJsonDocument(body).toJson(QJsonDocument::Compact));
-        connect(r, &QNetworkReply::finished, r, &QObject::deleteLater);
-    });
+    const bool pinnedHost = relay_->deviceHosted() && endpoint.scheme() == QStringLiteral("https");
+    // A best-effort leave belongs to the old room and must not share the new
+    // room's network cache or certificate pin after a room switch.
+    auto *leaving = new QNetworkAccessManager(this);
+    if (pinnedHost) leaving->setProxy(QNetworkProxy(QNetworkProxy::NoProxy));
+    auto *r = leaving->post(postRequest(endpoint, pinnedHost), QJsonDocument(body).toJson(QJsonDocument::Compact));
+    if (pinnedHost) NearlineSecurity::verifyDeviceReply(r, NearlineSecurity::inviteFingerprint(body.value("token").toString()));
+    connect(r, &QNetworkReply::finished, leaving, &QObject::deleteLater);
 }
 
 void VoiceClient::dial(const QString &peerId) {
@@ -247,8 +253,15 @@ void VoiceClient::request() {
     inFlightAction_ = action != QStringLiteral("poll");
     response_.clear();
     oversized_ = false;
-    network_.setProxy(PrivateHost::address(endpoint) ? QNetworkProxy(QNetworkProxy::NoProxy) : QNetworkProxy());
-    auto *r = network_.post(postRequest(endpoint), QJsonDocument(body).toJson(QJsonDocument::Compact));
+    const bool pinnedHost = relay_->deviceHosted() && endpoint.scheme() == QStringLiteral("https");
+    const auto pin = pinnedHost ? NearlineSecurity::inviteFingerprint(body.value("token").toString()) : QByteArray{};
+    if (network_.property("nearlineCertificatePin").toByteArray() != pin) {
+        network_.clearConnectionCache();
+        network_.setProperty("nearlineCertificatePin", pin);
+    }
+    network_.setProxy(relay_->deviceHosted() ? QNetworkProxy(QNetworkProxy::NoProxy) : QNetworkProxy());
+    auto *r = network_.post(postRequest(endpoint, pinnedHost), QJsonDocument(body).toJson(QJsonDocument::Compact));
+    if (pinnedHost) NearlineSecurity::verifyDeviceReply(r, pin);
     reply_ = r;
     r->setReadBufferSize(responseLimit + 1);
     connect(r, &QIODevice::readyRead, this, [this, r] {

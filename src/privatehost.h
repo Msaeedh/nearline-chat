@@ -8,8 +8,7 @@ inline constexpr quint16 port = 54759;
 inline constexpr quint16 lastPort = 54765;
 inline constexpr bool allowedPort(int value) { return value >= port && value <= lastPort; }
 
-// Numeric IPv4 only: never send a room secret over cleartext to a public
-// address or a hostname whose DNS result can change.
+// Numeric IPv4 only; locally hosted rooms never use DNS or public routes.
 inline bool vpn(const QHostAddress &address) {
     bool ipv4 = false;
     const auto ip = address.toIPv4Address(&ipv4);
@@ -22,9 +21,15 @@ inline bool allowed(const QHostAddress &address) {
         || (ip & 0xfff00000u) == 0xac100000u || (ip & 0xffff0000u) == 0xc0a80000u
         || vpn(address));
 }
-inline bool address(const QUrl &url) {
-    return url.scheme() == QStringLiteral("http") && allowedPort(url.port())
-        && !url.authority(QUrl::FullyEncoded).contains(QLatin1Char('@'))
-        && allowed(QHostAddress(url.host()));
+inline bool localEndpoint(const QUrl &url, bool allowTestLoopback = false) {
+    const QHostAddress host(url.host());
+    return allowedPort(url.port()) && !url.authority(QUrl::FullyEncoded).contains(QLatin1Char('@'))
+        && (allowed(host) || (allowTestLoopback && host.isLoopback()));
+}
+inline bool address(const QUrl &url, bool allowTestLoopback = false) {
+    return url.scheme() == QStringLiteral("https") && localEndpoint(url, allowTestLoopback);
+}
+inline bool legacyAddress(const QUrl &url) {
+    return url.scheme() == QStringLiteral("http") && localEndpoint(url);
 }
 }

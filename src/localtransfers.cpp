@@ -16,6 +16,7 @@
 #include <QStandardPaths>
 #include <QStorageInfo>
 #include <QTcpSocket>
+#include <QSslSocket>
 #include <QTimer>
 #include <QTemporaryFile>
 #include <QCoreApplication>
@@ -124,6 +125,10 @@ qint64 dataSize(const QJsonValue &value) {
     const auto size = text.toLongLong(&valid);
     return valid && size >= 0 && QString::number(size) == text ? size : -1;
 }
+qint64 pendingWireBytes(const QTcpSocket *socket) {
+    return socket->bytesToWrite() + static_cast<const QSslSocket *>(socket)->encryptedBytesToWrite();
+}
+
 bool writeLine(QTcpSocket *socket, const QJsonObject &obj) {
     const auto bytes = QJsonDocument(obj).toJson(QJsonDocument::Compact) + '\n';
     return bytes.size() <= headerLimit && socket->write(bytes) == bytes.size();
@@ -144,9 +149,9 @@ struct LocalTransfers::Job {
     bool reportedBytes = false;
     bool paused() const { return localPaused || remotePaused; }
     qint64 transferred() const {
-        return stage == Send ? qMax<qint64>(0, moved - socket->bytesToWrite()) : moved;
+        return stage == Send ? qMax<qint64>(0, moved - pendingWireBytes(socket)) : moved;
     }
-    bool approvedLarge = false, client = false;
+    bool approvedLarge = false, client = false, queuedOffer = false;
     quint64 generation = 0;
     std::unique_ptr<QFile> source;
     std::unique_ptr<QSaveFile> destination;
@@ -177,20 +182,24 @@ LocalTransfers::LocalTransfers(PeerHub *hub, const QString &path, bool persist, 
             if (isId(row.toMap().value("id").toString())) downloads_.append(row);
         }
     }
+    NearlineSecurity::configureDirectServer(server_, this);
     server_.setMaxPendingConnections(12);
-    connect(&server_, &QTcpServer::newConnection, this, [this] {
-        while (auto *socket = server_.nextPendingConnection()) {
-            if (!hub_->active() || jobs_.size() >= maxTransfers + flowSlots) { socket->abort(); socket->deleteLater(); continue; }
-            makeJob(socket);
+    connect(&server_, &QTcpServer::pendingConnectionAvailable, this, [this] {
+        while (auto *socket = qobject_cast<QSslSocket *>(server_.nextPendingConnection())) {
+            if (!hub_->active() || jobs_.size() >= maxTransfers + flowSlots
+                || !NearlineSecurity::validLocalCertificate(socket->peerCertificate())) {
+                socket->abort(); socket->deleteLater(); continue;
+            }
+            auto *job = makeJob(socket);
+            if (socket->bytesAvailable()) advance(job);
         }
     });
-    server_.setProxy(QNetworkProxy::NoProxy);
-    if (server_.listen(QHostAddress::AnyIPv4))
+    if (!server_.sslConfiguration().localCertificate().isNull() && server_.listen(QHostAddress::AnyIPv4))
         hub_->setLocalTransferPort(server_.serverPort());
     connect(hub_, &PeerHub::activeChanged, this, [this] {
         if (!hub_->active()) {
             const auto running = jobs_;
-            for (auto *job : running) finish(job, tr("Nearby is paused."), true);
+            for (auto *job : running) finish(job, tr("Nearby is paused."), true, false, true);
             remote_.clear();
             remotePeer_.clear();
             remoteMessage_.clear();
@@ -198,8 +207,23 @@ LocalTransfers::LocalTransfers(PeerHub *hub, const QString &path, bool persist, 
             emit changed();
         }
     });
+    snapshotPool_.setMaxThreadCount(1);
+    connect(hub_, &PeerHub::queuedStreamCanceled, this, [this](const QString &id) {
+        const auto snapshot = snapshots_.constFind(id);
+        if (snapshot != snapshots_.cend()) snapshot->canceled->store(true);
+        retryAfter_.remove(id);
+    });
+    queueClock_.start();
+    queuedOffers_.setInterval(1200);
+    queuedOffers_.setSingleShot(true);
+    connect(&queuedOffers_, &QTimer::timeout, this, &LocalTransfers::flushQueuedOffers);
+    if (!hub_->queuedStreamedFiles().isEmpty()) queuedOffers_.start();
+
 }
 LocalTransfers::~LocalTransfers() {
+    for (const auto &snapshot : std::as_const(snapshots_)) snapshot.canceled->store(true);
+    snapshotPool_.clear();
+    snapshotPool_.waitForDone();
     hub_->setLocalTransferPort(0);
     for (auto *job : jobs_) {
         QObject::disconnect(job->socket, nullptr, this, nullptr);
@@ -223,7 +247,95 @@ void LocalTransfers::notify(const QString &status) {
 bool LocalTransfers::offer(const QString &peer, const QUrl &file) {
     const auto prepared = draft(file);
     if (prepared.isEmpty()) { notify(tr("That file could not be opened.")); return false; }
-    return start(peer, "offer", {}, filePath(file), prepared.value("name").toString(), prepared.value("size").toLongLong());
+    auto path = filePath(file);
+    const QFileInfo original(path);
+    if (!isContentFile(path) && original.isSymLink()) path = original.canonicalFilePath();
+    const auto name = prepared.value("name").toString();
+    const auto size = prepared.value("size").toLongLong();
+    if (!hub_->localTransferAvailable(peer)) return queueOffer(peer, path, name, size);
+    return start(peer, "offer", {}, path, name, size);
+}
+
+bool LocalTransfers::queueOffer(const QString &peer, const QString &source,
+                                const QString &name, qint64 size) {
+    const auto id = identity();
+    const auto path = hub_->prepareStreamedFile(peer, id, name, size);
+    if (path.isEmpty()) {
+        notify(tr("The Nearby offline outbox is full or unavailable. It can hold up to 12 files and 512 MiB."));
+        return false;
+    }
+    const auto canceled = std::make_shared<std::atomic_bool>(false);
+    snapshots_.insert(id, {peer, canceled});
+    const QPointer<LocalTransfers> guard(this);
+    auto *app = QCoreApplication::instance();
+    snapshotPool_.start([app, guard, peer, id, source, path, size, canceled] {
+        bool ok = false;
+        if (!canceled->load() && QDir().mkpath(QFileInfo(path).absolutePath())) {
+            QFile original(source);
+            QSaveFile snapshot(path);
+            snapshot.setDirectWriteFallback(false);
+            const auto free = QStorageInfo(QFileInfo(path).absolutePath()).bytesAvailable();
+            if ((free < 0 || free - size >= 32LL * 1024 * 1024) && isRegularOriginal(source)
+                && original.open(QIODevice::ReadOnly) && original.size() == size
+                && snapshot.open(QIODevice::WriteOnly)) {
+                qint64 saved = 0;
+                while (saved < size && !canceled->load()) {
+                    const auto data = original.read(qMin(chunkSize, size - saved));
+                    if (data.isEmpty() || snapshot.write(data) != data.size()) break;
+                    saved += data.size();
+                }
+                ok = saved == size && original.read(1).isEmpty() && original.error() == QFile::NoError
+                    && !canceled->load() && snapshot.commit();
+            }
+        }
+        if (canceled->load() && ok) {
+            QFile::remove(path);
+            ok = false;
+        }
+        QMetaObject::invokeMethod(app, [guard, peer, id, path, ok, canceled] {
+            if (!guard) { if (ok) QFile::remove(path); return; }
+            guard->snapshots_.remove(id);
+            if (canceled->load()) { if (ok) QFile::remove(path); return; }
+            if (!guard->hub_->completeStreamedPreparation(peer, id, ok)) {
+                if (ok) QFile::remove(path);
+                guard->hub_->completeStreamedPreparation(peer, id, false);
+                return;
+            }
+            guard->notify(ok ? tr("File queued. It will send when the other device reconnects.")
+                             : tr("Could not save an offline copy. Check available storage and file access."));
+            if (ok) guard->flushQueuedOffers();
+        }, Qt::QueuedConnection);
+    });
+    notify(tr("Preparing a local copy for the offline outbox."));
+    return true;
+}
+
+void LocalTransfers::flushQueuedOffers() {
+    const auto now = queueClock_.elapsed();
+    for (auto it = retryAfter_.begin(); it != retryAfter_.end();) {
+        if (it.value() <= now) it = retryAfter_.erase(it);
+        else ++it;
+    }
+    const auto pending = hub_->queuedStreamedFiles();
+    if (pending.isEmpty()) return;
+    if (!queuedOffers_.isActive()) queuedOffers_.start();
+    if (!hub_->active() || jobs_.size() >= maxTransfers) return;
+    for (const auto &entry : pending) {
+        const auto row = entry.toMap();
+        const auto peer = row.value("peerId").toString();
+        const auto id = row.value("messageId").toString();
+        if (!hub_->localTransferAvailable(peer) || retryAfter_.value(id) > now) continue;
+        if (std::any_of(jobs_.cbegin(), jobs_.cend(), [&](const Job *job) {
+            return job->peer == peer && job->client && job->operation == QStringLiteral("offer");
+        })) continue;
+        const auto path = row.value("archivePath").toString();
+        const auto size = row.value("_streamSize").toLongLong();
+        if (path.isEmpty() || sizeOf(path) != size) {
+            hub_->finishStreamedFile(peer, id, true, false, tr("The queued copy is no longer available."), {});
+            continue;
+        }
+        if (start(peer, "offer", {}, path, row.value("name").toString(), size, false, id)) return;
+    }
 }
 bool LocalTransfers::browse(const QString &peer) {
     remote_.clear();
@@ -591,16 +703,25 @@ LocalTransfers::Job *LocalTransfers::makeJob(QTcpSocket *socket) {
     job->timer = new QTimer(socket);
     job->timer->setSingleShot(true);
     jobs_.append(job);
-    connect(job->timer, &QTimer::timeout, this, [this, job] { finish(job, tr("Transfer timed out"), true); });
+    connect(job->timer, &QTimer::timeout, this, [this, job] {
+        const bool waitingApproval = job->stage == Job::Reply && job->size > approvalLimit;
+        finish(job, tr("Transfer timed out"), true, false, !waitingApproval);
+    });
     connect(socket, &QTcpSocket::readyRead, this, [this, job] { advance(job); });
-    connect(socket, &QTcpSocket::bytesWritten, this, [this, job] { if (job->stage == Job::Send) pump(job); });
-    connect(socket, &QTcpSocket::disconnected, this, [this, job] { finish(job, tr("Connection ended"), true); });
-    connect(socket, &QTcpSocket::errorOccurred, this, [this, job] { finish(job, tr("Could not reach the other device"), true); });
+    connect(static_cast<QSslSocket *>(socket), &QSslSocket::encryptedBytesWritten, this, [this, job] {
+        if (job->stage == Job::Send) pump(job);
+    });
+    connect(socket, &QTcpSocket::disconnected, this, [this, job] { finish(job, tr("Connection ended"), true, false, true); });
+    connect(socket, &QTcpSocket::errorOccurred, this, [this, job](QAbstractSocket::SocketError error) {
+        if (error != QAbstractSocket::RemoteHostClosedError)
+            finish(job, tr("Could not reach the other device"), true, false, true);
+    });
     job->timer->start(10000);
     return job;
 }
 bool LocalTransfers::start(const QString &peer, const QString &operation, const QString &item,
-                           const QString &path, const QString &name, qint64 size, bool approvedLarge) {
+                           const QString &path, const QString &name, qint64 size, bool approvedLarge,
+                           const QString &queuedId) {
     const auto endpoint = hub_->localTransferRoute(peer);
     if (!endpoint.second || jobs_.size() >= maxTransfers) {
         const auto status = tr("This peer is offline, needs an update, or there are too many transfers.");
@@ -608,13 +729,15 @@ bool LocalTransfers::start(const QString &peer, const QString &operation, const 
         notify(status);
         return false;
     }
-    auto *job = makeJob(new QTcpSocket(this));
-    job->socket->setProxy(QNetworkProxy::NoProxy);
+    auto *connection = NearlineSecurity::newDirectSocket(this, hub_->nearbyPinnedCertificate(peer));
+    if (!connection) { notify(tr("Could not verify the other device’s encrypted file route.")); return false; }
+    auto *job = makeJob(connection);
     job->stage = Job::Reply;
     job->client = true;
     job->pausable = true; // Advertised; reply confirms whether a streamed job supports it.
     job->peer = peer;
-    job->id = identity();
+    job->id = queuedId.isEmpty() ? identity() : queuedId;
+    job->queuedOffer = !queuedId.isEmpty();
     job->operation = operation;
     job->share = item;
     job->generation = remoteGeneration_;
@@ -622,20 +745,24 @@ bool LocalTransfers::start(const QString &peer, const QString &operation, const 
     job->path = path;
     job->size = size;
     job->approvedLarge = approvedLarge;
-    connect(job->socket, &QTcpSocket::connected, this, [this, job, item] {
+    connect(connection, &QSslSocket::encrypted, this, [this, job, item] {
+        if (!job->socket->property("nearlineTlsVerified").toBool()) return;
         const QJsonObject request{{"protocol", protocol}, {"from", hub_->localTransferIdentity()}, {"to", job->peer},
             {"id", job->id}, {"op", job->operation}, {"item", item}, {"name", job->name}, {"large", job->approvedLarge},
             {"size", QString::number(job->size)}, {"pause", true}};
         if (!writeLine(job->socket, request)) { finish(job, tr("Could not start transfer"), true); return; }
         job->timer->start(job->operation == "offer" && job->size > approvalLimit ? 120000 : 10000);
     });
-    const auto socket = job->socket;
     const auto status = operation == "list" ? tr("Loading shared files...") : tr("Transfer requested");
     if (operation != "offer" && peer == remotePeer_) remoteMessage_ = status;
-    if (operation == "offer" || operation == "get")
-        hub_->beginStreamedFile(peer, job->id, name, operation == "offer", operation == "get");
+    if ((operation == "offer" || operation == "get")
+        && !hub_->beginStreamedFile(peer, job->id, name, operation == "offer", operation == "get")
+        && job->queuedOffer) {
+        finish(job, tr("Could not update the offline outbox."), true);
+        return false;
+    }
     notify(status);
-    socket->connectToHost(endpoint.first, endpoint.second);
+    connection->connectToHostEncrypted(endpoint.first.toString(), endpoint.second);
     return true;
 }
 bool LocalTransfers::beginReceive(Job *job) {
@@ -686,16 +813,16 @@ void LocalTransfers::setPaused(const QString &id, bool paused) {
         || (job->stage != Job::Send && job->stage != Job::Receive)) return;
     const auto endpoint = hub_->localTransferRoute(job->peer);
     if (!endpoint.second) { notify(tr("The other device is not reachable.")); return; }
-    auto *socket = new QTcpSocket(this);
+    auto *socket = NearlineSecurity::newDirectSocket(this, hub_->nearbyPinnedCertificate(job->peer));
+    if (!socket) { notify(tr("Could not verify the other device’s encrypted file route.")); return; }
     job->controlSocket = socket;
-    socket->setProxy(QNetworkProxy::NoProxy);
     socket->setReadBufferSize(headerLimit);
     const auto sequence = ++job->pauseSequence;
     const bool previous = job->localPaused;
     if (paused) job->localPaused = true;
     job->pausePending = true;
-    // Keep /1 payloads as raw bytes. Only peers negotiating this capability
-    // use a short second connection for flow control, so old clients still work.
+    // File payloads are streamed as bytes inside TLS. Use a short
+    // second authenticated TLS connection for flow control.
     const QJsonObject request{{"protocol", protocol}, {"from", hub_->localTransferIdentity()},
         {"to", job->peer}, {"id", identity()}, {"op", "flow"}, {"item", id},
         {"sequence", sequence}, {"paused", paused}};
@@ -721,8 +848,8 @@ void LocalTransfers::setPaused(const QString &id, bool paused) {
     auto *timer = new QTimer(socket);
     timer->setSingleShot(true);
     connect(timer, &QTimer::timeout, socket, [complete] { complete(false); });
-    connect(socket, &QTcpSocket::connected, this, [socket, request, complete] {
-        if (!writeLine(socket, request)) complete(false);
+    connect(socket, &QSslSocket::encrypted, this, [socket, request, complete] {
+        if (!socket->property("nearlineTlsVerified").toBool() || !writeLine(socket, request)) complete(false);
     });
     connect(socket, &QTcpSocket::readyRead, this, [socket, complete] {
         if (!socket->canReadLine()) return;
@@ -736,7 +863,7 @@ void LocalTransfers::setPaused(const QString &id, bool paused) {
     else emit changed();
     if (lookup(id) != job) return;
     timer->start(5000);
-    socket->connectToHost(endpoint.first, endpoint.second);
+    socket->connectToHostEncrypted(endpoint.first.toString(), endpoint.second);
 }
 void LocalTransfers::updatePause(Job *job) {
     job->sampleStart = job->transferred();
@@ -761,12 +888,16 @@ void LocalTransfers::reportProgress(Job *job, bool force) {
         emit changed();
     }
 }
-void LocalTransfers::finish(Job *job, const QString &status, bool abort, bool delivered) {
+void LocalTransfers::finish(Job *job, const QString &status, bool abort, bool delivered, bool retry) {
     if (!jobs_.removeOne(job)) return;
     if (job->operation == "offer" || job->operation == "get") {
         const bool outgoing = job->operation == "offer" ? job->client : !job->client;
         const auto copy = delivered ? (outgoing ? job->path : job->destinationPath) : QString();
-        hub_->finishStreamedFile(job->peer, job->id, outgoing, delivered, status, copy);
+        if (job->queuedOffer && retry && outgoing && !delivered) {
+            retryAfter_[job->id] = queueClock_.elapsed() + 3000;
+            if (!queuedOffers_.isActive()) queuedOffers_.start();
+        } else retryAfter_.remove(job->id);
+        hub_->finishStreamedFile(job->peer, job->id, outgoing, delivered, status, copy, retry);
     }
     if (job->client && job->peer == remotePeer_ &&
         (job->operation == "get" || (job->operation == "list" && job->generation == remoteGeneration_)))
@@ -801,13 +932,13 @@ void LocalTransfers::finish(Job *job, const QString &status, bool abort, bool de
 void LocalTransfers::pump(Job *job) {
     auto *socket = job->socket;
     if (!job->source || job->stage != Job::Send || job->paused()) return;
-    if (job->moved == job->size && socket->bytesToWrite() == 0) {
+    if (job->moved == job->size && pendingWireBytes(socket) == 0) {
         job->stage = Job::Ack;
         job->timer->start(transferTimeout);
         updatePause(job);
         return;
     }
-    while (job->moved < job->size && socket->bytesToWrite() < bufferSize) {
+    while (job->moved < job->size && pendingWireBytes(socket) < bufferSize) {
         const auto count = qMin(chunkSize, job->size - job->moved);
         const auto bytes = job->source->read(count);
         if (bytes.size() != count || socket->write(bytes) != count) {
@@ -845,6 +976,10 @@ void LocalTransfers::advance(Job *job) {
             return;
         }
         if (job->stage == Job::Reply) {
+            if (job->queuedOffer && status == "done") {
+                finish(job, tr("Delivered"), false, true);
+                return;
+            }
             if (job->operation == "offer" && status == "accept") {
                 job->source = std::make_unique<QFile>(job->path);
                 if (!job->source->open(QIODevice::ReadOnly) || job->source->size() != job->size) {
@@ -902,7 +1037,9 @@ void LocalTransfers::advance(Job *job) {
         } else {
             const auto from = obj.value("from").toString(), id = obj.value("id").toString();
             if (obj.value("protocol").toString() != protocol || obj.value("to").toString() != hub_->localTransferIdentity()
-                || !isId(id) || lookup(id) || !hub_->localTransferPeer(from, socket->peerAddress()) || socket->bytesAvailable()) {
+                || !isId(id) || lookup(id) || !hub_->localTransferPeer(from, socket->peerAddress())
+                || !hub_->matchesNearbyCertificate(from, static_cast<QSslSocket *>(socket)->peerCertificate())
+                || socket->bytesAvailable()) {
                 finish(job, tr("Unknown Nearby transfer"), true);
                 return;
             }
@@ -982,6 +1119,15 @@ void LocalTransfers::advance(Job *job) {
                 return;
             }
             job->name = cleanName(obj.value("name").toString());
+            const bool downloaded = std::any_of(downloads_.cbegin(), downloads_.cend(), [&](const QVariant &entry) {
+                const auto row = entry.toMap();
+                return row.value("transfer").toString() == job->id && row.value("peer").toString() == job->peer;
+            });
+            if (downloaded || hub_->didReceiveStreamedFile(job->peer, job->id)) {
+                writeLine(socket, {{"status", "done"}});
+                finish(job, {});
+                return;
+            }
             job->stage = Job::WaitApproval;
             hub_->beginStreamedFile(job->peer, job->id, job->name, false, false);
             if (job->size > approvalLimit) {
@@ -1008,8 +1154,13 @@ void LocalTransfers::advance(Job *job) {
         finish(job, tr("File data could not be saved"), true); return;
     }
     if (downloads_.size() == 250) downloads_.removeLast();
-    downloads_.prepend(QVariantMap{{"id", job->copyId}, {"name", job->name}, {"size", job->size},
-                            {"date", QDateTime::currentDateTime().toString(Qt::ISODate)}, {"root", job->destinationRoot}});
+    QVariantMap saved{{"id", job->copyId}, {"name", job->name}, {"size", job->size},
+                      {"date", QDateTime::currentDateTime().toString(Qt::ISODate)}, {"root", job->destinationRoot}};
+    if (!job->client && job->operation == QStringLiteral("offer")) {
+        saved["transfer"] = job->id;
+        saved["peer"] = job->peer;
+    }
+    downloads_.prepend(saved);
     persist();
     exportCompletedDownload(job->exportTree, job->destinationPath, job->name);
     writeLine(socket, {{"status", "done"}});

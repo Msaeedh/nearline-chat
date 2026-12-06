@@ -18,6 +18,12 @@ The Windows package also includes Microsoft Visual C++ Redistributable runtime
 files deployed app-locally from Visual Studio Build Tools. They are subject to
 Microsoft's applicable redistribution terms.
 
+The Windows package includes OpenSSL 3 from the x64 build SDK under the
+Apache License 2.0. See the included OpenSSL license and upstream sources:
+  https://github.com/openssl/openssl/releases
+This product includes software developed by the OpenSSL Project for use in
+the OpenSSL Toolkit (https://www.openssl.org/).
+
 Qt Multimedia uses FFmpeg from the Qt 6.8.3 Online Installer. FFmpeg is
 distributed under the GNU LGPL version 2.1 or later for this Qt configuration.
 Per-file attributions and the upstream FFmpeg 7.1 source:

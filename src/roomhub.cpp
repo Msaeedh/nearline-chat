@@ -1,5 +1,6 @@
 #include "roomhub.h"
 #include "privatehost.h"
+#include "transportsecurity.h"
 
 #include <QHostAddress>
 #include <QJsonDocument>
@@ -58,7 +59,7 @@ QUrl RoomHub::normalizedBase(const QUrl &input) const {
     if (!input.isValid() || input.host().isEmpty() || input.authority(QUrl::FullyEncoded).contains(QLatin1Char('@'))
         || !input.userInfo().isEmpty() || input.hasQuery() || input.hasFragment()
         || (scheme != QStringLiteral("https")
-            && !PrivateHost::address(input) && !(allowLoopbackHttp_ && scheme == QStringLiteral("http")
+            && !(allowLoopbackHttp_ && scheme == QStringLiteral("http")
                  && QHostAddress(input.host()).isLoopback()))
         || !(path.isEmpty() || path == QStringLiteral("/") || path == QStringLiteral("/v1/sync")
              || path == QStringLiteral("/v1/rooms"))) {
@@ -86,10 +87,9 @@ bool RoomHub::joinLocalVerified(const QUrl &url, const QString &room, const QStr
                                 const QString &name) {
     if (joining()) return false;
     const auto base = normalizedBase(url);
-    const bool loopback = allowLoopbackHttp_ && base.scheme() == QStringLiteral("http")
-        && PrivateHost::allowedPort(base.port()) && QHostAddress(base.host()).isLoopback();
-    if ((!PrivateHost::address(base) && !loopback) || !validInvite(room, token)) {
-        setStatus(tr("Enter a trusted local address and a valid room ID and invite key."));
+    if (!PrivateHost::address(base, allowLoopbackHttp_) || !validInvite(room, token)
+        || NearlineSecurity::inviteFingerprint(token).isEmpty()) {
+        setStatus(tr("Enter the secure local address, room ID and current invite key supplied by the host."));
         return false;
     }
     const auto existing = std::find_if(rooms_.cbegin(), rooms_.cend(), [&](const Room &r) {
@@ -190,7 +190,8 @@ bool RoomHub::joinRemembering(const QUrl &url, const QString &room, const QStrin
             if (state == QStringLiteral("online")) {
                 finishJoin(client->roomChatSupported(), tr("This server did not confirm a local room."));
             } else if (state == QStringLiteral("rejected")) {
-                finishJoin(false, tr("The host did not accept this room or invite key."));
+                const auto notice = client->statusText();
+                finishJoin(false, notice.isEmpty() ? tr("The host did not accept this room or invite key.") : notice);
             } else if (state == QStringLiteral("offline") || state == QStringLiteral("retrying")) {
                 const auto notice = client->statusText();
                 finishJoin(false, notice == RelayClient::tr("This local room no longer exists on that host.")
@@ -261,18 +262,29 @@ void RoomHub::restoreRooms(const QString &name) {
     QSettings settings;
     const auto activeId = settings.value(QStringLiteral("rooms/v1/active")).toString();
     const auto saved = settings.value(QStringLiteral("rooms/v1/joined")).toList();
+    const auto retiredKey = QStringLiteral("rooms/v1/retiredLocalInvites");
+    auto retired = settings.value(retiredKey).toList();
+    bool retiredNew = false, obsoleteInvite = false;
     for (const auto &row : saved.mid(0, maxRooms)) {
         const auto room = row.toMap();
         const auto id = room.value("id").toString();
+        const auto address = QUrl(room.value("address").toString(), QUrl::StrictMode);
         if (id.size() == 36 && !QUuid(id).isNull()
             && std::none_of(rooms_.cbegin(), rooms_.cend(), [&](const Room &entry) { return entry.id == id; })) {
-            joinRemembering(QUrl(room.value("address").toString(), QUrl::StrictMode),
-                room.value("room").toString(), room.value("key").toString(), name, id,
-                room.value("title").toString());
+            if (PrivateHost::legacyAddress(address)) {
+                // Keep the old record for recovery; do not reconnect over HTTP
+                // or replace the historical data with the new secure room.
+                obsoleteInvite = true;
+                if (!retired.contains(row)) { retired.append(row); retiredNew = true; }
+                continue;
+            }
+            joinRemembering(address, room.value("room").toString(), room.value("key").toString(),
+                name, id, room.value("title").toString());
         }
     }
+    if (retiredNew) { settings.setValue(retiredKey, retired); settings.sync(); }
     if (!activate(activeId) && !rooms_.isEmpty()) activate(rooms_.first().id);
-    setStatus({});
+    setStatus(obsoleteInvite ? tr("Some local rooms need a new secure invite from the host.") : QString{});
     restoring_ = false;
     emit roomListChanged();
 }
@@ -415,7 +427,7 @@ void RoomHub::setStatus(const QString &status) {
 bool RoomHub::create(const QUrl &url, const QString &name) {
     if (creating()) return false;
     const auto base = normalizedBase(url);
-    if (base.isEmpty() || PrivateHost::address(base)) {
+    if (base.isEmpty() || PrivateHost::address(base, allowLoopbackHttp_)) {
         setStatus(tr("Enter the HTTPS address of a relay that supports room creation."));
         return false;
     }
@@ -427,6 +439,7 @@ bool RoomHub::create(const QUrl &url, const QString &name) {
     auto endpoint = base;
     endpoint.setPath(QStringLiteral("/v1/rooms"));
     QNetworkRequest request(endpoint);
+    NearlineSecurity::configureHttps(request, false);
     request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     request.setRawHeader("Accept", "application/json");
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);

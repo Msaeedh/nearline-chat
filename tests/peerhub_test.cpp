@@ -1,3 +1,5 @@
+#include <QSslSocket>
+#include "transportsecurity.h"
 #include "attachmentpayload.h"
 #include "peerhub.h"
 #include "sharedavatar.h"
@@ -87,7 +89,7 @@ int resumeWithoutDiscovery() {
     const auto aliceId = peerId(bob, "Alice"), bobId = peerId(alice, "Bob");
     alice.selectPeer(bobId);
     bob.selectPeer(aliceId);
-    CHECK(until([&] { return alice.statusText().startsWith("Direct chat") && bob.statusText().startsWith("Direct chat"); }));
+    CHECK(until([&] { return alice.statusText().startsWith("Encrypted direct chat") && bob.statusText().startsWith("Encrypted direct chat"); }));
 
     CHECK(until([&] { return alice.nearbyOnlineMilliseconds(bobId) > 400; }));
 
@@ -128,9 +130,14 @@ int missingDeliveryAcknowledgement() {
     CHECK(discovery.bind(QHostAddress::LocalHost, 0, QUdpSocket::DontShareAddress));
     CHECK(sink.bind(QHostAddress::LocalHost, 0, QUdpSocket::DontShareAddress));
     CHECK(bound.bind(QHostAddress::LocalHost, 0, QUdpSocket::DontShareAddress));
-    QTcpServer listener;
+    NearlineSecurity::BoundedTlsServer listener;
+    NearlineSecurity::configureDirectServer(listener, &listener);
     CHECK(listener.listen(QHostAddress::LocalHost, 0));
     const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const auto session = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const auto expectedPin = NearlineSecurity::deviceFingerprint();
+    CHECK(expectedPin.size() == 32);
+    QByteArray advertised = expectedPin;
     PeerHub::DiscoveryOptions options;
     options.bindPort = bound.localPort();
     bound.close();
@@ -140,18 +147,19 @@ int missingDeliveryAcknowledgement() {
     options.savePreferences = options.saveHistory = false;
     bool respond = false;
     int attempts = 0;
-    QObject::connect(&listener, &QTcpServer::newConnection, &listener, [&] {
+    QObject::connect(&listener, &QTcpServer::pendingConnectionAvailable, &listener, [&] {
         while (auto *socket = listener.nextPendingConnection()) {
             QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
             const auto read = [&, socket] {
                 if (!socket->canReadLine()) return;
                 const auto message = QJsonDocument::fromJson(socket->readLine()).object();
-                ++attempts;
-                if (respond) {
-                    const auto ack = QJsonDocument(QJsonObject{{"protocol", "nearline/1"}, {"type", "ack"},
-                        {"from", id}, {"to", message.value("from")}, {"messageId", message.value("messageId")}})
-                        .toJson(QJsonDocument::Compact) + '\n';
-                    socket->write(ack);
+                const bool proof = message.value("type") == QStringLiteral("nearby-probe");
+                if (!proof) ++attempts;
+                if (proof || respond) {
+                    QJsonObject answer{{"protocol", "nearline/1"}, {"type", proof ? "nearby-proof" : "ack"},
+                        {"from", id}, {"to", message.value(proof ? "id" : "from")}, {"messageId", message.value("messageId")}};
+                    answer.insert(proof ? "probeToken" : "fromToken", session);
+                    socket->write(QJsonDocument(answer).toJson(QJsonDocument::Compact) + '\n');
                 }
                 socket->disconnectFromHost();
             };
@@ -163,7 +171,8 @@ int missingDeliveryAcknowledgement() {
     QJsonValue advertisedType;
     QObject::connect(&beacon, &QTimer::timeout, &beacon, [&] {
         QJsonObject announcement{{"protocol", "nearline/1"}, {"id", id},
-            {"name", "Quiet peer"}, {"port", listener.serverPort()}};
+            {"name", "Quiet peer"}, {"port", listener.serverPort()}, {"probeToken", session},
+            {"sessionAcks", true}, {"tlsCertificate", QString::fromLatin1(advertised.toHex())}};
         if (!advertisedType.isNull()) announcement.insert("deviceType", advertisedType);
         const auto packet = QJsonDocument(announcement).toJson(QJsonDocument::Compact);
         discovery.writeDatagram(packet, QHostAddress::LocalHost, options.bindPort);
@@ -175,7 +184,7 @@ int missingDeliveryAcknowledgement() {
     CHECK(until([&] { return peerId(alice, "Quiet peer") == id; }));
     CHECK(details(alice, id).value("deviceType").toString().isEmpty());
     CHECK(details(alice, id).value("lanAddress") == "127.0.0.1");
-    CHECK(details(alice, id).value("connectionStatus") == "nearby");
+    CHECK(until([&] { return details(alice, id).value("connectionStatus") == "direct"; }));
     advertisedType = QStringLiteral("mobile");
     CHECK(until([&] { return details(alice, id).value("deviceType") == "mobile"; }));
     advertisedType = QStringLiteral("<b>unsupported</b>");
@@ -188,8 +197,13 @@ int missingDeliveryAcknowledgement() {
     CHECK(details(alice, id).value("connectionStatus") == "no-ack");
     respond = true;
     CHECK(until([&] { return message(alice, 0).value("delivery") == "sent"; }));
-    CHECK(alice.statusText().startsWith("Direct chat") && alice.messages().size() == 1);
-    CHECK(details(alice, id).value("connectionStatus") == "nearby");
+    CHECK(alice.statusText().startsWith("Encrypted direct chat") && alice.messages().size() == 1);
+    CHECK(details(alice, id).value("connectionStatus") == "direct");
+    const auto pin = details(alice, id).value("fingerprint");
+    CHECK(!pin.toString().isEmpty());
+    advertised = QByteArray(32, 'w');
+    CHECK(until([&] { return details(alice, id).value("connectionStatus") == "identity-changed"; }));
+    CHECK(details(alice, id).value("fingerprint") == pin && alice.nearbyPinnedCertificate(id) == expectedPin);
     std::cout << "Online peer without acknowledgement stays queued with a diagnostic; valid retry clears it\n";
     return 0;
 }
@@ -312,36 +326,56 @@ int main(int argc, char **argv) {
         {
             // Merely opening a same-link TCP socket does not authorize a new
             // peer. A wrong advertised challenge returns no proof or data.
-            QTcpSocket incorrectProbe;
-            incorrectProbe.setProxy(QNetworkProxy::NoProxy);
+            const auto pin = NearlineSecurity::deviceFingerprint();
+            auto incorrectProbe = std::unique_ptr<QSslSocket>(NearlineSecurity::newDirectSocket(nullptr, pin));
+            CHECK(incorrectProbe);
             bool connected = false;
             QByteArray reply;
-            QObject::connect(&incorrectProbe, &QTcpSocket::connected, &app, [&] {
+            QObject::connect(incorrectProbe.get(), &QSslSocket::encrypted, &app, [&] {
                 connected = true;
                 const auto uuid = [] { return QUuid::createUuid().toString(QUuid::WithoutBraces); };
                 const auto probe = QJsonDocument(QJsonObject{{"protocol", "nearline/1"}, {"type", "nearby-probe"},
                     {"id", uuid()}, {"to", bId}, {"name", "Unproved device"}, {"port", bPort},
-                    {"probeToken", uuid()}, {"messageId", uuid()}, {"targetToken", uuid()}})
+                    {"probeToken", uuid()}, {"messageId", uuid()}, {"targetToken", uuid()},
+                     {"tlsCertificate", QString::fromLatin1(pin.toHex())}})
                     .toJson(QJsonDocument::Compact) + '\n';
-                incorrectProbe.write(probe);
+                incorrectProbe->write(probe);
             });
-            QObject::connect(&incorrectProbe, &QTcpSocket::readyRead, &app, [&] { reply += incorrectProbe.readAll(); });
-            incorrectProbe.connectToHost(QHostAddress::LocalHost, quint16(bPort));
-            CHECK(until([&] { return connected && incorrectProbe.state() == QAbstractSocket::UnconnectedState; }));
+            QObject::connect(incorrectProbe.get(), &QTcpSocket::readyRead, &app, [&] { reply += incorrectProbe->readAll(); });
+            incorrectProbe->connectToHostEncrypted(QStringLiteral("127.0.0.1"), quint16(bPort));
+            CHECK(until([&] { return connected && incorrectProbe->state() == QAbstractSocket::UnconnectedState; }));
             CHECK(reply.isEmpty() && b->peers().size() == 1 && peerId(*b, "Unproved device").isEmpty());
         }
         const auto id = message(a, 0).value("messageId").toString();
-        QTcpSocket retry;
-        retry.setProxy(QNetworkProxy::NoProxy);
+        // Old plaintext clients receive no application reply. A matching UUID
+        // does not bypass the TLS proof or permit a protocol downgrade.
+        {
+            QTcpSocket clear;
+            QByteArray response;
+            bool attempted = false;
+            clear.setProxy(QNetworkProxy::NoProxy);
+            QObject::connect(&clear, &QTcpSocket::connected, &app, [&] {
+                attempted = true;
+                clear.write(QJsonDocument(QJsonObject{{"protocol", "nearline/1"}, {"type", "message"},
+                    {"from", aId}, {"to", bId}, {"messageId", QUuid::createUuid().toString(QUuid::WithoutBraces)},
+                    {"fromToken", aToken}, {"targetToken", bToken}, {"text", "No plaintext fallback"}}).toJson(QJsonDocument::Compact) + '\n');
+            });
+            QObject::connect(&clear, &QTcpSocket::readyRead, &app, [&] { response += clear.readAll(); });
+            clear.connectToHost(QHostAddress::LocalHost, quint16(bPort));
+            CHECK(until([&] { return attempted && clear.state() == QAbstractSocket::UnconnectedState; }, 6000));
+            CHECK(QJsonDocument::fromJson(response).isNull() && b->messages().size() == 1);
+        }
+        auto retry = std::unique_ptr<QSslSocket>(NearlineSecurity::newDirectSocket(nullptr, NearlineSecurity::deviceFingerprint()));
+        CHECK(retry);
         QByteArray acknowledgment;
-        QObject::connect(&retry, &QTcpSocket::connected, &app, [&] {
+        QObject::connect(retry.get(), &QSslSocket::encrypted, &app, [&] {
             auto packet = QJsonDocument(QJsonObject{{"protocol", "nearline/1"}, {"type", "message"},
                 {"from", aId}, {"to", bId}, {"messageId", id}, {"fromToken", aToken}, {"targetToken", bToken},
                 {"text", "Hello from Alice 🖐"}}).toJson(QJsonDocument::Compact) + '\n';
-            retry.write(packet);
+            retry->write(packet);
         });
-        QObject::connect(&retry, &QTcpSocket::readyRead, &app, [&] { acknowledgment += retry.readAll(); });
-        retry.connectToHost(QHostAddress::LocalHost, quint16(bPort));
+        QObject::connect(retry.get(), &QTcpSocket::readyRead, &app, [&] { acknowledgment += retry->readAll(); });
+        retry->connectToHostEncrypted(QStringLiteral("127.0.0.1"), quint16(bPort));
         CHECK(until([&] { return acknowledgment.endsWith('\n'); }));
         const auto ack = QJsonDocument::fromJson(acknowledgment).object();
         CHECK(ack.value("type") == "ack" && ack.value("messageId") == id && ack.value("fromToken") == bToken);
@@ -349,22 +383,22 @@ int main(int argc, char **argv) {
         {
             // Same stable device ID, but a message intended for a different
             // running copy must not be stored or acknowledged by this copy.
-            QTcpSocket stale;
-            stale.setProxy(QNetworkProxy::NoProxy);
+            auto stale = std::unique_ptr<QSslSocket>(NearlineSecurity::newDirectSocket(nullptr, NearlineSecurity::deviceFingerprint()));
+            CHECK(stale);
             QByteArray unexpected;
             bool connected = false;
-            QObject::connect(&stale, &QTcpSocket::connected, &app, [&] {
+            QObject::connect(stale.get(), &QSslSocket::encrypted, &app, [&] {
                 connected = true;
                 const auto other = QUuid::createUuid().toString(QUuid::WithoutBraces);
                 const auto packet = QJsonDocument(QJsonObject{{"protocol", "nearline/1"}, {"type", "message"},
                     {"from", aId}, {"to", bId}, {"messageId", other}, {"fromToken", aToken},
                     {"targetToken", other}, {"text", "Keep this outside the current copy."}})
                     .toJson(QJsonDocument::Compact) + '\n';
-                stale.write(packet);
+                stale->write(packet);
             });
-            QObject::connect(&stale, &QTcpSocket::readyRead, &app, [&] { unexpected += stale.readAll(); });
-            stale.connectToHost(QHostAddress::LocalHost, quint16(bPort));
-            CHECK(until([&] { return connected && stale.state() == QAbstractSocket::UnconnectedState; }));
+            QObject::connect(stale.get(), &QTcpSocket::readyRead, &app, [&] { unexpected += stale->readAll(); });
+            stale->connectToHostEncrypted(QStringLiteral("127.0.0.1"), quint16(bPort));
+            CHECK(until([&] { return connected && stale->state() == QAbstractSocket::UnconnectedState; }));
             CHECK(unexpected.isEmpty() && b->messages().size() == 1);
         }
     }

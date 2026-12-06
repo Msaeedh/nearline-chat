@@ -1,5 +1,6 @@
 #include "invites.h"
 #include "privatehost.h"
+#include "transportsecurity.h"
 
 #include "thirdparty/qrcodegen/qrcodegen.hpp"
 #include "thirdparty/quirc/quirc.h"
@@ -35,7 +36,7 @@ constexpr int kInviteLimit = 1024;
 constexpr int kAddressLimit = 512;
 
 QUrl checkedAddress(const QUrl &value) {
-    if (!value.isValid() || (value.scheme() != QStringLiteral("https") && !PrivateHost::address(value))
+    if (!value.isValid() || value.scheme() != QStringLiteral("https")
         || value.host().isEmpty() || value.authority(QUrl::FullyEncoded).contains(QLatin1Char('@'))
         || value.hasQuery() || value.hasFragment() || value.toEncoded().size() > kAddressLimit
         || value.port(-1) == 0) {
@@ -122,7 +123,8 @@ QString Invites::makeInvite(const QUrl &address, const QString &room, const QStr
 QString Invites::makeInvite(const QUrl &address, const QString &room, const QString &key,
                              const QString &title) const {
     const QUrl server = checkedAddress(address);
-    if (server.isEmpty() || !checkedRoom(room) || !checkedKey(key)) {
+    if (server.isEmpty() || !checkedRoom(room) || !checkedKey(key)
+        || (PrivateHost::address(server) != !NearlineSecurity::inviteFingerprint(key).isEmpty())) {
         return {};
     }
     QUrl url(QStringLiteral("nearline://join"));
@@ -147,7 +149,7 @@ QString Invites::makeInvite(const QUrl &address, const QString &room, const QStr
 }
 
 bool Invites::validDeviceHostAddress(const QUrl &address) const {
-    return address.scheme() == QStringLiteral("http") && !checkedAddress(address).isEmpty();
+    return PrivateHost::address(checkedAddress(address));
 }
 
 QVariantMap Invites::parseInvite(const QString &invite) const {
@@ -182,6 +184,7 @@ QVariantMap Invites::parseInvite(const QString &invite) const {
     }
     const QUrl address = checkedAddress(QUrl(server, QUrl::StrictMode));
     if ((seen & 7) != 7 || address.isEmpty() || !checkedKey(key) || !checkedRoom(room)
+        || (PrivateHost::address(address) != !NearlineSecurity::inviteFingerprint(key).isEmpty())
         || ((seen & 8) && (title.isEmpty() || !checkedTitle(title)))) {
         return {};
     }

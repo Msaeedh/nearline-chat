@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(NearlineChat VERSION 1.2.0 LANGUAGES CXX)
+project(NearlineChat VERSION 1.3.0 LANGUAGES CXX)
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network Multimedia QuickDialogs2)
 qt_standard_project_setup(REQUIRES 6.8)
@@ -19,10 +19,23 @@ add_library(nearline-network STATIC src/peerhub.cpp src/peerhub.h
     src/chathistory.cpp src/chathistory.h
     src/relayclient.cpp src/relayclient.h src/roomhub.cpp src/roomhub.h
     src/deviceprotocol.cpp src/deviceprotocol.h src/privatehost.h
+    src/transportsecurity.cpp src/transportsecurity.h
     src/localtransfers.cpp src/localtransfers.h)
 target_link_libraries(nearline-network PUBLIC Qt6::Core Qt6::Network Qt6::Gui)
 target_include_directories(nearline-network PUBLIC src)
 target_compile_features(nearline-network PUBLIC cxx_std_17)
+
+if(ANDROID)
+    set(NEARLINE_ANDROID_OPENSSL_DIR "" CACHE PATH "Android OpenSSL 3 ABI-specific libraries")
+    if(NOT EXISTS "${NEARLINE_ANDROID_OPENSSL_DIR}/include/openssl/evp.h")
+        message(FATAL_ERROR "Build Android OpenSSL with headers using packaging/AndroidOpenSsl.sh")
+    endif()
+    target_include_directories(nearline-network PRIVATE "${NEARLINE_ANDROID_OPENSSL_DIR}/include")
+    target_link_libraries(nearline-network PUBLIC "${NEARLINE_ANDROID_OPENSSL_DIR}/libcrypto_3.so")
+else()
+    find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
+    target_link_libraries(nearline-network PUBLIC OpenSSL::Crypto)
+endif()
 
 qt_add_executable(NearlineChat MANUAL_FINALIZATION src/main.cpp src/preferences.h src/attachments.cpp src/attachments.h
     src/voiceclient.cpp src/voiceclient.h src/microphoneaccess.cpp src/microphoneaccess.h src/notices.cpp src/notices.h src/invites.cpp src/invites.h
@@ -41,7 +54,7 @@ if(WIN32)
         OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/packaging/windows/nearline.ico")
 endif()
 file(GLOB_RECURSE nearline_qml CONFIGURE_DEPENDS
-    RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "qml/*.qml" "qml/*.js" "qml/*.svg" "qml/*.png" "qml/qmldir")
+    RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "qml/*.qml" "qml/*.json" "qml/*.js" "qml/*.svg" "qml/*.png" "qml/qmldir")
 qt_add_resources(NearlineChat nearline_qml PREFIX "/nearline" FILES ${nearline_qml})
 
 if(MSVC)
@@ -109,13 +122,17 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
     set_tests_properties(nearline-qml-quit-session PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 15)
     add_test(NAME nearline-qml-window COMMAND NearlineChat --smoke)
+    add_test(NAME nearline-qml-chat-layout COMMAND NearlineChat --smoke --chat-layout-preview)
+    add_test(NAME nearline-qml-appearance COMMAND NearlineChat --smoke --appearance-preview)
+    set_tests_properties(nearline-qml-chat-layout nearline-qml-appearance PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 20)
     add_executable(NearlineReactionPickerTest tests/reactionpicker_test.cpp)
     target_link_libraries(NearlineReactionPickerTest PRIVATE Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2)
     if(MSVC)
         target_compile_options(NearlineReactionPickerTest PRIVATE /utf-8)
     endif()
     qt_add_resources(NearlineReactionPickerTest nearline_reaction_test_qml PREFIX "/nearline" FILES
-        tests/ReactionPickerFixture.qml qml/MessageInteractions.qml qml/MessageMenuTrigger.qml qml/ReactionPicker.qml qml/VoiceNoteControls.qml qml/NLButton.qml)
+        tests/ReactionPickerFixture.qml qml/MessageInteractions.qml qml/MessageMenuTrigger.qml qml/ReactionPicker.qml qml/VoiceNoteControls.qml qml/NLButton.qml qml/ChatIconButton.qml)
     add_test(NAME nearline-qml-reaction-picker COMMAND NearlineReactionPickerTest)
     set_tests_properties(nearline-qml-reaction-picker PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 15)
@@ -125,7 +142,7 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
         target_compile_options(NearlineChatScrollTest PRIVATE /utf-8)
     endif()
     qt_add_resources(NearlineChatScrollTest nearline_chat_scroll_test_qml PREFIX "/nearline" FILES
-        tests/ChatHistoryScrollFixture.qml qml/ChatHistoryScroll.qml qml/NLButton.qml)
+        tests/ChatHistoryScrollFixture.qml qml/ChatHistoryScroll.qml qml/NLButton.qml qml/ChatIconButton.qml)
     add_test(NAME nearline-qml-chat-scroll COMMAND NearlineChatScrollTest)
     set_tests_properties(nearline-qml-chat-scroll PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 15)
@@ -146,7 +163,7 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
     add_executable(NearlineInvitesTest tests/invites_test.cpp src/invites.h src/invites.cpp
         src/thirdparty/qrcodegen/qrcodegen.cpp)
     target_include_directories(NearlineInvitesTest PRIVATE src)
-    target_link_libraries(NearlineInvitesTest PRIVATE nearline-quirc Qt6::Core Qt6::Gui Qt6::Network Qt6::Multimedia)
+    target_link_libraries(NearlineInvitesTest PRIVATE nearline-network nearline-quirc Qt6::Core Qt6::Gui Qt6::Network Qt6::Multimedia)
     if(MSVC)
         target_compile_options(NearlineInvitesTest PRIVATE /utf-8)
     endif()

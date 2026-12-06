@@ -5,7 +5,9 @@
 #include "invites.h"
 #include "notices.h"
 #include "peerhub.h"
+#include "transportsecurity.h"
 #include "preferences.h"
+#include "preferencestranslator.h"
 #include "roomhub.h"
 #include "voiceclient.h"
 
@@ -166,13 +168,14 @@ int main(int argc, char **argv) {
     const int captureArg = args.indexOf(QStringLiteral("--capture"));
     const bool capture = captureArg >= 0;
     const bool smoke = args.contains(QStringLiteral("--smoke"));
+    const bool appearancePreview = smoke && args.contains(QStringLiteral("--appearance-preview"));
     const bool profilePreview = capture && args.contains(QStringLiteral("--profile-preview"));
     const bool fileDropPreview = smoke && args.contains(QStringLiteral("--file-drop-preview"));
     const bool roomPreview = fileDropPreview || ((capture || smoke) && args.contains(QStringLiteral("--room-preview")));
     const bool invitePreview = (capture || smoke) && args.contains(QStringLiteral("--invite-preview"));
     QCoreApplication::setOrganizationName(QStringLiteral("SaeedSamples"));
-    QCoreApplication::setApplicationName(capture || smoke
-        ? QStringLiteral("NearlineChatPreview") : QStringLiteral("NearlineChat"));
+    QCoreApplication::setApplicationName(appearancePreview ? QStringLiteral("NearlineChatAppearanceTest")
+        : (capture || smoke ? QStringLiteral("NearlineChatPreview") : QStringLiteral("NearlineChat")));
     QCoreApplication::setApplicationVersion(QStringLiteral(NEARLINE_APP_VERSION));
 #if !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
     // All portable copies under one OS user share the persisted Nearby
@@ -240,10 +243,19 @@ int main(int argc, char **argv) {
         options.savePreferences = companionOptions.savePreferences = false;
     }
     PeerHub mesh(options);
+#if defined(Q_OS_ANDROID)
+    // The packaged-app check verifies the shipped TLS backend and writable
+    // app-private identity, not merely that the Activity process stays alive.
+    if (!NearlineSecurity::deviceFingerprint().isEmpty())
+        qInfo("Nearline secure transport ready");
+    else
+        qWarning("Nearline secure transport unavailable");
+#endif
     LocalTransfers localTransfers(&mesh, {}, !(capture || smoke));
     std::unique_ptr<PeerHub> previewPeer;
     if (capture || smoke) {
-        if (invitePreview) mesh.setDisplayName(QStringLiteral("Alex"));
+        if (appearancePreview) mesh.setDisplayName(QStringLiteral("مینا — Mina"));
+        else if (invitePreview) mesh.setDisplayName(QStringLiteral("Alex"));
         else if ((capture && !profilePreview) || roomPreview) mesh.setDisplayName(QStringLiteral("Saeed"));
         previewPeer = std::make_unique<PeerHub>(companionOptions);
         previewPeer->setDisplayName(QStringLiteral("Mina"));
@@ -365,7 +377,22 @@ int main(int argc, char **argv) {
         app.exit(0);
     };
     QObject::connect(&quitNearlineAction, &QAction::triggered, &app, quitNearline);
+    PreferencesTranslator translator;
     QQmlApplicationEngine engine;
+    bool persianInstalled = false;
+    const auto applyLanguage = [&] {
+        const bool persianRequested = preferences.language() == QStringLiteral("fa");
+        if (persianRequested == persianInstalled) return;
+        if (persianRequested)
+            persianInstalled = app.installTranslator(&translator);
+        else {
+            app.removeTranslator(&translator);
+            persianInstalled = false;
+        }
+        engine.retranslate();
+    };
+    QObject::connect(&preferences, &Preferences::languageChanged, &engine, applyLanguage);
+    applyLanguage();
     engine.rootContext()->setContextProperty(QStringLiteral("quitNearlineAction"), &quitNearlineAction);
     engine.rootContext()->setContextProperty(QStringLiteral("lanMesh"), &mesh);
     engine.rootContext()->setContextProperty(QStringLiteral("localTransfers"), &localTransfers);
@@ -492,6 +519,93 @@ int main(int argc, char **argv) {
     preferences.setPaletteName(args.contains(QStringLiteral("--ember-preview")) ? QStringLiteral("ember")
         : (args.contains(QStringLiteral("--iris-preview")) || (smoke && !hackerPreview)
             ? QStringLiteral("iris") : QStringLiteral("aurora")));
+    if (appearancePreview) {
+        // Real-window regression: follow the same controls as the user, check
+        // live translation/RTL, then verify private wallpaper import and reset.
+        window->setMinimumSize(QSize(320, 480));
+        window->resize(360, 640);
+        preferences.setLanguage(QStringLiteral("en"));
+        preferences.setThemeMode(QStringLiteral("light"));
+        preferences.resetChatWallpaper();
+        preferences.setThemeMode(QStringLiteral("dark"));
+        preferences.resetChatWallpaper();
+        preferences.setThemeMode(QStringLiteral("light"));
+        QTemporaryDir fixture;
+        const auto firstImage = fixture.filePath(QStringLiteral("نمونه wallpaper.png"));
+        QImage sample(280, 180, QImage::Format_RGB32);
+        sample.fill(QColor(QStringLiteral("#ab3e5e")));
+        if (!fixture.isValid() || !sample.save(firstImage)) return 61;
+        const auto findVisual = [&](auto &&self, QQuickItem *parent, const QString &name) -> QQuickItem * {
+            if (!parent->isVisible()) return nullptr;
+            if (parent->objectName() == name) return parent;
+            for (auto *child : parent->childItems())
+                if (auto *item = self(self, child, name)) return item;
+            return nullptr;
+        };
+        const auto visibleControl = [&](const char *name) {
+            return findVisual(findVisual, window->contentItem(), QString::fromLatin1(name));
+        };
+        auto click = [&](const char *name) {
+            auto *item = visibleControl(name);
+            return item && QMetaObject::invokeMethod(item, "clicked");
+        };
+
+        QTimer scenario;
+        scenario.setInterval(125);
+        int step = 0;
+        int reads = 0;
+        qreal englishBefore = 0;
+        QObject::connect(&scenario, &QTimer::timeout, &app, [&] {
+            auto fail = [&] {
+                qCritical("Appearance scenario failed at step %d", step);
+                app.exit(62);
+            };
+            if (step == 0) {
+                if (!click("settingsButton")) return fail();
+            } else if (step == 1) {
+                if (!visibleControl("selectEnglish") && !click("appearanceSettingsTab")) return fail();
+            } else if (step == 2) {
+                auto *english = visibleControl("selectEnglish");
+                auto *wallpaper = visibleControl("settingsWallpaperSwatch");
+                if (!english || !wallpaper || window->title() != QStringLiteral("Nearline Chat")
+                    || !wallpaper->property("defaultSource").toUrl().path().endsWith(QStringLiteral("/light.png")))
+                    return fail();
+                englishBefore = english->mapToScene({0, 0}).x();
+                if (!click("selectPersian")) return fail();
+            } else if (step == 3) {
+                auto *english = visibleControl("selectEnglish");
+                if (!english || english->mapToScene({0, 0}).x() <= englishBefore
+                    || window->title() != QStringLiteral("چت Nearline")
+                    || !window->property("rtl").toBool()
+                    || Preferences().language() != QStringLiteral("fa")) return fail();
+                if (!preferences.chooseChatWallpaper(QUrl::fromLocalFile(firstImage))
+                    || preferences.chooseChatWallpaper(QUrl::fromLocalFile(fixture.filePath(QStringLiteral("missing.jpeg")))))
+                    return fail();
+            } else if (step == 4) {
+                auto *wallpaper = visibleControl("settingsWallpaperSwatch");
+                if (!wallpaper) return fail();
+                if (!wallpaper->property("customReady").toBool() && reads++ < 10) return;
+                if (!wallpaper->property("customReady").toBool() || Preferences().chatWallpaper().isEmpty()
+                    || !click("darkThemeButton")) return fail();
+            } else if (step == 5) {
+                auto *wallpaper = visibleControl("settingsWallpaperSwatch");
+                if (!wallpaper || !preferences.chatWallpaper().isEmpty()
+                    || !wallpaper->property("defaultSource").toUrl().path().endsWith(QStringLiteral("/dark.png"))
+                    || !click("lightThemeButton")) return fail();
+            } else if (step == 6) {
+                if (preferences.chatWallpaper().isEmpty() || !click("resetChatBackground")
+                    || !preferences.chatWallpaper().isEmpty() || !click("selectEnglish")) return fail();
+            } else {
+                if (window->property("rtl").toBool() || window->title() != QStringLiteral("Nearline Chat")
+                    || Preferences().language() != QStringLiteral("en")) return fail();
+                app.exit(0);
+            }
+            ++step;
+        });
+        scenario.start();
+        QTimer::singleShot(10000, &app, [&] { app.exit(63); });
+        return app.exec();
+    }
     if (invitePreview) {
         // Exercise the real popup using a synthetic local-only test target. Do
         // not load or share saved settings/invitations from the user's profile.
@@ -880,6 +994,123 @@ int main(int argc, char **argv) {
             }
         });
         QTimer::singleShot(4000, &app, [&] { app.exit(21); });
+        return app.exec();
+    }
+    if (args.contains(QStringLiteral("--chat-layout-preview"))) {
+        window->setMinimumSize(QSize(320, 480));
+        window->resize(320, 640);
+        QImage photo(84, 56, QImage::Format_RGB32);
+        photo.fill(QColor(232, 60, 110));
+        previewPeer->setSharedProfilePhoto(SharedAvatar::encode(photo));
+        auto *setup = window->findChild<QObject *>(QStringLiteral("nameSheet"));
+        auto *drawer = window->findChild<QObject *>(QStringLiteral("mainNavigationDrawer"));
+        auto *nav = window->findChild<QQuickItem *>(QStringLiteral("mainNavigationButton"));
+        if (!setup || !drawer || !nav) return 36;
+        if (setup->property("visible").toBool()) {
+            // --smoke starts without a profile, unlike --capture. Go through
+            // first-run UI so its modal dimmer is actually dismissed.
+            auto *name = window->findChild<QObject *>(QStringLiteral("displayNameInput"));
+            auto *save = window->findChild<QObject *>(QStringLiteral("saveDisplayName"));
+            if (!name || !save || !name->setProperty("text", QStringLiteral("Saeed"))
+                || !QMetaObject::invokeMethod(save, "clicked") || !mesh.active())
+                return 36;
+        }
+        QTimer scenario;
+        scenario.setInterval(120);
+        int step = 0;
+        QElapsedTimer photoReadySince;
+        QObject::connect(&scenario, &QTimer::timeout, &app, [&] {
+            if (step == 0) {
+                if (setup->property("visible").toBool()) return;
+                if (!nav->isVisible() || !nav->isEnabled() || !QMetaObject::invokeMethod(nav, "clicked")) {
+                    qCritical("Chat layout: left menu opener is not usable on the home screen");
+                    app.exit(36); return;
+                }
+                ++step;
+                return;
+            }
+            if (step == 1) {
+                if (!drawer->property("opened").toBool()) return;
+                auto *close = drawer->findChild<QQuickItem *>(QStringLiteral("closeNavigationDrawer"));
+                if (!close) close = window->findChild<QQuickItem *>(QStringLiteral("closeNavigationDrawer"));
+                if (!close || !close->isVisible() || !QMetaObject::invokeMethod(close, "clicked")) {
+                    qCritical("Chat layout: drawer did not expose a working close action");
+                    app.exit(36); return;
+                }
+                ++step;
+                return;
+            }
+            if (step == 2) {
+                if (drawer->property("visible").toBool() || drawer->property("position").toReal() > 0.001) return;
+                const auto peer = firstOnlinePeer(mesh);
+                const auto other = firstOnlinePeer(*previewPeer);
+                if (peer.isEmpty() || other.isEmpty()) return;
+                mesh.selectPeer(peer);
+                previewPeer->selectPeer(other);
+                previewPeer->send(QStringLiteral("A short first message"));
+                previewPeer->send(QStringLiteral("And another one"));
+                ++step;
+                return;
+            }
+            const auto control = [&](const char *name) { return window->findChild<QQuickItem *>(QString::fromLatin1(name)); };
+            const auto frame = [](QQuickItem *item) {
+                return item && item->isVisible() ? item->mapRectToScene(QRectF(0, 0, item->width(), item->height())) : QRectF{};
+            };
+            auto *input = control("messageInput");
+            auto *clip = control("attachFileButton");
+            auto *mic = control("recordVoiceButton");
+            auto *send = control("sendButton");
+            auto *photoItem = control("chatHeaderProfileImage");
+            if (mesh.messages().size() < 2 || !photoItem || !photoItem->isVisible()
+                || !photoItem->property("imageReady").toBool()) return;
+            if (!photoReadySince.isValid()) photoReadySince.start();
+            if (!input || !clip || !mic || !send || input->parentItem() != clip->parentItem()
+                    || input->parentItem() != mic->parentItem() || nav->isVisible()
+                    || !clip->isEnabled() || !mic->isEnabled()
+                    || frame(clip).width() < 44 || frame(mic).width() < 44
+                    || frame(send).right() > window->width() || frame(input).width() < 120) {
+                qCritical() << "Chat layout: composer controls do not fit a 320 px viewport"
+                            << frame(input) << frame(clip) << frame(mic) << frame(send)
+                            << "window" << window->width() << "nav visible" << nav->isVisible()
+                            << "can attach/record" << (clip && clip->isEnabled()) << (mic && mic->isEnabled())
+                            << "composer parents" << (input ? input->parentItem() : nullptr)
+                            << (clip ? clip->parentItem() : nullptr) << (mic ? mic->parentItem() : nullptr);
+                if (capture) window->grabWindow().save(path);
+                app.exit(37); return;
+            }
+            const auto shot = window->grabWindow();
+            if (shot.isNull()) { app.exit(38); return; }
+            const auto region = frame(photoItem);
+            const auto colorAt = [&](const QPointF &point) {
+                const auto p = (point * shot.devicePixelRatio()).toPoint();
+                return shot.rect().contains(p) ? shot.pixelColor(p) : QColor();
+            };
+            const auto center = colorAt(region.center());
+            const auto corner = colorAt(region.topLeft() + QPointF(1, 1));
+            const auto bar = colorAt(QPointF(3, region.center().y()));
+            const auto expectedBar = window->property("sidebar").value<QColor>();
+            // Drawer.visible can become false before the scene graph removes
+            // the modal dimmer. Compare a clear part of the chat header to its
+            // undimmed theme color before testing the actual photo pixels.
+            if (bar.rgb() != expectedBar.rgb()) return;
+            const auto photoColor = [](const QColor &c) { return c.red() > 200 && c.green() < 90 && c.blue() > 70; };
+            if (!photoColor(center) || photoColor(corner)) {
+                // Canvas may still be committing the first paint after its
+                // imageLoaded notification. Keep the final pixel check strict.
+                if (photoReadySince.elapsed() < 500) return;
+                qCritical() << "Chat layout: avatar image missing or not circular" << region << center << corner;
+                app.exit(38); return;
+            }
+            app.exit(!capture || shot.save(path) ? 0 : 39);
+        });
+        scenario.start();
+        QTimer::singleShot(7000, &app, [&] {
+            qCritical() << "Chat layout smoke timed out at step" << step
+                        << "drawer visible/position" << drawer->property("visible") << drawer->property("position")
+                        << "online IDs" << firstOnlinePeer(mesh) << firstOnlinePeer(*previewPeer)
+                        << "messages" << mesh.messages().size() << "photo" << window->property("nearbyHeaderPhoto").toUrl().isValid();
+            app.exit(40);
+        });
         return app.exec();
     }
     if (profilePreview) {

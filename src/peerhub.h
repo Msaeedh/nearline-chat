@@ -9,7 +9,7 @@
 #include <QObject>
 #include <QString>
 #include <QSet>
-#include <QTcpServer>
+#include "transportsecurity.h"
 #include <QTcpSocket>
 #include <QTimer>
 #include <QPointer>
@@ -63,11 +63,18 @@ public:
     void setLocalTransferPort(quint16 port);
     QPair<QHostAddress, quint16> localTransferRoute(const QString &peerId) const;
     bool localTransferPeer(const QString &peerId, const QHostAddress &source) const;
+    QByteArray nearbyPinnedCertificate(const QString &peerId) const;
+    bool matchesNearbyCertificate(const QString &peerId, const QSslCertificate &certificate) const;
+    Q_INVOKABLE QString nearbyFingerprint() const;
     Q_INVOKABLE bool localTransferAvailable(const QString &peerId) const;
-    void beginStreamedFile(const QString &peerId, const QString &transferId, const QString &name,
+    bool beginStreamedFile(const QString &peerId, const QString &transferId, const QString &name,
                            bool outgoing, bool shared);
     void finishStreamedFile(const QString &peerId, const QString &transferId, bool outgoing,
-                            bool delivered, const QString &status, const QString &localCopy);
+                            bool delivered, const QString &status, const QString &localCopy, bool retry = false);
+    QString prepareStreamedFile(const QString &peerId, const QString &transferId, const QString &name, qint64 size);
+    bool completeStreamedPreparation(const QString &peerId, const QString &transferId, bool success);
+    QVariantList queuedStreamedFiles() const;
+    bool didReceiveStreamedFile(const QString &peerId, const QString &transferId) const;
 
 
     void setSharedProfilePhoto(QByteArray jpeg);
@@ -79,6 +86,7 @@ public:
     Q_INVOKABLE void notifyRead(const QString &messageId);
     Q_INVOKABLE bool react(const QString &messageId, const QString &emoji);
     Q_INVOKABLE bool sendPayload(const QVariantMap &payload);
+    Q_INVOKABLE bool cancelQueuedAttachment(const QString &messageId);
     Q_INVOKABLE void refresh();
     Q_INVOKABLE bool deleteSelectedChat();
     Q_INVOKABLE bool clearSelectedChat();
@@ -89,6 +97,7 @@ signals:
     void peersChanged();
     void messagesChanged();
     void attachmentUploadChanged();
+    void queuedStreamCanceled(const QString &transferId);
     void selectedPeerChanged();
     void statusTextChanged();
     void incomingMessage(const QString &senderName, const QString &kind);
@@ -125,7 +134,8 @@ private:
         bool largeFiles = false;
         bool interactions = false;
         quint16 transferPort = 0;
-        QByteArray avatarHash;
+        QByteArray avatarHash, advertisedCertificate;
+        bool securityConflict = false;
         QVariantList messages;
         QStringList discardedIncoming;
         bool retainedChat = false;
@@ -142,6 +152,7 @@ private:
     void probePeer(const QString &peerId, const QHostAddress &address, quint16 port,
                    const QHostAddress &source, const QString &token);
     bool routeReady(const Peer &peer) const;
+    bool pinNearbyCertificate(const QString &peerId, const QByteArray &print);
     QString peerStatus(const Peer &peer) const;
     void broadcast();
     void updateMulticastMemberships();
@@ -152,7 +163,7 @@ private:
     void receiveConnections();
     bool recordMessage(const QString &peerId, const QString &messageId, const QVariantMap &payload,
                        bool outgoing, const QString &delivery);
-    bool sendPacket(const QVariantMap &payload);
+    void flushQueuedAttachments();
     void pruneAttachments();
     void removeAttachmentBytes(const QVariant &entry);
     bool applyInteraction(const QString &peerId, const QString &targetId, const QString &targetOwner,
@@ -168,12 +179,13 @@ private:
     QElapsedTimer clock_;
     QHash<QString, UploadMeter> uploads_;
     QTimer heartbeat_;
-    QTcpServer server_;
+    NearlineSecurity::BoundedTlsServer server_;
     QUdpSocket discovery_;
     QSet<int> multicastInterfaces_;
     bool multicastDefault_ = false;
     qint64 multicastCheckedAt_ = -1;
     QHash<QString, Peer> peers_;
+    QHash<QString, QByteArray> nearbyPins_;
     QHash<QString, QPointer<QTcpSocket>> textFlights_;
     QHash<QString, QPointer<QTcpSocket>> probeFlights_;
     QString id_;

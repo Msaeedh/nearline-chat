@@ -38,9 +38,9 @@ Popup {
         return mine ? mine.emoji : target.myReaction || ""
     }
     readonly property string unavailable: {
-        if (!target) return "This message is no longer available."
+        if (!target) return qsTr("This message is no longer available.")
         if (target.outgoing && !["sent", "accepted", "read"].includes(target.delivery))
-            return "Wait for this message to be sent before reacting."
+            return qsTr("Wait for this message to be sent before reacting.")
         return blockedReason
     }
     parent: Overlay.overlay
@@ -74,7 +74,7 @@ Popup {
     function choose(emoji) {
         if (unavailable.length) return
         if (!submitReaction(targetId, emoji === currentReaction ? "" : emoji)) {
-            error = "Could not save your reaction. Try again."
+            error = qsTr("Could not save your reaction. Try again.")
             return
         }
         close()
@@ -93,10 +93,12 @@ Popup {
         implicitHeight: 44
     }
     contentItem: ColumnLayout {
+        LayoutMirroring.enabled: !!picker.app.rtl
+        LayoutMirroring.childrenInherit: true
         spacing: 5
         Label {
-            text: !picker.target ? "Message no longer available" : picker.page === "reactions" ? "React to message"
-                : picker.page === "seen" ? "Seen by · " + picker.readers.length : "Message actions"
+            text: !picker.target ? qsTr("Message no longer available") : picker.page === "reactions" ? qsTr("React to message")
+                : picker.page === "seen" ? qsTr("Seen by · ") + picker.readers.length : qsTr("Message actions")
             color: picker.app.ink
             font.weight: Font.DemiBold
             Layout.fillWidth: true
@@ -104,7 +106,7 @@ Popup {
         Choice {
             objectName: "messageMenuCopy"
             visible: picker.page === "actions" && !!picker.target && !picker.media && !!picker.target.text
-            text: "Copy message"
+            text: qsTr("Copy message")
             Layout.fillWidth: true
             onClicked: {
                 picker.copyText(picker.target.text)
@@ -115,7 +117,7 @@ Popup {
             objectName: "messageMenuSave"
             visible: picker.page === "actions" && picker.media
             enabled: picker.storedMedia
-            text: "Save as…"
+            text: qsTr("Save as…")
             Layout.fillWidth: true
             onClicked: {
                 const payload = picker.target.kind === "room-voice"
@@ -127,14 +129,14 @@ Popup {
         Choice {
             objectName: "messageMenuReact"
             visible: picker.page === "actions" && !!picker.target
-            text: "React"
+            text: qsTr("React")
             Layout.fillWidth: true
             onClicked: picker.page = "reactions"
         }
         Choice {
             objectName: "messageMenuSeen"
             visible: picker.page === "actions" && !!picker.target && !!picker.target.outgoing
-            text: "See who has seen it"
+            text: qsTr("See who has seen it")
             Layout.fillWidth: true
             onClicked: picker.page = "seen"
         }
@@ -147,7 +149,7 @@ Popup {
                 id: people
                 objectName: "messageMenuReaders"
                 width: parent ? parent.width : 0
-                text: picker.readers.length ? picker.readers.join("\n") : "No read receipts yet."
+                text: picker.readers.length ? picker.readers.join("\n") : qsTr("No read receipts yet.")
                 textFormat: Text.PlainText
                 color: picker.app.hint
                 wrapMode: Text.Wrap
@@ -174,7 +176,7 @@ Popup {
                     enabled: !picker.unavailable.length
                     text: modelData
                     font.pixelSize: 19
-                    Accessible.name: (modelData === picker.currentReaction ? "Remove " : "React ") + modelData
+                    Accessible.name: (modelData === picker.currentReaction ? qsTr("Remove ") : qsTr("React ")) + modelData
                     base: modelData === picker.currentReaction ? picker.app.tone : picker.app.raised
                     onClicked: picker.choose(modelData)
                 }
@@ -184,7 +186,7 @@ Popup {
             Layout.fillWidth: true
             Choice {
                 visible: picker.page !== "actions"
-                text: "Back"
+                text: qsTr("Back")
                 onClicked: {
                     picker.error = ""
                     picker.page = "actions"
@@ -193,7 +195,7 @@ Popup {
             Item { Layout.fillWidth: true }
             Choice {
                 objectName: "closeReactionPicker"
-                text: "Close"
+                text: qsTr("Close")
                 onClicked: picker.close()
             }
         }

@@ -42,6 +42,7 @@ public:
     qint64 playbackDuration() const;
     bool playbackSeekable() const;
 
+    Q_INVOKABLE bool chooseChatFiles();
     Q_INVOKABLE QVariantMap prepareFile(const QUrl &url);
     Q_INVOKABLE QVariantMap prepareFileWithLimit(const QUrl &url, int limit);
     Q_INVOKABLE bool isLocalDropFile(const QUrl &url) const;
@@ -66,6 +67,7 @@ public:
 signals:
     void stateChanged();
     void playbackChanged();
+    void chatFilesChosen(const QList<QUrl> &urls, const QString &error);
 private:
     void notice(const QString &message, int dismissAfterMs = 0);
     void playAs(const QVariantMap &payload, const QString &key);
@@ -81,6 +83,7 @@ private:
     bool discard_ = false;
     QElapsedTimer elapsed_;
     QTimer tick_;
+    QTimer chatPickerPoll_;
     QTimer startDeadline_;
     QTimer noticeDeadline_;
     QString playbackKey_;

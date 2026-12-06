@@ -40,7 +40,7 @@ class RelayClient final : public QObject {
 
 public:
     explicit RelayClient(QObject *parent = nullptr);
-    explicit RelayClient(bool allowLoopbackHttp, QObject *parent = nullptr);
+    explicit RelayClient(bool allowLoopbackHttp, QObject *parent = nullptr, bool persistLoopbackHistory = false);
 
     QString displayName() const { return name_; }
     void setSharedProfilePhoto(const QByteArray &jpeg) { sharedAvatarEncoded_ = QString::fromLatin1(jpeg.toBase64()); }
@@ -161,7 +161,10 @@ private:
 
     QJsonObject nextWireItem() const;
     void receiveFilePart(const QString &sender, const QJsonObject &item);
-    void record(const QString &peerId, const QJsonObject &message, bool outgoing);
+    bool record(const QString &peerId, const QJsonObject &message, bool outgoing);
+    void restoreQueuedAttachments();
+    qsizetype readyOutboxIndex() const;
+    void resetSendingAttachment();
     void completeSend(const QString &id, bool accepted);
     void recordRoomText(const QJsonObject &message, const QString &name, bool outgoing);
     void applyState(const QString &state, const QString &notice = {});
@@ -177,6 +180,7 @@ private:
 
     void setPendingCancelable(const QString &peerId, const QString &id, bool cancelable);
     const bool allowLoopbackHttp_;
+    const bool persistHistory_;
     ChatHistory history_;
     QString startedOutboxId_;
     QNetworkAccessManager network_;

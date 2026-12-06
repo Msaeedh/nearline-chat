@@ -1,3 +1,4 @@
+#include <QSslSocket>
 #include "peerhub.h"
 #include "privatehost.h"
 #include "sharedavatar.h"
@@ -11,6 +12,7 @@
 #endif
 #include <QLoggingCategory>
 #include <QFileInfo>
+#include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkDatagram>
@@ -45,6 +47,16 @@ Q_LOGGING_CATEGORY(nearbyDelivery, "nearline.nearby.delivery")
 constexpr int kMaxSocketsPerDirection = 16;
 constexpr int kSocketTimeoutMs = 5000;
 constexpr auto kProtocol = "nearline/1";
+constexpr qsizetype kMaxNearbyPins = 256;
+QByteArray decodeFingerprint(const QJsonValue &value) {
+    const auto text = value.toString().toLatin1();
+    if (text.size() != 64) return {};
+    const auto decoded = QByteArray::fromHex(text);
+    return decoded.size() == 32 && decoded.toHex() == text ? decoded : QByteArray{};
+}
+QString readableFingerprint(const QByteArray &raw) {
+    return QString::fromLatin1(raw.toHex(':').toUpper());
+}
 const QHostAddress kNearbyGroup(QStringLiteral("239.255.47.59"));
 
 void updateWifiReception(bool enabled) {
@@ -179,6 +191,14 @@ PeerHub::PeerHub(DiscoveryOptions options, QObject *parent)
     displayName_ = options_.savePreferences
         ? normalizedDisplayName(QSettings().value("discovery/displayName").toString())
         : QString();
+    if (options_.savePreferences) {
+        QSettings settings;
+        settings.beginGroup(QStringLiteral("discovery/tlsPins"));
+        for (const auto &key : settings.childKeys()) {
+            const auto value = settings.value(key).toByteArray();
+            if (isId(key) && value.size() == 32) nearbyPins_.insert(key, value);
+        }
+    }
     const auto savedPeers = history_.savedPeers(kMaxPeers);
     for (auto it = savedPeers.cbegin(); it != savedPeers.cend(); ++it) {
         auto &peer = peers_[it.key()];
@@ -189,10 +209,10 @@ PeerHub::PeerHub(DiscoveryOptions options, QObject *parent)
     }
     // Nearby discovery and direct payloads are confined to the observed
     // local IPv4 link. An application/system proxy is not a LAN route.
-    server_.setProxy(QNetworkProxy::NoProxy);
+    NearlineSecurity::configureDirectServer(server_, this);
     discovery_.setProxy(QNetworkProxy::NoProxy);
     server_.setMaxPendingConnections(kMaxSocketsPerDirection);
-    connect(&server_, &QTcpServer::newConnection, this, &PeerHub::receiveConnections);
+    connect(&server_, &QTcpServer::pendingConnectionAvailable, this, &PeerHub::receiveConnections);
     connect(&discovery_, &QUdpSocket::readyRead, this, &PeerHub::receiveDiscovery);
     connect(&heartbeat_, &QTimer::timeout, this, [this] {
         if (!listen()) return;
@@ -257,7 +277,7 @@ void PeerHub::setActive(bool active) {
 }
 
 bool PeerHub::listen() {
-    if (!active_) return false;
+    if (!active_ || server_.sslConfiguration().localCertificate().isNull()) return false;
     const bool loopback = !options_.loopbackTargets.isEmpty();
     const auto address = loopback ? QHostAddress::LocalHost : QHostAddress::AnyIPv4;
     if (!server_.isListening() && !server_.listen(address, 0)) return false;
@@ -311,6 +331,10 @@ void PeerHub::updateMulticastMemberships() {
 void PeerHub::refresh() {
     if (!active_) return;
     if (!listen()) {
+        if (server_.sslConfiguration().localCertificate().isNull()) {
+            setNotice(tr("Nearby cannot start without a secure device identity."));
+            return;
+        }
         const auto error = discovery_.error();
         if (error == QAbstractSocket::AddressInUseError || error == QAbstractSocket::SocketAccessError)
             setNotice(tr("Could not reserve the Nearby port. Quit any other Nearline copy, then try Refresh."));
@@ -345,8 +369,8 @@ void PeerHub::setLocalTransferPort(quint16 port) {
 }
 QPair<QHostAddress, quint16> PeerHub::localTransferRoute(const QString &peerId) const {
     const auto it = peers_.constFind(peerId);
-    if (!active_ || it == peers_.cend() || !it->online || !localAddress(it->address)
-        || (!it->address.isLoopback() && !PrivateHost::allowed(it->address))) return {};
+    if (!active_ || it == peers_.cend() || !it->online || it->securityConflict
+        || nearbyPinnedCertificate(peerId).isEmpty() || !localAddress(it->address) || (!it->address.isLoopback() && !PrivateHost::allowed(it->address))) return {};
     return {it->address, it->transferPort};
 }
 bool PeerHub::localTransferPeer(const QString &peerId, const QHostAddress &source) const {
@@ -354,29 +378,162 @@ bool PeerHub::localTransferPeer(const QString &peerId, const QHostAddress &sourc
     return active_ && it != peers_.cend() && it->online && it->sources.contains(source) && localAddress(source)
         && (source.isLoopback() || PrivateHost::allowed(source));
 }
+QByteArray PeerHub::nearbyPinnedCertificate(const QString &peerId) const {
+    return nearbyPins_.value(peerId);
+}
+
+bool PeerHub::matchesNearbyCertificate(const QString &peerId, const QSslCertificate &certificate) const {
+    const auto pin = nearbyPinnedCertificate(peerId);
+    return !pin.isEmpty() && NearlineSecurity::validLocalCertificate(certificate)
+        && NearlineSecurity::fingerprint(certificate) == pin;
+}
+
+QString PeerHub::nearbyFingerprint() const {
+    return readableFingerprint(NearlineSecurity::deviceFingerprint());
+}
+
+bool PeerHub::pinNearbyCertificate(const QString &peerId, const QByteArray &print) {
+    if (!isId(peerId) || print.size() != 32) return false;
+    const auto known = nearbyPinnedCertificate(peerId);
+    if (!known.isEmpty()) return known == print;
+    if (nearbyPins_.size() >= kMaxNearbyPins) {
+        setNotice(tr("Nearby device trust storage is full; this new device was not trusted."));
+        return false;
+    }
+    if (options_.savePreferences) {
+        QSettings settings;
+        settings.setValue(QStringLiteral("discovery/tlsPins/") + peerId, print);
+        settings.sync();
+        if (settings.status() != QSettings::NoError) {
+            setNotice(tr("Could not save this device’s secure identity."));
+            return false;
+        }
+    }
+    nearbyPins_.insert(peerId, print);
+    QTimer::singleShot(0, this, &PeerHub::peersChanged);
+    return true;
+}
+
 bool PeerHub::localTransferAvailable(const QString &peerId) const {
     return localTransferRoute(peerId).second != 0;
 }
-void PeerHub::beginStreamedFile(const QString &peerId, const QString &transferId, const QString &name,
-                                bool outgoing, bool shared) {
-    recordMessage(peerId, transferId, {{QStringLiteral("kind"), QStringLiteral("file")},
+QString PeerHub::prepareStreamedFile(const QString &peerId, const QString &transferId,
+                                     const QString &name, qint64 size) {
+    constexpr qint64 maxOfflineSnapshotBytes = 512LL * 1024 * 1024;
+    if (!active_ || !isId(transferId) || !peers_.contains(peerId) || size < 0
+        || size > maxOfflineSnapshotBytes) return {};
+    qsizetype count = 0;
+    qint64 bytes = 0;
+    for (const auto &peer : std::as_const(peers_))
+        for (const auto &entry : peer.messages) {
+            const auto row = entry.toMap();
+            if (!row.value("_streamQueued").toBool()) continue;
+            ++count;
+            bytes += row.value("_streamSize").toLongLong();
+        }
+    if (count >= 12 || bytes + size > maxOfflineSnapshotBytes) return {};
+    const auto path = history_.outgoingAttachmentPath(peerId, transferId);
+    if (path.isEmpty() || !recordMessage(peerId, transferId, {
+        {"kind", "file"}, {"name", name}, {"streamed", true}, {"_nearbyQueued", true},
+        {"_streamQueued", true}, {"_streamSize", size}, {"canCancel", true}}, true, "preparing"))
+        return {};
+    return path;
+}
+
+bool PeerHub::completeStreamedPreparation(const QString &peerId, const QString &transferId, bool success) {
+    const auto peer = peers_.constFind(peerId);
+    if (peer == peers_.cend()) return false;
+    for (qsizetype i = 0; i < peer->messages.size(); ++i) {
+        auto row = peer->messages.at(i).toMap();
+        if (row.value("messageId") != transferId || !row.value("_streamQueued").toBool()
+            || row.value("delivery") != QStringLiteral("preparing")) continue;
+        if (success) {
+            const auto path = history_.outgoingAttachmentPath(peerId, transferId);
+            const QFileInfo file(path);
+            if (!file.isFile() || file.size() != row.value("_streamSize").toLongLong()) return false;
+            row["archivePath"] = path;
+            row["_newArchive"] = true;
+            row["delivery"] = QStringLiteral("queued");
+        } else {
+            row["delivery"] = QStringLiteral("failed");
+            row["transferResult"] = tr("Could not save an offline copy. Check available storage and file access.");
+            row.remove("_nearbyQueued");
+            row.remove("_streamQueued");
+            row.remove("_streamSize");
+            row.remove("canCancel");
+        }
+        return setInteractionRow(peerId, i, row, true);
+    }
+    return false;
+}
+
+QVariantList PeerHub::queuedStreamedFiles() const {
+    QVariantList pending;
+    for (const auto &peer : std::as_const(peers_))
+        for (const auto &entry : peer.messages) {
+            const auto row = entry.toMap();
+            if (row.value("_streamQueued").toBool() && row.value("delivery") == QStringLiteral("queued"))
+                pending.push_back(entry);
+        }
+    return pending;
+}
+
+bool PeerHub::didReceiveStreamedFile(const QString &peerId, const QString &transferId) const {
+    const auto peer = peers_.constFind(peerId);
+    if (peer == peers_.cend()) return false;
+    if (peer->discardedIncoming.contains(transferId)) return true;
+    return std::any_of(peer->messages.cbegin(), peer->messages.cend(), [&](const QVariant &entry) {
+        const auto row = entry.toMap();
+        return row.value("messageId") == transferId && !row.value("outgoing").toBool()
+            && row.value("streamed").toBool() && row.value("delivery") == QStringLiteral("received");
+    });
+}
+
+bool PeerHub::beginStreamedFile(const QString &peerId, const QString &transferId, const QString &name,
+                               bool outgoing, bool shared) {
+    const auto peer = peers_.constFind(peerId);
+    if (peer == peers_.cend()) return false;
+    for (qsizetype i = 0; i < peer->messages.size(); ++i) {
+        auto row = peer->messages.at(i).toMap();
+        if (row.value("messageId") != transferId || row.value("outgoing").toBool() != outgoing) continue;
+        if ((outgoing && row.value("_streamQueued").toBool()
+                && row.value("delivery") == QStringLiteral("queued"))
+            || (!outgoing && row.value("streamed").toBool() && row.value("delivery") == QStringLiteral("failed"))) {
+            row["delivery"] = QStringLiteral("sending");
+            row.remove("canCancel");
+            return setInteractionRow(peerId, i, row, true);
+        }
+        return false;
+    }
+    return recordMessage(peerId, transferId, {{QStringLiteral("kind"), QStringLiteral("file")},
         {QStringLiteral("name"), name}, {QStringLiteral("streamed"), true},
         {QStringLiteral("sharedFile"), shared}}, outgoing, QStringLiteral("sending"));
 }
 void PeerHub::finishStreamedFile(const QString &peerId, const QString &transferId, bool outgoing,
-                                 bool delivered, const QString &status, const QString &localCopy) {
+                                 bool delivered, const QString &status, const QString &localCopy, bool retry) {
     auto peer = peers_.find(peerId);
     if (peer == peers_.end()) return;
     for (auto &entry : peer->messages) {
         auto row = entry.toMap();
+        const auto state = row.value("delivery").toString();
         if (row.value("messageId").toString() != transferId || row.value("outgoing").toBool() != outgoing
-            || !row.value("streamed").toBool() || row.value("delivery").toString() != QStringLiteral("sending")) continue;
+            || !row.value("streamed").toBool() || (state != QStringLiteral("sending")
+                && !(state == QStringLiteral("queued") && row.value("_streamQueued").toBool()))) continue;
+        const bool queued = row.value("_streamQueued").toBool();
+        const bool willRetry = queued && outgoing && !delivered && retry;
         row["delivery"] = delivered ? (!outgoing ? QStringLiteral("received")
             : row.value("seenBy").toStringList().isEmpty() ? QStringLiteral("sent") : QStringLiteral("read"))
-            : QStringLiteral("failed");
-        row["transferResult"] = status;
+            : willRetry ? QStringLiteral("queued") : QStringLiteral("failed");
+        row["transferResult"] = willRetry ? tr("Connection interrupted. Nearline will retry.") : status;
+        if (willRetry) row["canCancel"] = true;
+        else {
+            row.remove("_nearbyQueued");
+            row.remove("_streamQueued");
+            row.remove("_streamSize");
+            row.remove("canCancel");
+        }
         const QFileInfo file(localCopy);
-        if (delivered && !localCopy.isEmpty() && file.isAbsolute() && file.isFile()) {
+        if (!queued && delivered && !localCopy.isEmpty() && file.isAbsolute() && file.isFile()) {
             row["localCopy"] = localCopy;
             if (outgoing) {
                 row["localSourceLength"] = file.size();
@@ -412,7 +569,8 @@ QVariantList PeerHub::peers() const {
         result.push_back(QVariantMap{{"id", id}, {"name", peer.name}, {"online", peer.online},
             {"hasPhoto", !peer.avatarHash.isEmpty()}, {"deviceType", peer.deviceType},
             {"lanAddress", peer.online && peer.sources.contains(peer.address) ? peer.address.toString() : QString()},
-            {"connectionStatus", peerStatus(peer)}});
+            {"connectionStatus", peerStatus(peer)},
+            {"fingerprint", readableFingerprint(nearbyPinnedCertificate(id))}});
     }
     return result;
 }
@@ -425,6 +583,8 @@ qint64 PeerHub::nearbyOnlineMilliseconds(const QString &id) const {
 QString PeerHub::peerStatus(const Peer &peer) const {
     if (!active_) return QStringLiteral("paused");
     if (!peer.online) return QStringLiteral("offline");
+    if (peer.securityConflict) return QStringLiteral("identity-changed");
+    if (peer.advertisedCertificate.isEmpty()) return QStringLiteral("upgrade-required");
     if (peer.deliveryFailures >= 2) return QStringLiteral("no-ack");
     if (peer.probeToken.isEmpty()) return QStringLiteral("nearby");
     if (routeReady(peer)) return QStringLiteral("direct");
@@ -494,10 +654,12 @@ QString PeerHub::statusText() const {
     const auto it = peers_.constFind(selected_);
     if (it != peers_.cend()) {
         if (!it->online) return tr("This person is offline.");
+        if (it->securityConflict) return tr("The Nearby identity changed. Verify this device before messaging.");
+        if (it->advertisedCertificate.isEmpty()) return tr("This device needs a Nearline update for encrypted chat.");
         if (it->deliveryFailures >= 2) return tr("Nearby device found, but it hasn’t confirmed delivery. The queued message will retry.");
         if (!routeReady(*it)) return it->probeFailures < 2 ? tr("Nearby device found. Checking the direct connection…")
             : tr("Nearby device found, but the direct connection is blocked. Check Wi-Fi isolation and firewall.");
-        return tr("Direct chat · Local network");
+        return tr("Encrypted direct chat · Local network");
     }
     int online = 0;
     for (const auto &peer : peers_) if (peer.online) ++online;
@@ -527,7 +689,8 @@ QJsonObject PeerHub::discoveryAnnouncement() const {
         {"deviceType", localDeviceType()},
         {"attachments", true}, {"largeFiles", true}, {"fileStreamPort", localTransferPort_},
         {"interactions", kInteractionProtocolVersion}, {"probeToken", probeToken_}, {"sessionAcks", true},
-        {"avatarVersion", QString::fromLatin1(sharedAvatarHash_)}};
+        {"avatarVersion", QString::fromLatin1(sharedAvatarHash_)},
+        {"tlsCertificate", QString::fromLatin1(NearlineSecurity::deviceFingerprint().toHex())}};
 }
 QByteArray PeerHub::discoveryStamp() const {
     return QJsonDocument(discoveryAnnouncement()).toJson(QJsonDocument::Compact);
@@ -599,6 +762,17 @@ bool PeerHub::observePeer(const QJsonObject &json, const QHostAddress &sender,
     const bool sessionAcks = !token.isEmpty() && json.value("sessionAcks").toBool();
     if (!isId(candidate) || candidate == id_ || port <= 0 || port > 65535) return false;
     auto found = peers_.find(candidate);
+    const auto advertisedCertificate = decodeFingerprint(json.value("tlsCertificate"));
+    const auto pin = nearbyPinnedCertificate(candidate);
+    if (!pin.isEmpty() && !advertisedCertificate.isEmpty() && pin != advertisedCertificate) {
+        if (found != peers_.end() && !found->securityConflict) {
+            found->securityConflict = true;
+            emit peersChanged();
+            if (candidate == selected_) emit statusTextChanged();
+        }
+        return false;
+    }
+    if (!pin.isEmpty() && advertisedCertificate.isEmpty()) return false;
     if (found != peers_.end() && (found->online || clock_.elapsed() < found->recoveryUntil) && found->sessionAcks) {
         // An older portable copy can share the identity with the newer
         // foreground app, but it may not displace a live upgraded session.
@@ -641,7 +815,8 @@ bool PeerHub::observePeer(const QJsonObject &json, const QHostAddress &sender,
     if (newRoute && !sessionChanged && found->routes.size() >= kMaxRoutesPerPeer) return false;
     const bool becameOnline = trustedRoute && !found->online;
     const bool replyNeeded = trustedRoute && (becameOnline || sessionChanged || !found->sources.contains(sender));
-    const bool endpointChanged = found->routes.value(sender) != quint16(port) || sessionChanged;
+    const bool endpointChanged = found->routes.value(sender) != quint16(port) || sessionChanged
+        || found->advertisedCertificate != advertisedCertificate;
     if (endpointChanged && (found->address.isNull() || found->address == sender || sessionChanged)) {
         const auto flight = textFlights_.value(candidate);
         if (flight && (sessionChanged || (flight->property("nearlineTargetIp").toUInt() == sender.toIPv4Address()
@@ -686,11 +861,12 @@ bool PeerHub::observePeer(const QJsonObject &json, const QHostAddress &sender,
         && QByteArray::fromHex(avatarVersion).size() == 16 ? avatarVersion : QByteArray();
     const bool interactions = json.value("interactions").toInt() == kInteractionProtocolVersion;
     const auto type = validDeviceType(json.value("deviceType"));
-    const bool changed = found->deviceType != type || (preferSender && found->address != sender)
+    const bool changed = found->securityConflict || found->deviceType != type || (preferSender && found->address != sender)
         || found->avatarHash != announcedPhoto || becameOnline || found->name != name
         || found->transferPort != transferPort || found->interactions != interactions || endpointChanged;
     found->name = name;
     found->deviceType = type;
+    found->advertisedCertificate = advertisedCertificate;
     if (preferSender) {
         found->address = sender;
         found->port = quint16(port);
@@ -735,8 +911,8 @@ void PeerHub::receiveDiscovery() {
 }
 
 bool PeerHub::routeReady(const Peer &peer) const {
-    return peer.online && (peer.probeToken.isEmpty() || (peer.proofAt >= 0 && peer.verifiedAddress == peer.address
-        && clock_.elapsed() - peer.proofAt < options_.expiryMs));
+    return peer.online && !peer.securityConflict && !peer.advertisedCertificate.isEmpty()
+        && peer.proofAt >= 0 && peer.verifiedAddress == peer.address && clock_.elapsed() - peer.proofAt < options_.expiryMs;
 }
 
 void PeerHub::probeKnownPeers() {
@@ -750,7 +926,8 @@ void PeerHub::probeKnownPeers() {
     for (const auto &peerId : ids) {
         if (probeFlights_.size() >= kMaxProbeFlights) return;
         auto peer = peers_.find(peerId);
-        if (peer == peers_.end() || peer->probeToken.isEmpty() || peer->routes.isEmpty()
+        if (peer == peers_.end() || peer->advertisedCertificate.isEmpty()
+            || peer->probeToken.isEmpty() || peer->routes.isEmpty()
             || (now - peer->routeObservedAt > options_.expiryMs * 3LL && now >= peer->recoveryUntil)
             || probeFlights_.value(peerId) || (peer->lastProbeAt >= 0 && now - peer->lastProbeAt < interval)) continue;
         auto choices = peer->routes.keys();
@@ -770,8 +947,11 @@ void PeerHub::probePeer(const QString &peerId, const QHostAddress &address, quin
                         const QHostAddress &source, const QString &token) {
     const auto local = linkSource(address, 0, source);
     if (!port || local.isNull()) return;
-    auto *socket = new QTcpSocket(this);
-    socket->setProxy(QNetworkProxy::NoProxy);
+    const auto proposed = peers_.value(peerId).advertisedCertificate;
+    const auto pinned = nearbyPinnedCertificate(peerId);
+    if (!pinned.isEmpty() && pinned != proposed) return;
+    auto *socket = NearlineSecurity::newDirectSocket(this, proposed);
+    if (!socket) return;
     socket->setReadBufferSize(kMaxTextFrame + 2);
     probeFlights_.insert(peerId, socket);
     const auto challenge = newId();
@@ -781,16 +961,18 @@ void PeerHub::probePeer(const QString &peerId, const QHostAddress &address, quin
     request["messageId"] = challenge;
     request["targetToken"] = token;
     const auto bytes = frame(request);
-    const auto finish = [this, socket, peerId, address, port, token](bool confirmed) {
+    const auto finish = [this, socket, peerId, address, port, token, proposed](bool confirmed) {
         if (probeFlights_.value(peerId) != socket) return;
+        if (!confirmed) qCDebug(nearbyDelivery) << "Nearby proof did not complete:" << socket->error() << socket->errorString();
         probeFlights_.remove(peerId);
         auto peer = peers_.find(peerId);
         if (peer != peers_.end() && peer->probeToken == token && peer->routes.value(address) == port) {
-            if (confirmed) {
+            if (confirmed && pinNearbyCertificate(peerId, proposed)) {
                 const auto previousStatus = peerStatus(*peer);
                 const bool addressChanged = peer->address != address;
                 const bool becameOnline = !peer->online;
                 const auto name = peer->name;
+                peer->securityConflict = false;
                 peer->address = address;
                 peer->port = port;
                 peer->verifiedAddress = address;
@@ -820,8 +1002,8 @@ void PeerHub::probePeer(const QString &peerId, const QHostAddress &address, quin
         socket->abort();
         socket->deleteLater();
     };
-    QObject::connect(socket, &QTcpSocket::connected, this, [socket, bytes, finish] {
-        if (socket->write(bytes) != bytes.size()) finish(false);
+    QObject::connect(socket, &QSslSocket::encrypted, this, [socket, bytes, finish] {
+        if (!socket->property("nearlineTlsVerified").toBool() || socket->write(bytes) != bytes.size()) finish(false);
     });
     const auto pending = std::make_shared<QByteArray>();
     const auto consume = [this, socket, pending, finish, peerId, challenge, token] {
@@ -842,8 +1024,8 @@ void PeerHub::probePeer(const QString &peerId, const QHostAddress &address, quin
         if (error != QAbstractSocket::RemoteHostClosedError) closed();
     });
     QTimer::singleShot(kProbeTimeoutMs, socket, [finish] { finish(false); });
-    if (!socket->bind(local, 0, QAbstractSocket::DontShareAddress)) { finish(false); return; }
-    socket->connectToHost(address, port);
+    if (!NearlineSecurity::bindDirectSource(socket, local)) { finish(false); return; }
+    socket->connectToHostEncrypted(address.toString(), port);
 }
 
 void PeerHub::expirePeers() {
@@ -959,10 +1141,17 @@ bool PeerHub::recordMessage(const QString &peerId, const QString &messageId, con
     row["time"] = QDateTime::currentDateTime().toString("HH:mm");
     row["_sequence"] = ++sequence_;
     history_.archive(peerId, row);
+    const bool inlineAttachment = (row.value("kind") == QStringLiteral("file")
+            || row.value("kind") == QStringLiteral("voice")) && !row.value("streamed").toBool();
+    const bool persist = options_.savePreferences && options_.saveHistory;
+    if (persist && inlineAttachment && row.value("archivePath").toString().isEmpty()) return false;
     next.push_back(row);
     const bool saved = history_.save(peerId, it->name, next);
-    if (options_.savePreferences && options_.saveHistory && row.value("kind") == QStringLiteral("text") && !saved) {
-        qCWarning(nearbyDelivery) << "Could not persist a Nearby text in local history.";
+    row.remove("_newArchive");
+    next.back() = row;
+    if (persist && (row.value("kind") == QStringLiteral("text") || inlineAttachment
+                    || row.value("_streamQueued").toBool()) && !saved) {
+        qCWarning(nearbyDelivery) << "Could not persist message in local history.";
         return false;
     }
     if (displaced.isValid()) removeAttachmentBytes(displaced);
@@ -986,7 +1175,14 @@ void PeerHub::updateDelivery(const QString &peerId, const QString &messageId, co
         if (row.value("outgoing").toBool() && row.value("messageId").toString() == messageId) {
             if (row.value("delivery") == QStringLiteral("read") && delivery == QStringLiteral("sent")) return;
             row["delivery"] = delivery;
-            if (delivery == QStringLiteral("sent")) row.remove("_nearbyQueued");
+            if (delivery == QStringLiteral("sent") || delivery == QStringLiteral("failed")
+                || delivery == QStringLiteral("canceled")) {
+                row.remove("_nearbyQueued");
+                row.remove("_queueBytes");
+            }
+            if (row.value("_nearbyQueued").toBool() && row.value("kind") != QStringLiteral("text"))
+                row["canCancel"] = delivery == QStringLiteral("queued");
+            else row.remove("canCancel");
             entry = row;
             history_.save(peerId, it->name, it->messages);
             if (delivery == QStringLiteral("failed")) emit deliveryFailed(it->name);
@@ -1002,6 +1198,9 @@ bool PeerHub::setInteractionRow(const QString &peerId, qsizetype position, const
     auto next = peer->messages;
     next[position] = row;
     if (options_.savePreferences && options_.saveHistory && !history_.save(peerId, peer->name, next)) return false;
+    auto clean = row;
+    clean.remove("_newArchive");
+    next[position] = clean;
     peer->messages = std::move(next);
     if (notify && selected_ == peerId) emit messagesChanged();
     return true;
@@ -1065,6 +1264,8 @@ bool PeerHub::applyInteraction(const QString &peerId, const QString &targetId, c
                 row["delivery"] = QStringLiteral("read");
             row["seenBy"] = QStringList{peer->name};
             row.remove("_nearbyQueued");
+            row.remove("_queueBytes");
+            row.remove("canCancel");
         } else {
             if (row.value("_peerReactionRevision").toInt() >= revision) return true;
             row["_peerReactionRevision"] = revision;
@@ -1110,9 +1311,9 @@ void PeerHub::requestProfilePhoto(const QString &peerId) {
         emit profilePhotoReady(peerId, {});
         return;
     }
+    auto *socket = NearlineSecurity::newDirectSocket(this, nearbyPinnedCertificate(peerId));
+    if (!socket) { emit profilePhotoReady(peerId, {}); return; }
     avatarRequests_.insert(peerId);
-    auto *socket = new QTcpSocket(this);
-    socket->setProxy(QNetworkProxy::NoProxy);
     socket->setReadBufferSize(SharedAvatar::maxEncoded + 1024);
     const auto messageId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     const auto finish = [this, socket, peerId](const QUrl &photo) {
@@ -1122,7 +1323,8 @@ void PeerHub::requestProfilePhoto(const QString &peerId) {
         socket->deleteLater();
         emit profilePhotoReady(peerId, photo);
     };
-    QObject::connect(socket, &QTcpSocket::connected, this, [this, socket, peerId, messageId] {
+    QObject::connect(socket, &QSslSocket::encrypted, this, [this, socket, peerId, messageId] {
+        if (!socket->property("nearlineTlsVerified").toBool()) return;
         socket->write(frame(QJsonObject{{"protocol", kProtocol}, {"type", "avatar-request"},
             {"from", id_}, {"to", peerId}, {"messageId", messageId}, {"fromToken", probeToken_}}));
     });
@@ -1147,14 +1349,14 @@ void PeerHub::requestProfilePhoto(const QString &peerId) {
     QObject::connect(socket, &QTcpSocket::disconnected, this, [finish] { finish({}); });
     QObject::connect(socket, &QTcpSocket::errorOccurred, this, [finish](QAbstractSocket::SocketError) { finish({}); });
     QTimer::singleShot(4500, socket, [finish] { finish({}); });
-    socket->connectToHost(peer->address, peer->port);
+    socket->connectToHostEncrypted(peer->address.toString(), peer->port);
 }
 
 void PeerHub::receiveConnections() {
     while (server_.hasPendingConnections()) {
-        auto *socket = server_.nextPendingConnection();
+        auto *socket = qobject_cast<QSslSocket *>(server_.nextPendingConnection());
         if (!socket) continue;
-        if (!active_ || activeInbound_ >= kMaxInbound || !localAddress(socket->peerAddress())) {
+        if (!NearlineSecurity::validLocalCertificate(socket->peerCertificate()) || !active_ || activeInbound_ >= kMaxInbound || !localAddress(socket->peerAddress())) {
             socket->abort();
             socket->deleteLater();
             continue;
@@ -1185,9 +1387,12 @@ void PeerHub::receiveConnections() {
             if (type == "nearby-probe") {
                 const auto local = linkSource(socket->peerAddress(), 0, socket->localAddress());
                 const auto claimedId = json.value("id").toString();
-                if (json.value("to").toString() == id_ && isId(messageId)
+                const auto print = NearlineSecurity::fingerprint(socket->peerCertificate());
+                if (json.value("to").toString() == id_ && isId(messageId) && isId(claimedId) && claimedId != id_
                     && json.value("targetToken").toString() == probeToken_ && !displayName_.isEmpty()
-                    && observePeer(json, socket->peerAddress(), local, 0, false)) {
+                    && print == decodeFingerprint(json.value("tlsCertificate"))
+                    && observePeer(json, socket->peerAddress(), local, 0, false)
+                    && pinNearbyCertificate(claimedId, print)) {
                     socket->write(frame(QJsonObject{{"protocol", kProtocol}, {"type", "nearby-proof"},
                         {"from", id_}, {"to", claimedId}, {"messageId", messageId}, {"probeToken", probeToken_}}));
                     socket->disconnectFromHost();
@@ -1204,7 +1409,8 @@ void PeerHub::receiveConnections() {
             const auto fromToken = json.value("fromToken").toString();
             const bool envelopeValid = json.value("protocol").toString() == kProtocol
                 && json.value("to").toString() == id_ && isId(messageId)
-                && validRecentlyDiscovered && peer->sources.contains(socket->peerAddress())
+                && validRecentlyDiscovered && matchesNearbyCertificate(peerId, socket->peerCertificate())
+                && peer->sources.contains(socket->peerAddress())
                 && (targetToken.isEmpty() || targetToken == probeToken_)
                 && (type == "avatar-request" || !peer->sessionAcks || fromToken == peer->probeToken);
             if (envelopeValid && type == "avatar-request" && peer->online) {
@@ -1298,37 +1504,94 @@ bool PeerHub::sendPayload(const QVariantMap &payload) {
         setNotice(tr("Choose a file up to 50 MB or a voice note up to 5 MiB."));
         return false;
     }
-    return sendPacket(safe);
+    const auto peer = peers_.constFind(selected_);
+    if (!active_ || peer == peers_.cend()) {
+        setNotice(tr("Select a Nearby chat to send an attachment."));
+        return false;
+    }
+    const auto size = NearlineAttachment::decodedSize(safe.value("data").toString());
+    const auto count = std::count_if(peer->messages.cbegin(), peer->messages.cend(), [](const QVariant &entry) {
+        return entry.toMap().value("_nearbyQueued").toBool();
+    });
+    qint64 pendingBytes = 0;
+    for (const auto &recipient : std::as_const(peers_))
+        for (const auto &entry : recipient.messages)
+            pendingBytes += entry.toMap().value("_queueBytes").toLongLong();
+    if (count >= kMaxQueuedPerChat || size <= 0 || pendingBytes + size > 100'000'000) {
+        setNotice(tr("The attachment outbox is full. Wait for a queued file to deliver or cancel it."));
+        return false;
+    }
+    auto row = safe;
+    row["_nearbyQueued"] = true;
+    row["_queueBytes"] = size;
+    row["canCancel"] = true;
+    if (!recordMessage(selected_, newId(), row, true, "queued")) {
+        setNotice(tr("Could not save this attachment in the local outbox."));
+        return false;
+    }
+    setNotice({});
+    flushQueuedAttachments();
+    return true;
 }
 
-bool PeerHub::sendPacket(const QVariantMap &payload) {
-    const bool attachment = payload.value("kind").toString() != "text";
-    const QString peerId = selected_;
-    const auto peer = peers_.constFind(peerId);
-    if (!active_ || peer == peers_.cend() || !peer->online) {
-        setNotice(tr("That person is offline. Wait for them to reappear."));
-        return false;
+bool PeerHub::cancelQueuedAttachment(const QString &messageId) {
+    auto peer = peers_.find(selected_);
+    if (peer == peers_.end() || !isId(messageId)) return false;
+    for (qsizetype i = 0; i < peer->messages.size(); ++i) {
+        auto row = peer->messages.at(i).toMap();
+        if (row.value("messageId") != messageId || !row.value("outgoing").toBool()
+            || !row.value("canCancel").toBool() || (row.value("delivery") != QStringLiteral("queued")
+                && row.value("delivery") != QStringLiteral("preparing")))
+            continue;
+        const bool streamed = row.value("_streamQueued").toBool();
+        row["delivery"] = QStringLiteral("canceled");
+        row.remove("_streamQueued");
+        row.remove("_streamSize");
+        if (streamed) row.remove("archivePath");
+        row.remove("_nearbyQueued");
+        row.remove("_queueBytes");
+        row.remove("canCancel");
+        const auto peerId = selected_;
+        if (!setInteractionRow(peerId, i, row, true)) return false;
+        if (streamed) {
+            emit queuedStreamCanceled(messageId);
+            QFile::remove(history_.outgoingAttachmentPath(peerId, messageId));
+        }
+        return true;
     }
-    if (attachment && !peer->canAttach) {
-        setNotice(tr("That person needs a newer Nearline version to receive attachments."));
-        return false;
-    }
-    if (attachment && !peer->largeFiles
-        && payload.value("data").toString().size() >= NearlineAttachment::maxEncodedFor(NearlineAttachment::relayInlineBytes)
-        && !NearlineAttachment::decodedSize(payload.value("data").toString(), NearlineAttachment::relayInlineBytes)) {
-        setNotice(tr("This person needs to update Nearline to receive files larger than 5 MiB."));
-        return false;
-    }
-    if (activeOutbound_ >= kMaxSocketsPerDirection || (attachment && activeAttachments_ >= kMaxActiveAttachments)) {
-        setNotice(tr("Messages are still being sent. Try again in a moment."));
-        return false;
-    }
+    return false;
+}
 
-    const QString messageId = newId();
-    setNotice({});
-    if (!recordMessage(peerId, messageId, payload, true, "sending")) return false;
-    if (!transmit(peerId, messageId, payload, true)) updateDelivery(peerId, messageId, "failed");
-    return true;
+void PeerHub::flushQueuedAttachments() {
+    if (!active_ || activeOutbound_ >= kMaxSocketsPerDirection || activeAttachments_ >= kMaxActiveAttachments) return;
+    for (const auto &peerId : peers_.keys()) {
+        const auto peer = peers_.constFind(peerId);
+        if (peer == peers_.cend() || !peer->online || !peer->canAttach || uploads_.contains(peerId)) continue;
+        QVariantMap pending;
+        for (const auto &entry : peer->messages) {
+            const auto row = entry.toMap();
+            if (row.value("_nearbyQueued").toBool() && row.value("kind") != QStringLiteral("text")
+                && !row.value("_streamQueued").toBool() && row.value("delivery") == QStringLiteral("queued")) { pending = row; break; }
+        }
+        if (pending.isEmpty()) continue;
+        const auto id = pending.value("messageId").toString();
+        const auto size = pending.value("_queueBytes").toLongLong();
+        if (!peer->largeFiles && size > NearlineAttachment::relayInlineBytes) {
+            updateDelivery(peerId, id, "failed");
+            if (peerId == selected_) setNotice(tr("This person needs to update Nearline to receive files larger than 5 MiB."));
+            continue;
+        }
+        const QVariantMap payload{{"kind", pending.value("kind")}, {"name", pending.value("name")},
+                                  {"data", history_.queuedAttachmentData(pending)}};
+        if (!validAttachment(payload)) {
+            updateDelivery(peerId, id, "failed");
+            if (peerId == selected_) setNotice(tr("A queued attachment is no longer available on this device."));
+            continue;
+        }
+        updateDelivery(peerId, id, "sending");
+        if (transmit(peerId, id, payload, true)) return;
+        updateDelivery(peerId, id, "queued");
+    }
 }
 
 void PeerHub::flushQueuedText() {
@@ -1341,7 +1604,8 @@ void PeerHub::flushQueuedText() {
         bool queuedText = false;
         for (const auto &entry : peer->messages) {
             const auto row = entry.toMap();
-            if (!row.value("_nearbyQueued").toBool() || row.value("delivery") != QStringLiteral("queued")) continue;
+            if (!row.value("_nearbyQueued").toBool() || row.value("delivery") != QStringLiteral("queued")
+                || row.value("kind") != QStringLiteral("text")) continue;
             const auto text = row.value("text").toString();
             const auto id = row.value("messageId").toString();
             if (validText(text) && isId(id))
@@ -1364,6 +1628,7 @@ void PeerHub::flushQueuedText() {
             break;
         }
     }
+    flushQueuedAttachments();
 }
 
 bool PeerHub::transmit(const QString &peerId, const QString &messageId, const QVariantMap &payload, bool attachment) {
@@ -1401,9 +1666,9 @@ bool PeerHub::transmit(const QString &peerId, const QString &messageId, const QV
     const auto source = linkSource(address, 0, peer->localRoutes.value(address));
     if (source.isNull()) return false;
 
-    auto *socket = new QTcpSocket(this);
-    socket->setProxy(QNetworkProxy::NoProxy);
-    if (!socket->bind(source, 0, QAbstractSocket::DontShareAddress)) {
+    auto *socket = NearlineSecurity::newDirectSocket(this, nearbyPinnedCertificate(peerId));
+    if (!socket) return false;
+    if (!NearlineSecurity::bindDirectSource(socket, source)) {
         socket->deleteLater();
         return false;
     }
@@ -1430,9 +1695,10 @@ bool PeerHub::transmit(const QString &peerId, const QString &messageId, const QV
                 uploads_.remove(peerId);
                 if (peerId == selected_) emit attachmentUploadChanged();
             }
-            updateDelivery(peerId, messageId, accepted ? "sent" : "failed");
+            updateDelivery(peerId, messageId, accepted ? "sent" : "queued");
             if (!accepted && active_ && selected_ == peerId)
-                setNotice(tr("The attachment could not reach the other device."));
+                setNotice(tr("The attachment remains queued. Nearline will retry when the other device is reachable."));
+            if (accepted) QTimer::singleShot(0, this, &PeerHub::flushQueuedAttachments);
         } else if (textFlights_.value(peerId) == socket) {
             textFlights_.remove(peerId);
             if (accepted) {
@@ -1483,8 +1749,8 @@ bool PeerHub::transmit(const QString &peerId, const QString &messageId, const QV
                 if (flight->advance(qMin(done, length)) && peerId == selected_) emit attachmentUploadChanged();
             });
     }
-    connect(socket, &QTcpSocket::connected, this, [socket, bytes, finish] {
-        if (socket->write(bytes) != bytes.size()) finish(false);
+    connect(socket, &QSslSocket::encrypted, this, [socket, bytes, finish] {
+        if (!socket->property("nearlineTlsVerified").toBool() || socket->write(bytes) != bytes.size()) finish(false);
     });
     const auto pending = std::make_shared<QByteArray>();
     const auto consumeAck = [this, socket, pending, peerId, messageId, expectedToken, finish] {
@@ -1510,6 +1776,6 @@ bool PeerHub::transmit(const QString &peerId, const QString &messageId, const QV
         if (error != QAbstractSocket::RemoteHostClosedError) closed();
     });
     QTimer::singleShot(attachment ? kAttachmentTimeoutMs : kSocketTimeoutMs, socket, [finish] { finish(false); });
-    socket->connectToHost(address, port);
+    socket->connectToHostEncrypted(address.toString(), port);
     return true;
 }

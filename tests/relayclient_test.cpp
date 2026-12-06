@@ -4,6 +4,9 @@
 #include "attachmentpayload.h"
 
 #include <QCoreApplication>
+#include <QDir>
+#include <QStandardPaths>
+#include <QUuid>
 #include <QEventLoop>
 #include <QTimer>
 #include <QFile>
@@ -59,7 +62,13 @@ int main(int argc, char **argv) {
     }
     QTemporaryDir tmp;
     QCoreApplication::setOrganizationName(QStringLiteral("NearlineTests"));
-    QCoreApplication::setApplicationName(QStringLiteral("RelayExternalShares"));
+    QCoreApplication::setApplicationName(QStringLiteral("Relay-")
+        + QUuid::createUuid().toString(QUuid::Id128).left(12));
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+    qputenv("XDG_DATA_HOME", tmp.path().toUtf8());
+#else
+    QStandardPaths::setTestModeEnabled(true);
+#endif
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, tmp.path());
     QFile config(tmp.filePath(QStringLiteral("rooms.json")));
@@ -93,7 +102,7 @@ int main(int argc, char **argv) {
         RelayClient denied(true);
         if (!denied.connectToRelay(url, QStringLiteral("test-room"), QString(40, u'x'), QStringLiteral("Denied"))
             || !await([&] { return denied.state() == QStringLiteral("rejected"); })) return 7;
-        RelayClient left(true), right(true);
+        RelayClient left(true, nullptr, true), right(true);
         if (!left.connectToRelay(url, QStringLiteral("test-room"), key, QStringLiteral("Mina"))
             || !right.connectToRelay(url, QStringLiteral("test-room"), key, QStringLiteral("Saeed"))
             || !await([&] { return !onlinePeer(left).isEmpty() && !onlinePeer(right).isEmpty(); })) return 8;
@@ -194,16 +203,23 @@ int main(int argc, char **argv) {
         if (!left.roomFilesSupported() || !right.roomFilesSupported()
             || left.sendRoomFiles({roomFile("would-not-send.txt"), roomFile("../unsafe.txt")})
             || left.roomMessages().size() != roomFilesBefore
-            || left.sendRoomFiles({roomFile("1"), roomFile("2"), roomFile("3"), roomFile("4"), roomFile("5"), roomFile("6")}))
+            || left.sendRoomFiles({roomFile("1"), roomFile("2"), roomFile("3"), roomFile("4"), roomFile("5"), roomFile("6"),
+                                   roomFile("7"), roomFile("8"), roomFile("9"), roomFile("10"), roomFile("11")}))
             return 60;
         const QString fileA = QStringLiteral("room-a.txt"), fileB = QStringLiteral("room-b.txt");
-        if (!left.sendRoomFiles({roomFile(fileA), roomFile(fileB)}) || !await([&] {
+        QVariantList tenRoomFiles{roomFile(fileA), roomFile(fileB)};
+        for (int i = 3; i <= 10; ++i)
+            tenRoomFiles.push_back(roomFile(QStringLiteral("Room file %1.txt").arg(i)));
+        const auto tenth = QStringLiteral("Room file 10.txt");
+        if (!left.sendRoomFiles(tenRoomFiles) || !await([&] {
             auto a = findMessage(right.roomMessages(), fileA);
             auto b = findMessage(right.roomMessages(), fileB);
             return a.value("kind").toString() == QLatin1String("file") && a.value("data").toString() == fileData
                 && b.value("kind").toString() == QLatin1String("file") && b.value("data").toString() == fileData
                 && findMessage(left.roomMessages(), fileA).value("delivery").toString() == QLatin1String("accepted")
-                && findMessage(left.roomMessages(), fileB).value("delivery").toString() == QLatin1String("accepted");
+                && findMessage(left.roomMessages(), fileB).value("delivery").toString() == QLatin1String("accepted")
+                && findMessage(left.roomMessages(), tenth).value("delivery").toString() == QLatin1String("accepted")
+                && findMessage(right.roomMessages(), tenth).value("data") == fileData;
         })) return 61;
         if (findMessage(right.messages(), fileA).contains("kind")) return 62;
         const QString canceledRoomFile = QStringLiteral("cancel-room-file.txt");
@@ -267,10 +283,33 @@ int main(int argc, char **argv) {
         if (!await([&] { return left.state() == QStringLiteral("retrying")
                                && right.state() == QStringLiteral("retrying"); })) return 13;
         if (!onlinePeer(left).isEmpty() || left.send(QStringLiteral("Do not start offline"))) return 14;
+        const auto offlineFile = QStringLiteral("offline-relay.txt");
+        const auto offlineVoice = QStringLiteral("offline-relay.wav");
+        const auto discardedOffline = QStringLiteral("offline-canceled.txt");
+        if (!left.sendPayload({{"kind", "file"}, {"name", offlineFile}, {"data", fileData}})
+            || !left.sendPayload({{"kind", "voice"}, {"name", offlineVoice}, {"data", voiceData}})
+            || !left.sendPayload({{"kind", "file"}, {"name", discardedOffline}, {"data", fileData}})) return 67;
+        const auto pending = findMessage(left.messages(), offlineFile);
+        const auto cancel = findMessage(left.messages(), discardedOffline).value("messageId").toString();
+        if (pending.value("delivery") != QStringLiteral("queued") || !pending.value("canCancel").toBool()) return 68;
+        left.disconnectRelay();
+        if (!left.connectToRelay(url, QStringLiteral("test-room"), key, QStringLiteral("Mina"))) return 69;
+        left.selectPeer(lpeer);
+        const auto recovered = findMessage(left.messages(), offlineFile);
+        if (recovered.value("delivery") != QStringLiteral("queued") || !recovered.value("canCancel").toBool()
+            || recovered.value("messageId") != pending.value("messageId") || !left.cancelQueuedAttachment(cancel))
+            return 70;
         if (!launch() || !await([&] {
             return left.state() == QStringLiteral("online") && right.state() == QStringLiteral("online")
                 && !onlinePeer(left).isEmpty() && !onlinePeer(right).isEmpty();
         })) return 15;
+        if (!await([&] {
+            return contains(right, QStringLiteral("file"), offlineFile, false, fileData)
+                && contains(right, QStringLiteral("voice"), offlineVoice, false, voiceData)
+                && findMessage(left.messages(), offlineFile).value("delivery") == QStringLiteral("accepted")
+                && findMessage(left.messages(), offlineVoice).value("delivery") == QStringLiteral("accepted");
+        }) || !findMessage(right.messages(), discardedOffline).isEmpty()
+            || findMessage(left.messages(), discardedOffline).value("delivery") != QStringLiteral("canceled")) return 71;
         if (!right.send(QStringLiteral("Reconnected")) || !await([&] {
             return contains(left, QStringLiteral("text"), QStringLiteral("Reconnected"), false);
         })) return 16;
@@ -305,5 +344,6 @@ int main(int argc, char **argv) {
     const auto status = exercise();
     stop();
     if (status != 0) qCritical("Nearline relay integration failed at check %d", status);
+    QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).removeRecursively();
     return status;
 }

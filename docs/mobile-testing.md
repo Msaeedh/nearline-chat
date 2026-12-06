@@ -15,4 +15,12 @@ The Android emulator launch check installs and opens the actual APK. It does not
 
 8. Receive a known PNG and PDF, open each from a completed chat attachment and from Shared Area downloads, and verify Android shows compatible viewers. Choose one and confirm it displays the expected file. Cancel another chooser and confirm Nearline keeps the file. Try a harmless fixture named with an unsupported or executable extension, and verify Nearline offers **Save as** rather than starting a viewer.
 
+## Chat regression checklist for Issue #4
+
+- In a direct conversation open the Android system file picker. Select one file, then ten, using a mix of local storage and a provider-backed document. All staged files should remain visible for review and removable individually. Select eleven to check that the limit is explained without silently sending or discarding files. Cancel a selection and confirm the draft stays intact.
+- Test on Windows and Android with the receiver offline: record and queue a voice note, queue a batch of files, and cancel one item. Restart the sender while the receiver is still offline; verify remaining items are still queued and the canceled item stays canceled. Reconnect and verify acknowledged, exactly-once delivery. Change or remove the original file after queueing and confirm the documented behavior.
+- Use the left-edge gesture and drawer button separately; test normal back gestures, dismissal, and tap targets with larger system fonts. Verify the compact headers and voice controls do not hide actions or push the composer under the keyboard.
+- Switch between Persian and English, reopen the app, and verify language persistence. In Persian, check names, text direction, a link, a mixed Persian/Latin filename, the file chooser, and Settings. Change themes and confirm their default backgrounds switch; select a custom background and test reset and restart.
+- For a real transfer comparison, time a byte-verified Windows–Android transfer over the same Wi-Fi and another through the same HTTPS relay, using the same fixture, versions, device locations and direction. Report median and slowest runs, transfer size and network path. Exclude time spent waiting for receiver approval from the transfer measurement and check cancellation separately.
+
 For signed iPhone builds and acceptance checks, see [iOS setup](../ios/README.md).

@@ -15,7 +15,7 @@ ColumnLayout {
     readonly property real elapsedMs: current ? attachments.playbackPosition : 0
     readonly property real durationMs: current && attachments.playbackDuration > 0
                                        ? attachments.playbackDuration : 1000 * (note ? note.duration || 0 : 0)
-    spacing: 3
+    spacing: 1
     component Action: NLButton {
         id: action
         required property string symbol
@@ -27,6 +27,18 @@ ColumnLayout {
         Layout.preferredHeight: 44
         padding: 0
 
+        background: Item {
+            Rectangle {
+                anchors.centerIn: parent
+                width: 30
+                height: 30
+                radius: 8
+                color: action.down ? Qt.darker(action.base, 1.17) : action.base
+                border.color: action.visualFocus ? action.focusColor : action.stroke
+                border.width: action.visualFocus ? 2 : 1
+                opacity: action.enabled ? 1 : 0.55
+            }
+        }
         // Draw monochrome symbols so they use the palette even on phones where
         // text symbols can be rendered as colorful emoji.
         contentItem: Item {
@@ -75,24 +87,25 @@ ColumnLayout {
     }
     RowLayout {
         Layout.fillWidth: true
+        spacing: 0
         Action {
             objectName: "playVoiceNoteButton"
             symbol: audioControls.playing ? "pause" : "play"
-            Accessible.name: audioControls.playing ? "Pause voice note" : audioControls.paused ? "Resume voice note" : "Play voice note"
+            Accessible.name: audioControls.playing ? qsTr("Pause voice note") : audioControls.paused ? qsTr("Resume voice note") : qsTr("Play voice note")
             onClicked: attachments.togglePlayback(audioControls.note, audioControls.playbackId)
         }
         Action {
             objectName: "stopVoiceNoteButton"
             symbol: "stop"
             enabled: audioControls.current && (audioControls.playing || audioControls.paused || audioControls.elapsedMs > 0)
-            Accessible.name: "Stop and reset voice note"
+            Accessible.name: qsTr("Stop and reset voice note")
             onClicked: attachments.stopPlayback()
         }
         Item { Layout.fillWidth: true }
         Action {
             objectName: "voiceNoteMessageMenu"
             symbol: "menu"
-            Accessible.name: "Voice note actions"
+            Accessible.name: qsTr("Voice note actions")
             onClicked: audioControls.menuRequested()
         }
     }
@@ -102,7 +115,7 @@ ColumnLayout {
         from: 0
         to: Math.max(1, audioControls.durationMs)
         enabled: audioControls.current && attachments.playbackSeekable && audioControls.durationMs > 0
-        Accessible.name: "Voice note position"
+        Accessible.name: qsTr("Voice note position")
         background: Rectangle {
             x: audioSeek.leftPadding
             y: audioSeek.topPadding + (audioSeek.availableHeight - height) / 2

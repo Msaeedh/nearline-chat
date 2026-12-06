@@ -25,7 +25,7 @@ Dialog {
     width: Math.min(parent.width - 28, 460)
     padding: 18
     modal: true
-    title: "Shared Files · Internet"
+    title: qsTr("Shared Files · Internet")
     standardButtons: Dialog.Close
     palette.window: app.raised
     palette.windowText: app.ink
@@ -63,6 +63,8 @@ Dialog {
         Layout.fillWidth: true
     }
     contentItem: ScrollView {
+        LayoutMirroring.enabled: !!sheet.app.rtl
+        LayoutMirroring.childrenInherit: true
         implicitHeight: Math.min(content.implicitHeight, Math.max(130, sheet.parent.height - 155))
         contentWidth: availableWidth
         clip: true
@@ -71,19 +73,19 @@ Dialog {
             width: parent.width
             spacing: 10
             Detail {
-                text: sheet.share.peerName ? "Private share with " + sheet.share.peerName : "No room member selected."
+                text: sheet.share.peerName ? qsTr("Private share with ") + sheet.share.peerName : qsTr("No room member selected.")
                 color: sheet.app.ink
                 font.bold: true
             }
             Detail {
-                text: "Choose one file to offer to this person. They see only its name until you approve their download request. The file arrives in this private chat, not in the room. Your local Shared Files list stays private."
+                text: qsTr("Choose one file to offer to this person. They see only its name until you approve their download request. The file arrives in this private chat, not in the room. Your local Shared Files list stays private.")
             }
             Detail {
                 visible: !sheet.relay || !sheet.relay.externalSharingSupported || !sheet.share.ready
                 text: !sheet.relay || !sheet.relay.externalSharingSupported
-                      ? "Private Internet shares need an updated HTTPS relay. They are not available in device-hosted rooms."
-                      : sheet.share.peerSupports ? "Both members must be online to share."
-                      : "This person needs an updated Nearline app and must be online."
+                      ? qsTr("Private Internet shares need an updated HTTPS relay. They are not available in device-hosted rooms.")
+                      : sheet.share.peerSupports ? qsTr("Both members must be online to share.")
+                      : qsTr("This person needs an updated Nearline app and must be online.")
             }
             Detail {
                 visible: !!sheet.share.incomingName
@@ -96,12 +98,12 @@ Dialog {
             ShareButton {
                 visible: sheet.share.incomingState === "offered"
                 enabled: !!sheet.share.ready
-                text: "Request download"
-                onClicked: sheet.notice = sheet.relay.requestExternalShare(sheet.peerId) ? "" : "Could not send request. Try again."
+                text: qsTr("Request download")
+                onClicked: sheet.notice = sheet.relay.requestExternalShare(sheet.peerId) ? "" : qsTr("Could not send request. Try again.")
             }
             Detail {
                 visible: !!sheet.share.offeredName
-                text: "Your offer: " + (sheet.share.offeredName || "") + " · " + ({
+                text: qsTr("Your offer: ") + (sheet.share.offeredName || "") + " · " + ({
                     offered: "waiting for a request", requested: "download requested", sending: "sending to this chat"
                 }[sheet.share.offerState] || "")
                 color: sheet.app.ink
@@ -110,20 +112,20 @@ Dialog {
                 visible: sheet.share.offerState === "requested"
                 Layout.fillWidth: true
                 ShareButton {
-                    text: "Approve & send"
+                    text: qsTr("Approve & send")
                     enabled: !!sheet.share.ready
-                    onClicked: sheet.notice = sheet.relay.resolveExternalShare(sheet.peerId, true) ? "" : "Could not send the file. Try again."
+                    onClicked: sheet.notice = sheet.relay.resolveExternalShare(sheet.peerId, true) ? "" : qsTr("Could not send the file. Try again.")
                 }
                 ShareButton {
-                    text: "Decline"
+                    text: qsTr("Decline")
                     enabled: !!sheet.share.ready
-                    onClicked: sheet.notice = sheet.relay.resolveExternalShare(sheet.peerId, false) ? "" : "Could not decline right now. You can withdraw instead."
+                    onClicked: sheet.notice = sheet.relay.resolveExternalShare(sheet.peerId, false) ? "" : qsTr("Could not decline right now. You can withdraw instead.")
                 }
             }
             ShareButton {
                 visible: sheet.share.offerState === "offered" || sheet.share.offerState === "requested"
-                text: "Withdraw offer"
-                onClicked: if (sheet.relay.withdrawExternalShare(sheet.peerId)) sheet.notice = "Offer withdrawn."
+                text: qsTr("Withdraw offer")
+                onClicked: if (sheet.relay.withdrawExternalShare(sheet.peerId)) sheet.notice = qsTr("Offer withdrawn.")
             }
             AttachmentUploadStatus {
                 Layout.fillWidth: true
@@ -143,23 +145,23 @@ Dialog {
                     model: sheet.catalog
                     textRole: "name"
                     valueRole: "id"
-                    Accessible.name: "File from your local Shared Files"
+                    Accessible.name: qsTr("File from your local Shared Files")
                 }
                 NLButton {
-                    text: "Offer selected"
+                    text: qsTr("Offer selected")
                     base: sheet.app.sidebar
                     ink: sheet.app.ink
                     stroke: sheet.app.divider
                     enabled: !!sheet.share.ready && catalogPicker.currentIndex >= 0
                     onClicked: sheet.notice = sheet.relay.offerExternalCatalogShare(
                         sheet.peerId, localTransfers, catalogPicker.currentValue)
-                        ? "" : "Could not offer this shared file. Choose a readable file up to 50 MB."
+                        ? "" : qsTr("Could not offer this shared file. Choose a readable file up to 50 MB.")
                 }
             }
             ShareButton {
                 visible: !sheet.share.offeredName
                 enabled: !!sheet.share.ready && !!sheet.share.canOffer
-                text: "Choose another file to offer"
+                text: qsTr("Choose another file to offer")
                 onClicked: {
                     sheet.choosingRelay = sheet.relay
                     sheet.choosingPeer = sheet.peerId
@@ -168,13 +170,13 @@ Dialog {
             }
             Detail {
                 visible: !sheet.share.canOffer && !sheet.share.offeredName && !!sheet.share.ready
-                text: "This room already has an offer to another member. Finish or withdraw it first."
+                text: qsTr("This room already has an offer to another member. Finish or withdraw it first.")
             }
             Detail {
                 text: (sheet.relay && sheet.relay.externalShareAutoApprove
-                       ? "Automatic approval is on for new offers (Settings → Chat)."
-                       : "New offers need your approval by default.")
-                      + " Offers expire after 10 minutes."
+                       ? qsTr("Automatic approval is on for new offers (Settings → Chat).")
+                       : qsTr("New offers need your approval by default."))
+                      + qsTr(" Offers expire after 10 minutes.")
             }
             Detail {
                 visible: sheet.notice.length > 0
@@ -184,12 +186,12 @@ Dialog {
     }
     FileDialog {
         id: picker
-        title: "Choose one file to offer"
+        title: qsTr("Choose one file to offer")
         onAccepted: {
             if (sheet.visible && sheet.peerId === sheet.choosingPeer && sheet.relay === sheet.choosingRelay) {
                 const payload = attachments.prepareFile(selectedFile)
                 sheet.notice = payload.kind && sheet.relay.offerExternalShare(sheet.choosingPeer, payload)
-                               ? "" : "Could not offer the file. Choose a readable file up to 50 MB and check the connection."
+                               ? "" : qsTr("Could not offer the file. Choose a readable file up to 50 MB and check the connection.")
             }
             sheet.choosingRelay = null
             sheet.choosingPeer = ""

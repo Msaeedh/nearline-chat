@@ -30,6 +30,8 @@ public:
     QStringList discardedIncoming(const QString &peerId) const;
     static QStringList includeDiscarded(QStringList previous, const QVariantList &rows);
     void archive(const QString &peerId, QVariantMap &row) const;
+    QString outgoingAttachmentPath(const QString &peerId, const QString &id) const;
+    QString queuedAttachmentData(const QVariantMap &row) const;
 
 private:
     QString peerDir(const QString &peerId) const;

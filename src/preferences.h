@@ -1,6 +1,7 @@
 #pragma once
 
 #include "profilephoto.h"
+#include "chatwallpaper.h"
 
 #include <QObject>
 #include <QtMinMax>
@@ -10,6 +11,8 @@
 class Preferences final : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool notifyHostOnline READ notifyHostOnline WRITE setNotifyHostOnline NOTIFY notifyHostOnlineChanged FINAL)
+    Q_PROPERTY(QString language READ language WRITE setLanguage NOTIFY languageChanged FINAL)
+    Q_PROPERTY(QUrl chatWallpaper READ chatWallpaper NOTIFY chatWallpaperChanged FINAL)
     Q_PROPERTY(QString themeMode READ themeMode WRITE setThemeMode NOTIFY themeModeChanged FINAL)
     Q_PROPERTY(QString paletteName READ paletteName WRITE setPaletteName NOTIFY paletteNameChanged FINAL)
     Q_PROPERTY(bool sendOnEnter READ sendOnEnter WRITE setSendOnEnter NOTIFY sendOnEnterChanged FINAL)
@@ -33,6 +36,8 @@ public:
         sendOnEnter_ = settings_.value(QStringLiteral("input/sendOnEnter"), true).toBool();
         reduceMotion_ = settings_.value(QStringLiteral("appearance/reduceMotion"), false).toBool();
         savedPhoto_ = NearlineProfilePhoto::load();
+        if (settings_.value(QStringLiteral("appearance/language")).toString() == QStringLiteral("fa"))
+            language_ = QStringLiteral("fa");
     }
 
     bool notifyHostOnline() const { return settings_.value(QStringLiteral("alerts/notifyHostOnline"), true).toBool(); }
@@ -40,6 +45,38 @@ public:
         if (notifyHostOnline() == enabled) return;
         settings_.setValue(QStringLiteral("alerts/notifyHostOnline"), enabled);
         emit notifyHostOnlineChanged();
+    }
+
+    QString language() const { return language_; }
+    void setLanguage(const QString &language) {
+        if ((language != QStringLiteral("en") && language != QStringLiteral("fa")) || language == language_) return;
+        language_ = language;
+        settings_.setValue(QStringLiteral("appearance/language"), language_);
+        emit languageChanged();
+    }
+
+    QUrl chatWallpaper() const {
+        const auto path = NearlineChatWallpaper::savedPath(mode_);
+        if (path.isEmpty() || !QFile::exists(path)) return {};
+        auto url = QUrl::fromLocalFile(path);
+        // Force QML to reload if another image replaces the current theme's.
+        url.setQuery(QString::number(wallpaperRevision_));
+        return url;
+    }
+
+    Q_INVOKABLE bool chooseChatWallpaper(const QUrl &url) {
+        if (!NearlineChatWallpaper::importImage(url, NearlineChatWallpaper::savedPath(mode_))) return false;
+        ++wallpaperRevision_;
+        emit chatWallpaperChanged();
+        return true;
+    }
+
+    Q_INVOKABLE bool resetChatWallpaper() {
+        const auto path = NearlineChatWallpaper::savedPath(mode_);
+        if (!path.isEmpty() && QFile::exists(path) && !QFile::remove(path)) return false;
+        ++wallpaperRevision_;
+        emit chatWallpaperChanged();
+        return true;
     }
 
     QString themeMode() const { return mode_; }
@@ -50,6 +87,7 @@ public:
         mode_ = mode;
         settings_.setValue(QStringLiteral("appearance/theme"), mode_);
         emit themeModeChanged();
+        emit chatWallpaperChanged();
     }
 
     void setPaletteName(const QString &palette) {
@@ -131,6 +169,8 @@ public:
     }
 
 signals:
+    void languageChanged();
+    void chatWallpaperChanged();
     void notifyHostOnlineChanged();
     void profilePhotoChanged();
     void draftProfilePhotoChanged();
@@ -168,6 +208,8 @@ private:
     bool showMessageTime_ = true;
     bool compactMessages_ = false;
     bool profilePhotoShared_ = false;
+    uint wallpaperRevision_ = 0;
+    QString language_ = QStringLiteral("en");
     QString mode_ = QStringLiteral("dark");
     QString palette_ = QStringLiteral("aurora");
 };

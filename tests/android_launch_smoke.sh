@@ -67,4 +67,9 @@ if grep -Fq "$package" <<< "$crashes"; then
     printf '%s\n' "$crashes" >&2
     exit 1
 fi
-echo 'The installed ARM64 APK stayed open on Android API 35.'
+runtime_log="$(timeout 10 "$adb" -s "$device" logcat -d -b main)"
+if ! grep -Fq 'Nearline secure transport ready' <<< "$runtime_log"; then
+    echo 'The installed app did not initialize its TLS backend and identity.' >&2
+    exit 1
+fi
+echo 'The installed ARM64 APK opened and initialized secure transport on Android API 35.'

@@ -149,6 +149,11 @@ int main(int argc, char **argv) {
     }
     CHECK(aFiles.addShare(small));
     CHECK(aFiles.shares().size() == 1 && !aFiles.shares().first().toMap().contains("path"));
+    // The pair of 100 MB SHA-256 checks above intentionally runs synchronously.
+    // Re-establish the test route if it exceeded the synthetic 500 ms lease.
+    a.refresh();
+    b.refresh();
+    CHECK(until([&] { return b.localTransferAvailable(alice) && a.localTransferAvailable(bob); }));
     CHECK(bFiles.browse(alice));
     CHECK(until([&] { return bFiles.remoteShares().size() == 1; }));
     const auto row = bFiles.remoteShares().first().toMap();

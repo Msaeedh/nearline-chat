@@ -2,11 +2,15 @@
 #include "privatehost.h"
 #include "relayclient.h"
 #include "roomhub.h"
+#include "transportsecurity.h"
 
 #include <QCoreApplication>
 #include <QDeadlineTimer>
 #include <QElapsedTimer>
 #include <QNetworkProxy>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QJsonDocument>
 
 #include <array>
 #include <QSettings>
@@ -64,8 +68,13 @@ int main(int argc, char **argv) {
         || !host.error().isEmpty()) return 18;
     const QString key = host.key();
     const QString owner = host.ownerKey();
-    if (!PrivateHost::address(QUrl("http://192.168.10.2:54759"))
-        || PrivateHost::address(QUrl("http://8.8.8.8:54759"))) return 3;
+    if (!PrivateHost::address(QUrl("https://192.168.10.2:54759"))
+        || PrivateHost::address(QUrl("http://192.168.10.2:54759"))
+        || PrivateHost::address(QUrl("https://8.8.8.8:54759"))
+        || NearlineSecurity::inviteFingerprint(key) != NearlineSecurity::deviceFingerprint()) return 3;
+    RelayClient rejectsOld;
+    if (rejectsOld.connectToRelay(QUrl("http://192.168.10.2:54759"), room, key, aliceName)
+        || rejectsOld.connectToRelay(QUrl("https://example.invalid"), room, key, aliceName)) return 34;
     RelayClient alice(true), bob(true);
     QObject::connect(&alice, &RelayClient::statusTextChanged, &app, [&] { qInfo("Alice %s: %s", qPrintable(alice.state()), qPrintable(alice.statusText())); });
     QObject::connect(&bob, &RelayClient::statusTextChanged, &app, [&] { qInfo("Bob %s: %s", qPrintable(bob.state()), qPrintable(bob.statusText())); });
@@ -74,6 +83,23 @@ int main(int argc, char **argv) {
     alice.setRoomOwnerKey(owner);
     if (!waitFor([&] { return alice.state() == "online" && bob.state() == "online"
                 && !alice.peers().isEmpty() && !bob.peers().isEmpty(); })) return 5;
+    {
+        // A live voice endpoint must use the same local invite pin and room
+        // credentials as chat; exercise the real TLS listener and /v1/voice.
+        QNetworkAccessManager voice;
+        voice.setProxy(QNetworkProxy::NoProxy);
+        QNetworkRequest request(alice.voiceEndpoint());
+        NearlineSecurity::configureHttps(request, true);
+        request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+        auto body = alice.voiceCredentials();
+        body.insert("action", "poll");
+        auto *reply = voice.post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
+        NearlineSecurity::verifyDeviceReply(reply, NearlineSecurity::inviteFingerprint(key));
+        if (!waitFor([&] { return reply->isFinished(); })
+            || reply->error() != QNetworkReply::NoError
+            || reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200) return 36;
+        reply->deleteLater();
+    }
     alice.selectPeer(alice.peers().first().toMap().value("id").toString());
     bob.selectPeer(bob.peers().first().toMap().value("id").toString());
     // Reproduce the reported order: group chat works; the invited device sends
@@ -143,7 +169,7 @@ int main(int argc, char **argv) {
     if (!verified.joinLocalVerified(server, second, key, "Guest")
         || !waitFor([&] { return rejected == 2; }) || !verified.roomList().isEmpty()
         || !verified.statusText().contains("invite key")) return 23;
-    const QUrl unreachable(QStringLiteral("http://127.0.0.2:%1").arg(server.port()));
+    const QUrl unreachable(QStringLiteral("https://127.0.0.2:%1").arg(server.port()));
     if (!verified.joinLocalVerified(unreachable, second, secondKey, "Guest")
         || !waitFor([&] { return rejected == 3; }) || !verified.roomList().isEmpty()
         || !verified.statusText().contains("Could not reach")) return 24;
@@ -168,5 +194,13 @@ int main(int argc, char **argv) {
         || !waitFor([&] { return verified.active()->state() == "online"
                               && verified.active()->roomTitle() == "Separate title"; })
         || alice.roomTitle() != "Renamed private room") return 30;
+    // After using this same endpoint successfully, a changed invite pin must
+    // cause a new authenticated handshake and block sending the old room key.
+    auto wrong = key;
+    wrong[4] = key.at(4) == u'A' ? u'B' : u'A';
+    if (NearlineSecurity::inviteFingerprint(wrong).isEmpty()
+        || !alice.connectToRelay(server, room, wrong, aliceName)
+        || !waitFor([&] { return alice.state() == "rejected"; })
+        || !alice.statusText().contains("secure identity")) return 35;
     return 0;
 }

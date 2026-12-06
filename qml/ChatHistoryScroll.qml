@@ -23,11 +23,23 @@ NLButton {
     z: 3
     visible: history.visible && displayedConversation.length > 0 && history.count > 0
     objectName: "jumpToLatestMessage"
-    Accessible.name: "Jump to latest message"
+    Accessible.name: qsTr("Jump to latest message")
     text: "↓"
-    font.pixelSize: 20
+    font.pixelSize: 17
     width: 44
     height: 44
+    padding: 0
+    background: Item {
+        Rectangle {
+            anchors.centerIn: parent
+            width: 30
+            height: 30
+            radius: 15
+            color: control.down ? Qt.darker(control.base, 1.17) : control.base
+            border.color: control.visualFocus ? control.focusColor : control.stroke
+            border.width: control.visualFocus ? 2 : 1
+        }
+    }
     onClicked: jumpToLatest()
 
     Component.onCompleted: {

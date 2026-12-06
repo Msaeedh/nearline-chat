@@ -2,6 +2,7 @@
 #include "relayclient.h"
 #include "sharedavatar.h"
 #include "privatehost.h"
+#include "transportsecurity.h"
 #include "attachmentpayload.h"
 #include "localtransfers.h"
 #include <QCryptographicHash>
@@ -95,8 +96,9 @@ qint64 parseCursor(const QJsonValue &value) {
 }
 
 RelayClient::RelayClient(QObject *parent) : RelayClient(false, parent) {}
-RelayClient::RelayClient(bool allowLoopbackHttp, QObject *parent)
-    : QObject(parent), allowLoopbackHttp_(allowLoopbackHttp) {
+RelayClient::RelayClient(bool allowLoopbackHttp, QObject *parent, bool persistLoopbackHistory)
+    : QObject(parent), allowLoopbackHttp_(allowLoopbackHttp),
+      persistHistory_(!allowLoopbackHttp || persistLoopbackHistory) {
     poll_.setSingleShot(true);
     deadline_.setSingleShot(true);
     connect(&poll_, &QTimer::timeout, this, &RelayClient::startSync);
@@ -110,9 +112,16 @@ bool RelayClient::connectToRelay(const QUrl &url, const QString &room, const QSt
     const bool secure = url.scheme() == QStringLiteral("https");
     const bool loopback = allowLoopbackHttp_ && url.scheme() == QStringLiteral("http")
         && QHostAddress(url.host()).isLoopback();
+    const bool hosted = PrivateHost::address(url, allowLoopbackHttp_);
+    const bool pinnedInvite = !NearlineSecurity::inviteFingerprint(token).isEmpty();
+    if (PrivateHost::legacyAddress(url) || hosted != pinnedInvite) {
+        applyState(endpoint_.isEmpty() ? QStringLiteral("rejected") : state_,
+                   tr("This local invite does not include secure host verification. Ask the host for a new invite."));
+        return false;
+    }
     const QString path = url.path();
     if (!url.isValid() || url.host().isEmpty() || !url.userInfo().isEmpty() || url.hasQuery()
-        || url.hasFragment() || (!secure && !loopback && !PrivateHost::address(url))
+        || url.hasFragment() || (!secure && !loopback)
         || !(path.isEmpty() || path == QStringLiteral("/") || path == QStringLiteral("/v1/sync"))
         || !roomPattern.match(room).hasMatch() || !tokenPattern.match(token).hasMatch()) {
         applyState(endpoint_.isEmpty() ? QStringLiteral("rejected") : state_,
@@ -128,11 +137,12 @@ bool RelayClient::connectToRelay(const QUrl &url, const QString &room, const QSt
         return true;
     }
     disconnectRelay();
+    network_.clearConnectionCache();
     endpoint_ = endpoint;
     network_.setProxy(deviceHosted() ? QNetworkProxy(QNetworkProxy::NoProxy) : QNetworkProxy());
     room_ = room;
     token_ = token;
-    history_ = ChatHistory(allowLoopbackHttp_ ? QString() : ChatHistory::scopeFor(
+    history_ = ChatHistory(!persistHistory_ ? QString() : ChatHistory::scopeFor(
         QStringLiteral("relay-v1"), endpoint_.toString(QUrl::FullyEncoded) + u'\n' + room + u'\n' + token));
     const auto member = history_.memberIdentity();
     id_ = member.first;
@@ -145,6 +155,7 @@ bool RelayClient::connectToRelay(const QUrl &url, const QString &room, const QSt
         peer.retainedChat = peer.messages.isEmpty();
         peer.discardedIncoming = history_.discardedIncoming(it.key());
     }
+    restoreQueuedAttachments();
     roomMessages_ = history_.load(QStringLiteral("@room"));
     discardedRoomMessages_ = history_.discardedIncoming(QStringLiteral("@room"));
     cursor_ = roomDiscardBefore_ = history_.roomDiscardBefore();
@@ -158,7 +169,7 @@ bool RelayClient::connectToRelay(const QUrl &url, const QString &room, const QSt
 }
 
 bool RelayClient::deviceHosted() const {
-    return PrivateHost::address(endpoint_) || (allowLoopbackHttp_
+    return PrivateHost::address(endpoint_, allowLoopbackHttp_) || (allowLoopbackHttp_
         && endpoint_.scheme() == QStringLiteral("http") && PrivateHost::allowedPort(endpoint_.port())
         && QHostAddress(endpoint_.host()).isLoopback());
 }
@@ -358,7 +369,7 @@ bool RelayClient::sendRoomText(const QString &message) {
 bool RelayClient::sendRoomFiles(const QVariantList &payloads) {
     constexpr qsizetype batchMaximum = 20 * 1024 * 1024;
     if (!roomChatSupported_ || !roomFilesSupported_ || state_ != QStringLiteral("online")
-        || payloads.isEmpty() || payloads.size() > 5 || outbox_.size() + payloads.size() > kMaxOutbox)
+        || payloads.isEmpty() || payloads.size() > 10 || outbox_.size() + payloads.size() > kMaxOutbox)
         return false;
     qsizetype rawBytes = 0, encodedBytes = 0;
     for (const auto &queued : std::as_const(outbox_)) encodedBytes += queued.value("data").toString().size();
@@ -415,7 +426,7 @@ void RelayClient::recordRoomText(const QJsonObject &message, const QString &name
         {"senderName", name}, {"activityAuthor", outgoing ? id_ : message.value("from").toString()},
         {"delivery", outgoing ? QStringLiteral("sending") : QString()},
         {"time", QDateTime::currentDateTime().toString("HH:mm")}, {"receivedAt", QDateTime::currentMSecsSinceEpoch()}};
-    if (file && outgoing) row["canCancel"] = true;
+    if ((file || voice) && outgoing) row["canCancel"] = true;
     if (voice || file) {
         row["name"] = fileName;
         row["data"] = message.value("data").toString();
@@ -424,6 +435,9 @@ void RelayClient::recordRoomText(const QJsonObject &message, const QString &name
     roomMessages_.push_back(std::move(row));
     trimHistories();
     history_.save(QStringLiteral("@room"), room_, roomMessages_);
+    auto stored = roomMessages_.last().toMap();
+    stored.remove("_newArchive");
+    roomMessages_.last() = stored;
     emit roomMessagesChanged();
     if (!outgoing) emit incomingMessage(name, voice ? QStringLiteral("voice") : file ? QStringLiteral("file") : QStringLiteral("text"));
 }
@@ -442,9 +456,11 @@ bool RelayClient::enqueue(QJsonObject message, const QString &recipient) {
     const auto target = recipient.isEmpty() ? selected_ : recipient;
     const auto peer = peers_.constFind(target);
     const bool text = message.value("kind").toString() == QLatin1String("text");
+    const bool durableAttachment = !text && recipient.isEmpty();
     // A validated room stays routable even if one peer's presence heartbeat is stale.
     // The relay still checks recipient membership and rejects unknown device identities.
-    if (state_ != QStringLiteral("online") || peer == peers_.cend() || (!text && !peer->online)) {
+    if (peer == peers_.cend() || endpoint_.isEmpty() || state_ == QStringLiteral("rejected")
+        || (!durableAttachment && (state_ != QStringLiteral("online") || (!text && !peer->online)))) {
         if (state_ == QStringLiteral("online")) applyState(state_, tr("Choose a room member before sending."));
         return false;
     }
@@ -457,7 +473,7 @@ bool RelayClient::enqueue(QJsonObject message, const QString &recipient) {
         && data.size() >= NearlineAttachment::maxEncodedFor(NearlineAttachment::relayInlineBytes)) {
         const auto size = NearlineAttachment::decodedSize(data);
         if (size > NearlineAttachment::relayInlineBytes) {
-            if (!peer->fileChunks) {
+            if (peer->online && !peer->fileChunks) {
                 applyState(state_, tr("Files larger than 5 MiB need an updated relay and recipient app."));
                 return false;
             }
@@ -472,8 +488,13 @@ bool RelayClient::enqueue(QJsonObject message, const QString &recipient) {
     }
     message.insert("id", newId());
     message.insert("to", target);
+    if (durableAttachment) message["_relayQueued"] = true;
     outbox_.push_back(message);
-    record(target, message, true);
+    if (!record(target, message, true)) {
+        outbox_.removeLast();
+        applyState(state_, tr("Could not save this attachment in the local outbox."));
+        return false;
+    }
     trimHistories();
     expediteSync();
     applyState(state_);
@@ -515,7 +536,7 @@ bool RelayClient::removeSelectedChat(bool keepConversation) {
     auto it = peers_.find(peerId);
     if (it == peers_.end()) return false;
     auto discarded = keepConversation ? ChatHistory::includeDiscarded(it->discardedIncoming, it->messages) : QStringList{};
-    if (!allowLoopbackHttp_ && !(keepConversation
+    if (persistHistory_ && !(keepConversation
         ? history_.clearContents(peerId, it->name, discarded) : history_.clear(peerId))) return false;
     it->messages.clear();
     it->retainedChat = keepConversation;
@@ -555,7 +576,7 @@ void RelayClient::cancelChatOutbox(const QString &recipient) {
 bool RelayClient::clearRoomChat() {
     if (endpoint_.isEmpty()) return false;
     const auto discarded = ChatHistory::includeDiscarded(discardedRoomMessages_, roomMessages_);
-    if (!allowLoopbackHttp_ && !history_.clearContents(QStringLiteral("@room"), room_, discarded, cursor_)) return false;
+    if (persistHistory_ && !history_.clearContents(QStringLiteral("@room"), room_, discarded, cursor_)) return false;
     roomDiscardBefore_ = cursor_;
     discardedRoomMessages_ = discarded;
     roomMessages_.clear();
@@ -565,17 +586,49 @@ bool RelayClient::clearRoomChat() {
 }
 
 bool RelayClient::cancelQueuedAttachment(const QString &messageId) {
-    if (messageId.isEmpty() || messageId == startedOutboxId_) return false;
+    if (messageId.isEmpty() || (messageId == startedOutboxId_ && !sentId_.isEmpty())) return false;
     const auto outgoing = std::find_if(outbox_.begin(), outbox_.end(), [&](const QJsonObject &item) {
         const auto kind = item.value("kind").toString();
         return item.value("id").toString() == messageId
             && ((item.value("to").toString() == selected_
                     && (kind == QStringLiteral("file") || kind == QStringLiteral("voice")))
-                || (item.value("to").toString() == QLatin1String("@room") && kind == QLatin1String("room-file")));
+                || (item.value("to").toString() == QLatin1String("@room")
+                    && (kind == QLatin1String("room-file") || kind == QLatin1String("room-voice"))));
     });
     if (outgoing == outbox_.end()) return false;
-    const bool roomFile = outgoing->value("kind").toString() == QLatin1String("room-file");
+    const bool roomFile = outgoing->value("to").toString() == QLatin1String("@room");
+    const bool durable = outgoing->value("_relayQueued").toBool();
+    const auto peerId = selected_;
+    auto peer = peers_.find(peerId);
+    if (durable && peer != peers_.end()) {
+        auto updated = peer->messages;
+        for (auto &entry : updated) {
+            auto row = entry.toMap();
+            if (!row.value("outgoing").toBool() || row.value("messageId") != messageId) continue;
+            row["delivery"] = QStringLiteral("canceled");
+            row.remove("canCancel");
+            row.remove("_relayQueued");
+            row.remove("_queueBytes");
+            if (!row.value("archivePath").toString().isEmpty()) row.remove("data");
+            entry = row;
+            if (persistHistory_ && !history_.save(peerId, peer->name, updated)) return false;
+            peer->messages = std::move(updated);
+            break;
+        }
+    }
+    if (messageId == startedOutboxId_) {
+        startedOutboxId_.clear();
+        outgoingPart_ = 0;
+        outgoingPartId_.clear();
+        unacceptedSyncs_ = 0;
+        clearUpload();
+    }
     outbox_.erase(outgoing);
+    if (durable) {
+        emit messagesChanged();
+        expediteSync();
+        return true;
+    }
     if (roomFile) {
         for (auto &entry : roomMessages_) {
             auto row = entry.toMap();
@@ -591,13 +644,15 @@ bool RelayClient::cancelQueuedAttachment(const QString &messageId) {
         return true;
     }
     finishExternalTransfer(selected_, messageId, false);
-    auto peer = peers_.find(selected_);
+    peer = peers_.find(selected_);
     if (peer == peers_.end()) return true;
     for (auto &entry : peer->messages) {
         auto row = entry.toMap();
         if (!row.value("outgoing").toBool() || row.value("messageId").toString() != messageId) continue;
         row["delivery"] = QStringLiteral("canceled");
         row.remove("canCancel");
+        row.remove("_relayQueued");
+        row.remove("_queueBytes");
         row.remove("data");
         entry = row;
         history_.save(selected_, peer->name, peer->messages);
@@ -627,38 +682,125 @@ void RelayClient::setPendingCancelable(const QString &peerId, const QString &id,
         if (!row.value("outgoing").toBool() || row.value("messageId").toString() != id
             || row.value("canCancel").toBool() == cancelable) continue;
         row["canCancel"] = cancelable;
+        if (row.value("_relayQueued").toBool())
+            row["delivery"] = cancelable ? QStringLiteral("queued") : QStringLiteral("sending");
         entry = row;
         if (selected_ == peerId) emit messagesChanged();
         break;
     }
 }
 
-void RelayClient::record(const QString &peerId, const QJsonObject &message, bool outgoing) {
+bool RelayClient::record(const QString &peerId, const QJsonObject &message, bool outgoing) {
     auto it = peers_.find(peerId);
-    if (it == peers_.end()) return;
+    if (it == peers_.end()) return false;
     const auto id = message.value("id").toString();
-    if (!outgoing && it->discardedIncoming.contains(id)) return;
+    if (!outgoing && it->discardedIncoming.contains(id)) return true;
     for (const auto &entry : it->messages) {
         const auto row = entry.toMap();
-        if (row.value("messageId").toString() == id && row.value("outgoing").toBool() == outgoing) return;
+        if (row.value("messageId").toString() == id && row.value("outgoing").toBool() == outgoing) return true;
     }
     const auto kind = message.value("kind").toString();
     const auto name = message.value("name").toString();
     const auto text = kind == QLatin1String("text") ? message.value("text").toString() : name;
-    if (it->messages.size() >= kMaxRowsPerPeer) it->messages.removeFirst();
+    const bool durable = outgoing && message.value("_relayQueued").toBool();
+    QVariantList next = it->messages;
+    if (next.size() >= kMaxRowsPerPeer) {
+        const auto old = std::find_if(next.cbegin(), next.cend(), [](const QVariant &entry) {
+            return !entry.toMap().value("_relayQueued").toBool();
+        });
+        if (old == next.cend()) return false;
+        next.removeAt(std::distance(next.cbegin(), old));
+    }
     QVariantMap row{{"text", text}, {"outgoing", outgoing}, {"peerId", peerId},
-                                  {"messageId", id}, {"delivery", outgoing ? QStringLiteral("sending") : QString()},
+                                  {"messageId", id}, {"delivery", outgoing ? (durable ? "queued" : "sending") : ""},
                                   {"kind", kind}, {"name", name}, {"data", message.value("data").toString()},
                                   {"time", QDateTime::currentDateTime().toString("HH:mm")},
                                   {"receivedAt", QDateTime::currentMSecsSinceEpoch()}};
     if (outgoing && (kind == QStringLiteral("file") || kind == QStringLiteral("voice")))
         row["canCancel"] = true;
-    if (!outgoing) history_.archive(peerId, row);
-    it->messages.push_back(row);
-    history_.save(peerId, it->name, it->messages);
+    if (durable) {
+        row["_relayQueued"] = true;
+        row["_queueBytes"] = NearlineAttachment::decodedSize(row.value("data").toString());
+    }
+    if (!outgoing || durable) history_.archive(peerId, row);
+    if (durable && persistHistory_ && row.value("archivePath").toString().isEmpty()) return false;
+    next.push_back(row);
+    const bool saved = history_.save(peerId, it->name, next);
+    if (durable && persistHistory_ && !saved) return false;
+    row.remove("_newArchive");
+    next.back() = row;
+    it->messages = std::move(next);
     const auto senderName = it->name;
     if (selected_ == peerId) emit messagesChanged();
     if (!outgoing) emit incomingMessage(senderName, kind);
+    return true;
+}
+
+void RelayClient::restoreQueuedAttachments() {
+    struct Pending { QString peer; qsizetype index; qint64 time; };
+    QList<Pending> pending;
+    for (auto peer = peers_.cbegin(); peer != peers_.cend(); ++peer)
+        for (qsizetype i = 0; i < peer->messages.size(); ++i) {
+            const auto row = peer->messages.at(i).toMap();
+            if (row.value("_relayQueued").toBool() && row.value("delivery") == QStringLiteral("queued"))
+                pending.push_back({peer.key(), i, row.value("receivedAt").toLongLong()});
+        }
+    std::stable_sort(pending.begin(), pending.end(), [](const Pending &a, const Pending &b) { return a.time < b.time; });
+    qsizetype used = 0;
+    for (const auto &entry : std::as_const(pending)) {
+        auto &peer = peers_[entry.peer];
+        auto row = peer.messages.at(entry.index).toMap();
+        const auto kind = row.value("kind").toString();
+        const auto data = history_.queuedAttachmentData(row);
+        QJsonObject message{{"id", row.value("messageId").toString()}, {"to", entry.peer}, {"kind", kind},
+            {"name", row.value("name").toString()}, {"data", data}, {"_relayQueued", true}};
+        if (outbox_.size() >= kMaxOutbox || used + data.size() > kMaxBase64Chars || !validContent(message)) {
+            row["delivery"] = QStringLiteral("failed");
+            row.remove("_relayQueued");
+            row.remove("_queueBytes");
+            row.remove("canCancel");
+            peer.messages[entry.index] = row;
+            history_.save(entry.peer, peer.name, peer.messages);
+            continue;
+        }
+        const auto size = row.value("_queueBytes").toInt();
+        if (kind == QStringLiteral("file") && size > NearlineAttachment::relayInlineBytes) message["bytes"] = size;
+        used += data.size();
+        outbox_.push_back(message);
+    }
+}
+
+qsizetype RelayClient::readyOutboxIndex() const {
+    for (qsizetype i = 0; i < outbox_.size(); ++i) {
+        // A multipart transfer must finish (or be canceled) before reordering.
+        if (i > 0 && !startedOutboxId_.isEmpty()) break;
+        const auto &item = outbox_.at(i);
+        if (!item.value("_relayQueued").toBool()) return i;
+        const auto peer = peers_.constFind(item.value("to").toString());
+        if (peer != peers_.cend() && peer->online && state_ == QStringLiteral("online")) return i;
+    }
+    return -1;
+}
+
+void RelayClient::resetSendingAttachment() {
+    if (startedOutboxId_.isEmpty() || outbox_.isEmpty() || !outbox_.front().value("_relayQueued").toBool())
+        return;
+    const auto item = outbox_.front();
+    const auto peer = peers_.find(item.value("to").toString());
+    if (peer == peers_.end()) return;
+    for (auto &entry : peer->messages) {
+        auto row = entry.toMap();
+        if (row.value("messageId") != startedOutboxId_ || !row.value("outgoing").toBool()) continue;
+        row["delivery"] = QStringLiteral("queued");
+        row["canCancel"] = true;
+        entry = row;
+        if (selected_ == peer.key()) emit messagesChanged();
+        break;
+    }
+    if (outgoingPart_ == 0) {
+        startedOutboxId_.clear();
+        outgoingPartId_.clear();
+    }
 }
 
 void RelayClient::completeSend(const QString &id, bool accepted) {
@@ -702,9 +844,13 @@ void RelayClient::completeSend(const QString &id, bool accepted) {
             // HTTP sync only acknowledges acceptance by the relay, not that the peer read it.
             row["delivery"] = accepted ? QStringLiteral("accepted") : QStringLiteral("failed");
             row.remove("canCancel");
+            row.remove("_relayQueued");
+            row.remove("_queueBytes");
             history_.archive(peerId, row);
             entry = row;
             history_.save(peerId, it->name, it->messages);
+            row.remove("_newArchive");
+            entry = row;
             if (selected_ == peerId) emit messagesChanged();
             break;
         }
@@ -758,7 +904,11 @@ QJsonObject RelayClient::nextWireItem() const {
     if (outbox_.isEmpty()) return {};
     const auto &item = outbox_.front();
     const int bytes = multipartSize(item);
-    if (!bytes) return item;
+    if (!bytes) {
+        auto wire = item;
+        wire.remove(QStringLiteral("_relayQueued"));
+        return wire;
+    }
     const auto data = item.value("data").toString();
     return {{"id", outgoingPartId_}, {"to", item.value("to")}, {"kind", "file-part"},
         {"name", item.value("name")}, {"transfer", item.value("id")}, {"bytes", bytes},
@@ -811,14 +961,18 @@ void RelayClient::startSync() {
     poll_.stop();
     syncStarted_.start();
     QJsonArray batch;
-    if (!outbox_.isEmpty()) {
+    const auto ready = readyOutboxIndex();
+    if (ready >= 0) {
+        if (ready > 0) outbox_.move(ready, 0);
         if (multipartSize(outbox_.front()) && outgoingPartId_.isEmpty())
-            outgoingPartId_ = newId();
+            outgoingPartId_ = QUuid::createUuidV5(QUuid(outbox_.front().value("id").toString()),
+                                                   QByteArray::number(outgoingPart_))
+                                  .toString(QUuid::WithoutBraces);
         const auto item = outbox_.front();
         startedOutboxId_ = item.value("id").toString();
-        setPendingCancelable(item.value("to").toString(), startedOutboxId_, false);
         auto wire = nextWireItem();
         sentId_ = wire.value("id").toString();
+        setPendingCancelable(item.value("to").toString(), startedOutboxId_, false);
         batch.append(wire);
     } else {
         sentId_.clear();
@@ -835,6 +989,8 @@ void RelayClient::startSync() {
     attachMessageActivity(content);
     const auto payload = QJsonDocument(content).toJson(QJsonDocument::Compact);
     QNetworkRequest request(endpoint_);
+    const bool pinnedHost = PrivateHost::address(endpoint_, allowLoopbackHttp_);
+    NearlineSecurity::configureHttps(request, pinnedHost);
     request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     request.setRawHeader("Accept", "application/json");
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
@@ -849,7 +1005,8 @@ void RelayClient::startSync() {
     responseOversize_ = false;
     reply_ = network_.post(request, payload);
     auto *reply = reply_;
-    if (!outbox_.isEmpty()) {
+    if (pinnedHost) NearlineSecurity::verifyDeviceReply(reply, NearlineSecurity::inviteFingerprint(token_));
+    if (!batch.isEmpty()) {
         const auto item = outbox_.front();
         const auto kind = item.value("kind").toString();
         if (kind == "file" || kind == "voice" || kind == "room-voice" || kind == "room-file") {
@@ -897,11 +1054,17 @@ void RelayClient::finishSync(QNetworkReply *reply) {
     // estimate until retry starts after a transient failure.
     const auto attachmentId = upload_.id();
     const auto resetMeter = qScopeGuard([&] {
+        if (state_ != QStringLiteral("online") || readyOutboxIndex() < 0) resetSendingAttachment();
         if (attachmentId.isEmpty()) return;
-        if (state_ != "online" || outbox_.isEmpty() || outbox_.front().value("id").toString() != attachmentId)
+        if (state_ != "online" || readyOutboxIndex() < 0 || outbox_.isEmpty() || outbox_.front().value("id").toString() != attachmentId)
             clearUpload();
     });
     sentId_.clear();
+    if (reply->property("nearlineTlsRejected").toBool()) {
+        clearPresence();
+        applyState(QStringLiteral("rejected"), tr("The room host’s secure identity does not match your invite. Ask the host for a new invite."));
+        return;
+    }
     const int http = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     if (!responseOversize_ && reply->bytesAvailable() > 0)
         response_.append(reply->read(responseLimit_ - response_.size() + 1));
@@ -934,7 +1097,9 @@ void RelayClient::finishSync(QNetworkReply *reply) {
     }
     if (http == 401 || http == 403 || http == 409) {
         clearPresence();
-        applyState(QStringLiteral("rejected"), tr("The relay rejected this room or invite. Check it in Settings."));
+        applyState(QStringLiteral("rejected"), deviceHosted()
+            ? tr("The host did not accept this room or invite key.")
+            : tr("The relay rejected this room or invite. Check it in Settings."));
         return;
     }
     if (reply->error() != QNetworkReply::NoError || http != 200) {
@@ -967,7 +1132,7 @@ void RelayClient::finishSync(QNetworkReply *reply) {
     failures_ = 0;
     if (roomOptions_ == sentRoomOptions_) roomOptions_ = {};
     applyState(QStringLiteral("online"));
-    if (!outbox_.isEmpty() || !roomOptions_.isEmpty()) expediteSync();
+    if (readyOutboxIndex() >= 0 || !roomOptions_.isEmpty()) expediteSync();
     else poll_.start(regularPollMs());
 }
 
@@ -1098,7 +1263,11 @@ bool RelayClient::applyResponse(const QJsonObject &response, const QString &sent
     if (!sentId.isEmpty() && !outbox_.isEmpty()) {
         const auto id = outbox_.front().value("id").toString();
         const int bytes = multipartSize(outbox_.front());
-        if (reset && bytes && outgoingPart_ > 0) completeSend(id, false);
+        if (reset && bytes && outgoingPart_ > 0 && outbox_.front().value("_relayQueued").toBool()) {
+            outgoingPart_ = 0;
+            outgoingPartId_.clear();
+            unacceptedSyncs_ = 0;
+        } else if (reset && bytes && outgoingPart_ > 0) completeSend(id, false);
         else if (accepted.size() == 1 && accepted.first().toString() == sentId) {
             if (bytes && outgoingPart_ + 1 < partCount(bytes)) {
                 ++outgoingPart_;

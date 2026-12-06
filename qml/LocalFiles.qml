@@ -47,7 +47,7 @@ Popup {
     function openDownloads() { page = "downloads"; open() }
     function openTransfers() { page = "transfers"; open() }
     function readable(bytes) {
-        if (bytes < 0) return "Unavailable"
+        if (bytes < 0) return qsTr("Unavailable")
         if (bytes < 1000) return bytes + " B"
         if (bytes < 1000000) return (bytes / 1000).toFixed(1) + " KB"
         if (bytes < 1000000000) return (bytes / 1000000).toFixed(1) + " MB"
@@ -117,6 +117,8 @@ Popup {
         }
     }
     ColumnLayout {
+        LayoutMirroring.enabled: !!sheet.appWindow.rtl
+        LayoutMirroring.childrenInherit: true
         anchors.fill: parent
         spacing: 10
         RowLayout {
@@ -136,30 +138,30 @@ Popup {
             Caption {
                 font.pixelSize: sheet.compact ? 20 : 24
                 font.bold: true
-                text: sheet.page === "remote" ? sheet.peerName + " · Shared files"
-                    : sheet.page === "own" ? "My shared files"
-                    : sheet.page === "downloads" ? "Downloads" : "Transfers"
+                text: sheet.page === "remote" ? sheet.peerName + qsTr(" · Shared files")
+                    : sheet.page === "own" ? qsTr("My shared files")
+                    : sheet.page === "downloads" ? qsTr("Downloads") : qsTr("Transfers")
             }
-            FileAction { text: "Done"; onClicked: sheet.close() }
+            FileAction { text: qsTr("Done"); onClicked: sheet.close() }
         }
         Flow {
             Layout.fillWidth: true
             Layout.preferredHeight: childrenRect.height
             spacing: 5
-            FileAction { text: "Transfers"; checked: sheet.page === "transfers"; onClicked: sheet.page = "transfers" }
-            FileAction { text: "Downloads"; checked: sheet.page === "downloads"; onClicked: sheet.page = "downloads" }
-            FileAction { text: "My shares"; checked: sheet.page === "own"; onClicked: sheet.page = "own" }
+            FileAction { text: qsTr("Transfers"); checked: sheet.page === "transfers"; onClicked: sheet.page = "transfers" }
+            FileAction { text: qsTr("Downloads"); checked: sheet.page === "downloads"; onClicked: sheet.page = "downloads" }
+            FileAction { text: qsTr("My shares"); checked: sheet.page === "own"; onClicked: sheet.page = "own" }
         }
         Caption {
             color: sheet.appWindow.hint
-            text: sheet.page === "remote" ? "Download from this device on trusted Wi-Fi. Files over 100 MB ask you to confirm."
-                : sheet.page === "own" ? "Choose files to share on this trusted network. Nearline lists the originals without copying them. Remove from sharing keeps the original file."
-                : sheet.page === "downloads" ? "Manage saved copies and download history separately."
-                : "Nearby transfers and approval requests. Pending sends can be canceled here."
+            text: sheet.page === "remote" ? qsTr("Download from this device on trusted Wi-Fi. Files over 100 MB ask you to confirm.")
+                : sheet.page === "own" ? qsTr("Choose files to share on this trusted network. Nearline lists the originals without copying them. Remove from sharing keeps the original file.")
+                : sheet.page === "downloads" ? qsTr("Manage saved copies and download history separately.")
+                : qsTr("Nearby transfers and approval requests. Pending sends can be canceled here.")
         }
         FileAction {
             objectName: "addSharedFiles"
-            text: sheet.page === "own" ? "Add files" : "Reload shared list"
+            text: sheet.page === "own" ? qsTr("Add files") : qsTr("Reload shared list")
             visible: sheet.page === "own" || sheet.page === "remote"
             onClicked: if (sheet.page === "own") picker.open(); else sheet.transferStore.browse(sheet.peerId)
         }
@@ -167,7 +169,7 @@ Popup {
             visible: sheet.page === "downloads"
             color: sheet.appWindow.hint
             text: (Qt.platform.os === "android" && sheet.transferStore.customDownloadLocation
-                   ? "Also copy new Nearby downloads to: " : "New Nearby downloads: ")
+                   ? qsTr("Also copy new Nearby downloads to: ") : qsTr("New Nearby downloads: "))
                   + sheet.transferStore.downloadLocation
         }
         Flow {
@@ -177,7 +179,7 @@ Popup {
             visible: sheet.page === "downloads" && Qt.platform.os !== "ios"
             FileAction {
                 objectName: "chooseDownloadsFolder"
-                text: "Choose folder"
+                text: qsTr("Choose folder")
                 onClicked: {
                     if (Qt.platform.os === "android") sheet.transferStore.chooseAndroidDownloadsFolder()
                     else {
@@ -187,12 +189,12 @@ Popup {
                 }
             }
             FileAction {
-                text: "Use default"
+                text: qsTr("Use default")
                 visible: sheet.transferStore.customDownloadLocation
                 onClicked: sheet.transferStore.resetDownloadsFolder()
             }
             FileAction {
-                text: "Open folder"
+                text: qsTr("Open folder")
                 visible: Qt.platform.os !== "android"
                 onClicked: {
                     const folder = sheet.transferStore.downloadsFolder()
@@ -203,7 +205,7 @@ Popup {
         Caption {
             visible: sheet.page === "downloads" && Qt.platform.os === "android" && sheet.transferStore.customDownloadLocation
             color: sheet.appWindow.hint
-            text: "Nearline keeps a private copy. Deleting it here does not delete the copy in the chosen folder."
+            text: qsTr("Nearline keeps a private copy. Deleting it here does not delete the copy in the chosen folder.")
         }
         Caption {
             visible: !!sheet.currentMessage || !!sheet.openFeedback
@@ -212,7 +214,7 @@ Popup {
         }
         Caption {
             visible: fileRows.count === 0
-            text: "Nothing to show yet."
+            text: qsTr("Nothing to show yet.")
         }
         ListView {
             id: fileRows
@@ -264,7 +266,7 @@ Popup {
                         spacing: 5
                         FileAction {
                             visible: sheet.page === "remote" && !fileRow.activeDownload
-                            text: "Download"
+                            text: qsTr("Download")
                             onClicked: {
                                 const file = fileRow.modelData
                                 if (file.size > 100000000) {
@@ -276,7 +278,7 @@ Popup {
                         FileAction {
                             visible: sheet.page === "own"
                             objectName: "removeSharedFile"
-                            text: "Remove from sharing"
+                            text: qsTr("Remove from sharing")
                             onClicked: {
                                 sheet.confirmUnshare = {"id": fileRow.modelData.id, "name": fileRow.modelData.name}
                                 removeShareDialog.open()
@@ -284,7 +286,7 @@ Popup {
                         }
                         FileAction {
                             visible: sheet.page === "downloads"
-                            text: "Open"
+                            text: qsTr("Open")
                             onClicked: {
                                 const url = sheet.transferStore.copyUrl(fileRow.modelData.id)
                                 if (url.toString()) {
@@ -295,7 +297,7 @@ Popup {
                         }
                         FileAction {
                             visible: sheet.page === "downloads"
-                            text: "Save as…"
+                            text: qsTr("Save as…")
                             onClicked: {
                                 sheet.saveDownloadId = fileRow.modelData.id
                                 sheet.saveDownloadName = fileRow.modelData.name
@@ -304,7 +306,7 @@ Popup {
                         }
                         FileAction {
                             visible: sheet.page === "downloads"
-                            text: "Delete file"
+                            text: qsTr("Delete file")
                             onClicked: {
                                 sheet.confirmDelete = {"id": fileRow.modelData.id, "name": fileRow.modelData.name}
                                 deleteFile.open()
@@ -312,17 +314,17 @@ Popup {
                         }
                         FileAction {
                             visible: sheet.page === "downloads"
-                            text: "Clear entry"
+                            text: qsTr("Clear entry")
                             onClicked: sheet.transferStore.removeDownload(fileRow.modelData.id, false)
                         }
                         FileAction {
                             visible: sheet.page === "transfers" && !!fileRow.modelData.approve
-                            text: "Accept"
+                            text: qsTr("Accept")
                             onClicked: sheet.transferStore.accept(fileRow.modelData.id)
                         }
                         FileAction {
                             visible: sheet.page === "transfers" && !!fileRow.modelData.approve
-                            text: "Decline"
+                            text: qsTr("Decline")
                             onClicked: sheet.transferStore.decline(fileRow.modelData.id)
                         }
                     }
@@ -334,7 +336,7 @@ Popup {
         id: downloadSaveDialog
         objectName: "downloadSaveAsDialog"
         fileMode: FileDialog.SaveFile
-        title: sheet.saveDownloadName ? "Save a copy of " + sheet.saveDownloadName : "Save download as"
+        title: sheet.saveDownloadName ? qsTr("Save a copy of ") + sheet.saveDownloadName : qsTr("Save download as")
         onAccepted: {
             sheet.openFeedbackRequested = false
             if (sheet.saveDownloadId) sheet.transferStore.saveDownloadAs(sheet.saveDownloadId, selectedFile)
@@ -348,23 +350,23 @@ Popup {
     }
     FolderDialog {
         id: destinationPicker
-        title: "Choose a folder for new Nearby downloads"
+        title: qsTr("Choose a folder for new Nearby downloads")
         onAccepted: sheet.transferStore.setDownloadsFolder(selectedFolder)
     }
     FileDialog {
         id: picker
         objectName: "sharedFilesPicker"
-        title: "Choose files to share"
+        title: qsTr("Choose files to share")
         fileMode: FileDialog.OpenFiles
         onAccepted: sheet.transferStore.addShares(selectedFiles)
     }
     FileConfirmation {
         id: approveDownload
-        title: "Confirm large download"
+        title: qsTr("Confirm large download")
         contentItem: Label {
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
-            text: "Download " + (sheet.confirmDownload ? sheet.confirmDownload.name : "this file") + "? It is over 100 MB."
+            text: qsTr("Download ") + (sheet.confirmDownload ? sheet.confirmDownload.name : "this file") + qsTr("? It is over 100 MB.")
         }
         onAccepted: if (sheet.confirmDownload) {
             const item = sheet.confirmDownload
@@ -375,23 +377,23 @@ Popup {
     FileConfirmation {
         id: removeShareDialog
         objectName: "removeShareConfirmation"
-        title: "Remove from sharing?"
+        title: qsTr("Remove from sharing?")
         contentItem: Label {
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
-            text: "Remove " + (sheet.confirmUnshare ? sheet.confirmUnshare.name : "this item")
-                  + " from your Shared Files? The original file stays on this device."
+            text: qsTr("Remove ") + (sheet.confirmUnshare ? sheet.confirmUnshare.name : "this item")
+                  + qsTr(" from your Shared Files? The original file stays on this device.")
         }
         onAccepted: if (sheet.confirmUnshare) sheet.transferStore.removeShare(sheet.confirmUnshare.id)
         onClosed: sheet.confirmUnshare = null
     }
     FileConfirmation {
         id: deleteFile
-        title: "Delete downloaded copy?"
+        title: qsTr("Delete downloaded copy?")
         contentItem: Label {
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
-            text: "Delete " + (sheet.confirmDelete ? sheet.confirmDelete.name : "this local file") + " from this device?"
+            text: qsTr("Delete ") + (sheet.confirmDelete ? sheet.confirmDelete.name : "this local file") + " from this device?"
         }
         onAccepted: if (sheet.confirmDelete) sheet.transferStore.removeDownload(sheet.confirmDelete.id, true)
     }

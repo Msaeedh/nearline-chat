@@ -1,9 +1,15 @@
 #pragma once
 #include <QObject>
-#include <QTcpServer>
+#include "transportsecurity.h"
 #include <QVariantList>
 #include <QUrl>
 #include <QJsonObject>
+#include <QHash>
+#include <QTimer>
+#include <QElapsedTimer>
+#include <QThreadPool>
+#include <atomic>
+#include <memory>
 
 class QTcpSocket;
 class PeerHub;
@@ -60,14 +66,18 @@ signals:
 private:
     struct Job;
     bool start(const QString &peer, const QString &operation, const QString &item = {}, const QString &path = {},
-               const QString &name = {}, qint64 size = -1, bool approvedLarge = false);
+               const QString &name = {}, qint64 size = -1, bool approvedLarge = false,
+               const QString &queuedId = {});
+    bool queueOffer(const QString &peer, const QString &path, const QString &name, qint64 size);
+    void flushQueuedOffers();
     Job *makeJob(QTcpSocket *socket);
     Job *lookup(const QString &id) const;
     void advance(Job *job);
     void pump(Job *job);
     void updatePause(Job *job);
     void reportProgress(Job *job, bool force = false);
-    void finish(Job *job, const QString &status, bool abort = false, bool delivered = false);
+    void finish(Job *job, const QString &status, bool abort = false, bool delivered = false,
+                bool retry = false);
     void notify(const QString &status);
     bool beginReceive(Job *job);
     bool eraseShare(const QString &id);
@@ -77,12 +87,21 @@ private:
     QString storedFile(const QString &id, const QString &name = {}) const;
 
     PeerHub *const hub_;
-    QTcpServer server_;
+    NearlineSecurity::BoundedTlsServer server_;
     QString directory_, customDirectory_, exportTree_, exportLabel_, message_, remotePeer_, remoteMessage_;
     void exportCompletedDownload(const QString &tree, const QString &path, const QString &name);
     quint64 remoteGeneration_ = 0;
     bool persist_;
     bool savingCopy_ = false;
+    struct PendingSnapshot {
+        QString peer;
+        std::shared_ptr<std::atomic_bool> canceled;
+    };
+    QThreadPool snapshotPool_;
+    QTimer queuedOffers_;
+    QElapsedTimer queueClock_;
+    QHash<QString, PendingSnapshot> snapshots_;
+    QHash<QString, qint64> retryAfter_;
     QList<Job*> jobs_;
     QVariantList shares_, remote_, downloads_, recent_;
 };

@@ -136,6 +136,13 @@ Room creation and calls require the relay to be [updated and configured](docs/re
 
 See the [feature brainstorm and scope decisions](docs/feature-notes.md).
 
+## v1.3.0: Compact chat, offline attachments, and Persian
+
+- Use the top-left menu button or a left-edge swipe on the main screen. The drawer has shortcuts to Nearby, Local and Internet Rooms, Shared Files, Downloads, profile, Settings and help. Inside a chat, attach files or record a voice note from the composer. The chat header shows the profile photo and reactions stay inside their message bubbles.
+- On Android, choose up to ten files in one selection, review the attachments, then tap **Send**. This changes the number of files you can select, not the existing file-size limits. In a direct chat with an offline recipient, Nearline keeps supported file and voice sends in its local queue. You can cancel unsent items. Delivery needs the sending device to be running and able to reconnect.
+- In **Settings → Appearance**, change the chat background or reset to the current theme's default. Choose **فارسی** from the language setting for a right-to-left interface.
+- Content connections require TLS. Upgrade both Nearby devices and ask the host for a new invite for a device-hosted Room. Compare Nearby fingerprints on a separate trusted channel before sharing sensitive material. Room hosts and Internet relay operators can read Room content. See [connection security](docs/security.md).
+
 ## v1.2.0: Transfers and Nearby details
 
 - On Windows, drop up to five files into a Nearby chat, a room direct message, or the room-wide conversation, then review and send. On Android, select multiple files with the attachment picker. Room-wide attachments use a 5 MiB per-file and 20 MiB per-batch limit; the Internet room needs an updated HTTPS relay. Your files reach the room members when you choose to send, not when you drop them.
@@ -225,9 +232,9 @@ If CMake can’t locate Qt, set `CMAKE_PREFIX_PATH` to the Qt installation for y
 
 ## Network and privacy
 
-**LAN:** the app advertises your name and its TCP port, and sends messages directly. LAN traffic is not encrypted or authenticated, so use only a trusted network. Never expose the LAN discovery or chat ports to the Internet.
+**Nearby:** devices exchange messages and files over mutually authenticated TLS. Nearline pins a peer’s certificate after the first successful connection; compare fingerprints outside Nearline before sharing sensitive material. Discovery still exposes names and network metadata to the LAN. Use trusted Wi-Fi and do not expose Nearby ports to the Internet.
 
-**Device hosting:** only trusted private IPv4 networks are accepted, and the room key is sent to the host without app-level encryption. Use a private encrypted VPN or a trusted Wi-Fi network. Never port-forward it.
+**Device hosting:** only trusted private IPv4 networks are supported. A new Room invite pins the host’s certificate, and the room key is sent inside TLS. Hosts can read Room content. Keep the invite private and do not port-forward the host.
 
 **Internet:** TLS protects traffic between your device and the relay, but this is **not end-to-end encryption**: the relay operator can read messages and attachments. A room key limits access to the room, not what the operator can see. Choose a trusted operator, keep the room key private, and share it separately from public instructions. Saved invites and conversation history stay in the app’s local data. The app does not provide verified identities or background push notifications.
 
@@ -379,6 +386,13 @@ If CMake can’t locate Qt, set `CMAKE_PREFIX_PATH` to the Qt installation for y
 
 [ایده‌ها و تصمیم‌های طراحی](docs/feature-notes.md)
 
+#### v1.3.0: چت جمع‌وجور، پیوست آفلاین و زبان فارسی
+
+- با زدن دکمهٔ بالای سمت چپ یا کشیدن از لبهٔ چپ صفحهٔ اصلی، منوی کناری باز می‌شود. از آنجا به **Nearby**، **Room**‌های محلی و اینترنتی، فایل‌های اشتراکی، دانلودها، پروفایل، تنظیمات و راهنما بروید. داخل چت، پیوست و ضبط پیام صوتی کنار ورودی پیام‌اند. عکس پروفایل کنار نام و واکنش‌ها داخل حباب پیام نمایش داده می‌شوند.
+- در اندروید تا ده فایل را هم‌زمان انتخاب کنید، فهرست را بررسی کنید و بعد **ارسال** را بزنید. محدودیت اندازهٔ فایل‌ها تغییر نکرده است. اگر مخاطب چت خصوصی آفلاین باشد، Nearline فایل‌ها و پیام‌های صوتیِ قابل پشتیبانی را در صف محلی نگه می‌دارد. موارد ارسال‌نشده را می‌شود لغو کرد. برای تحویل، دستگاهِ فرستنده باید روشن و قادر به اتصال دوباره باشد.
+- در بخش **ظاهر** تنظیمات، پس‌زمینهٔ چت را عوض کنید یا به پس‌زمینهٔ پیش‌فرض پوسته برگردید. در تنظیمات زبان، **فارسی** رابط برنامه را راست‌به‌چپ می‌کند.
+- ارتباط محتوای چت به TLS نیاز دارد. هر دو دستگاه **Nearby** را به‌روز کنید و برای **Room** محلی از میزبان دعوت تازه بگیرید. قبل از اشتراک اطلاعات حساس، اثر انگشت دستگاه دیگر را از یک راه مطمئن و جداگانه بررسی کنید. میزبان **Room** و گردانندهٔ رلهٔ اینترنتی می‌توانند محتوای **Room** را بخوانند. [امنیت اتصال](docs/security.md) را ببینید.
+
 #### v1.2.0: پیشرفت انتقال و جزئیات Nearby
 
 - در ویندوز حداکثر پنج فایل را روی گفت‌وگوی خصوصی **Nearby**، گفت‌وگوی خصوصی room یا گفت‌وگوی عمومی room بکشید، نام‌ها را بررسی کنید و سپس **Send** را بزنید. در اندروید، دکمهٔ پیوست چند فایل را انتخاب می‌کند. در گفت‌وگوی عمومی هر فایل حداکثر ۵ MiB و هر دسته حداکثر ۲۰ MiB است. در room اینترنتی، رلهٔ HTTPS باید به‌روز باشد. کشیدن فایل به‌تنهایی چیزی برای اعضای room نمی‌فرستد.
@@ -467,8 +481,8 @@ ctest --test-dir build -C Release --output-on-failure
 
 ### شبکه و حریم خصوصی
 
-- **LAN:** Nearline نام نمایشی و پورت TCP خود را به دستگاه‌های شبکه اعلام می‌کند و پیام‌ها را مستقیم می‌فرستد. ترافیک محلی رمزگذاری یا احراز هویت نمی‌شود. آن را فقط در شبکهٔ مورد اعتماد استفاده کنید و پورت‌های کشف یا گفت‌وگو را در اینترنت باز نکنید.
-- **میزبانی روی دستگاه:** فقط شبکهٔ خصوصی IPv4 مورد اعتماد پشتیبانی می‌شود. کلید room بدون رمزگذاری در سطح برنامه به میزبان می‌رسد؛ از وای‌فای مورد اعتماد یا VPN خصوصی رمزگذاری‌شده استفاده کنید.
-- **اینترنت:** TLS مسیر بین دستگاه و رله را محافظت می‌کند، اما پیام **رمزگذاری سرتاسری ندارد**. مدیر رله می‌تواند متن و پیوست‌ها را بخواند. داشتن کلید، دسترسی به room را محدود می‌کند، نه آنچه مدیر رله می‌بیند. دعوت‌ها و تاریخچه روی دستگاه ذخیره می‌شوند؛ برنامه هویت اعضا را تأیید نمی‌کند و بعد از توقف برنامه اعلان پوش ارائه نمی‌دهد.
+- **Nearby:** پیام و فایل با TLS و احراز هویت دوطرفه بین دستگاه‌ها ردوبدل می‌شوند. Nearline در اولین اتصال موفق، اثر انگشت دستگاه دیگر را ذخیره می‌کند؛ برای اطلاعات حساس، آن را بیرون از Nearline با طرف مقابل تطبیق دهید. نام و اطلاعات شبکه هنگام کشف برای شبکهٔ محلی قابل مشاهده‌اند. از وای‌فای مورد اعتماد استفاده کنید و پورت‌ها را در اینترنت باز نکنید.
+- **میزبانی روی دستگاه:** فقط شبکهٔ خصوصی IPv4 مورد اعتماد پشتیبانی می‌شود. دعوت جدید **Room**، گواهی میزبان را مشخص می‌کند و کلید از داخل TLS ارسال می‌شود. میزبان می‌تواند محتوای **Room** را بخواند. دعوت را خصوصی نگه دارید و پورت میزبان را به اینترنت باز نکنید.
+- **اینترنت:** TLS مسیر بین دستگاه و رله را محافظت می‌کند، اما پیام **رمزگذاری سرتاسری ندارد**. مدیر رله می‌تواند متن و پیوست‌ها را بخواند. داشتن کلید، دسترسی به **Room** را محدود می‌کند، نه آنچه مدیر رله می‌بیند. دعوت‌ها و تاریخچه روی دستگاه ذخیره می‌شوند؛ برنامه هویت اعضا را تأیید نمی‌کند و بعد از توقف برنامه اعلان پوش ارائه نمی‌دهد.
 
 </div>

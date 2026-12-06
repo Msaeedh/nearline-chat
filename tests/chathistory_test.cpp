@@ -1,5 +1,7 @@
 #include "chathistory.h"
 #include "peerhub.h"
+#include "localtransfers.h"
+#include <QCryptographicHash>
 
 #include <QCoreApplication>
 #include <QDir>
@@ -218,6 +220,110 @@ int main(int argc, char **argv) {
     app.setApplicationName(appA);
     CHECK(ChatHistory(QStringLiteral("nearby-v1")).discardedIncoming(bobId)
           .contains(retransmit.value("messageId").toString()));
+    // The attachment outbox stores the actual bytes, not a transient picker
+    // grant or source path. Restart the sender while all three items are queued.
+    b->setActive(false);
+    CHECK(await([&] { return onlinePeer(*a, "Bob").isEmpty(); }));
+    const auto fileData = QString::fromLatin1(attachment.toBase64());
+    const QString voiceData = QString::fromLatin1(QByteArray::fromHex(
+        "524946462600000057415645666d74201000000001000100401f0000401f00000100080064617461020000008080").toBase64());
+    CHECK(a->sendPayload({{"kind", "file"}, {"name", "offline-file.txt"}, {"data", fileData}}));
+    CHECK(a->sendPayload({{"kind", "voice"}, {"name", "offline-voice.wav"}, {"data", voiceData}}));
+    CHECK(a->sendPayload({{"kind", "file"}, {"name", "never-send.txt"}, {"data", fileData}}));
+    const auto cancelId = a->messages().last().toMap().value("messageId").toString();
+    const auto fileId = a->messages().at(1).toMap().value("messageId").toString();
+    const auto voiceId = a->messages().at(2).toMap().value("messageId").toString();
+    a.reset();
+    a = std::make_unique<PeerHub>(aOpts);
+    a->selectPeer(bobId);
+    CHECK(a->messages().size() == 4);
+    for (const auto &entry : a->messages().mid(1)) {
+        const auto row = entry.toMap();
+        CHECK(row.value("delivery") == QStringLiteral("queued") && row.value("canCancel").toBool()
+            && row.value("data").toString().isEmpty() && QFile::exists(row.value("archivePath").toString()));
+    }
+    CHECK(a->cancelQueuedAttachment(cancelId));
+    CHECK(a->messages().last().toMap().value("delivery") == QStringLiteral("canceled"));
+    const auto receivedBefore = b->messages().size();
+    b->setActive(true);
+    CHECK(await([&] {
+        return a->messages().at(1).toMap().value("delivery") == QStringLiteral("sent")
+            && a->messages().at(2).toMap().value("delivery") == QStringLiteral("sent")
+            && b->messages().size() == receivedBefore + 2;
+    }, 12000));
+    CHECK(b->messages().at(receivedBefore).toMap().value("messageId") == fileId
+        && b->messages().at(receivedBefore).toMap().value("data") == fileData);
+    CHECK(b->messages().at(receivedBefore + 1).toMap().value("messageId") == voiceId
+        && b->messages().at(receivedBefore + 1).toMap().value("data") == voiceData);
+    CHECK(a->send(QStringLiteral("After cancel")));
+    CHECK(await([&] { return b->messages().size() == receivedBefore + 3; }));
+    CHECK(b->messages().last().toMap().value("text") == QStringLiteral("After cancel"));
+
+    {
+        const auto source = QDir(preferences.path()).filePath(QStringLiteral("large-private.bin"));
+        QFile original(source);
+        CHECK(original.open(QIODevice::WriteOnly) && original.write("durable offline bytes") == 21
+            && original.resize(100000001));
+        original.close();
+        const auto sha256 = [](const QString &path) {
+            QFile file(path);
+            QCryptographicHash hash(QCryptographicHash::Sha256);
+            return file.open(QIODevice::ReadOnly) && hash.addData(&file) ? hash.result() : QByteArray();
+        };
+        const auto expected = sha256(source);
+        CHECK(expected.size() == 32);
+        auto aFiles = std::make_unique<LocalTransfers>(a.get(), preferences.filePath("sender"), false);
+        LocalTransfers bFiles(b.get(), preferences.filePath("receiver"), false);
+        CHECK(await([&] { return a->localTransferAvailable(bobId); }));
+        b->setActive(false);
+        CHECK(await([&] { return onlinePeer(*a, "Bob").isEmpty(); }));
+        CHECK(aFiles->offer(bobId, QUrl::fromLocalFile(source)));
+        const auto streamIndex = a->messages().size() - 1;
+        const auto streamed = a->messages().at(streamIndex).toMap().value("messageId");
+        CHECK(!streamed.toString().isEmpty());
+        CHECK(aFiles->offer(bobId, QUrl::fromLocalFile(source)));
+        const auto discardIndex = a->messages().size() - 1;
+        const auto discarded = a->messages().at(discardIndex).toMap().value("messageId").toString();
+        CHECK(!discarded.isEmpty());
+        CHECK(await([&] {
+            for (const auto i : {streamIndex, discardIndex}) {
+                const auto row = a->messages().at(i).toMap();
+                if (row.value("delivery") != QStringLiteral("queued")
+                    || !row.value("canCancel").toBool() || !QFile::exists(row.value("archivePath").toString()))
+                    return false;
+            }
+            return true;
+        }, 12000));
+        CHECK(QFile::remove(source)); // The outbox owns a snapshot, not an external URI.
+        aFiles.reset();
+        a.reset();
+        a = std::make_unique<PeerHub>(aOpts);
+        a->selectPeer(bobId);
+        aFiles = std::make_unique<LocalTransfers>(a.get(), preferences.filePath("sender"), false);
+        CHECK(a->messages().at(streamIndex).toMap().value("messageId") == streamed
+            && a->messages().at(streamIndex).toMap().value("delivery") == QStringLiteral("queued"));
+        const auto discardedCopy = a->messages().at(discardIndex).toMap().value("archivePath").toString();
+        CHECK(QFile::exists(discardedCopy) && a->cancelQueuedAttachment(discarded));
+        CHECK(a->messages().at(discardIndex).toMap().value("delivery") == QStringLiteral("canceled")
+            && !QFile::exists(discardedCopy));
+        b->setActive(true);
+        CHECK(await([&] {
+            for (const auto &entry : bFiles.tasks()) {
+                const auto row = entry.toMap();
+                if (row.value("id") == streamed && row.value("approve").toBool()
+                    && row.value("moved").toLongLong() == 0) return true;
+            }
+            return false;
+        }, 12000));
+        CHECK(bFiles.downloads().isEmpty());
+        bFiles.accept(streamed.toString());
+        CHECK(await([&] {
+            return bFiles.downloads().size() == 1
+                && a->messages().at(streamIndex).toMap().value("delivery") == QStringLiteral("sent");
+        }, 20000));
+        const auto copy = bFiles.copyUrl(bFiles.downloads().first().toMap().value("id").toString());
+        CHECK(sha256(copy.toLocalFile()) == expected);
+    }
     const auto roomScope = QStringLiteral("room-clear-test");
     const auto roomPeer = QStringLiteral("@room");
     const auto firstRoomId = QUuid::createUuid().toString(QUuid::WithoutBraces);

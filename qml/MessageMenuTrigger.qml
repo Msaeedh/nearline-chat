@@ -9,7 +9,7 @@ Item {
     signal menuRequested(string messageId, point scenePosition)
     activeFocusOnTab: enabled && messageId.length > 0
     Accessible.role: Accessible.Button
-    Accessible.name: "Message actions"
+    Accessible.name: qsTr("Message actions")
     Accessible.onPressAction: trigger.openCentered()
     function openCentered() {
         if (messageId.length) menuRequested(messageId, mapToItem(null, width / 2, height / 2))

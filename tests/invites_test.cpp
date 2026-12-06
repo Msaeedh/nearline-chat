@@ -1,3 +1,4 @@
+#include "transportsecurity.h"
 #include "invites.h"
 
 #include <QClipboard>
@@ -42,12 +43,15 @@ int main(int argc, char **argv) {
         return fail("Human-readable invite title altered the room identity or accepted unsafe content.");
     }
 
-    const auto privateAddress = QStringLiteral("http://192.168.10.2:54759");
-    const auto localInvite = invites.makeInvite(QUrl(privateAddress), room, key);
+    const auto deviceKey = NearlineSecurity::newDeviceInvite();
+    const auto privateAddress = QStringLiteral("https://192.168.10.2:54759");
+    const auto localInvite = invites.makeInvite(QUrl(privateAddress), room, deviceKey);
+    if (deviceKey.isEmpty() || !invites.makeInvite(QUrl(privateAddress), room, key).isEmpty()
+        || !invites.makeInvite(QUrl(host), room, deviceKey).isEmpty()) return fail("Device invite pins were not enforced.");
     if (invites.parseInvite(localInvite).value(QStringLiteral("address")).toString() != privateAddress
         || invites.qrImage(localInvite).isEmpty()) return fail("Private device invite failed.");
-    const auto fallbackAddress = QStringLiteral("http://192.168.10.2:54765");
-    const auto fallbackInvite = invites.makeInvite(QUrl(fallbackAddress), room, key);
+    const auto fallbackAddress = QStringLiteral("https://192.168.10.2:54765");
+    const auto fallbackInvite = invites.makeInvite(QUrl(fallbackAddress), room, deviceKey);
     if (!invites.validDeviceHostAddress(QUrl(fallbackAddress))
         || invites.parseInvite(fallbackInvite).value(QStringLiteral("address")).toString() != fallbackAddress
         || invites.qrImage(fallbackInvite).isEmpty()) return fail("Fallback port device invite failed.");

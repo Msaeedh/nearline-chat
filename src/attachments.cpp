@@ -25,6 +25,8 @@
 #include <algorithm>
 #ifdef Q_OS_ANDROID
 #include <QJniObject>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QFuture>
 #endif
 
@@ -65,6 +67,35 @@ QByteArray readBounded(const QString &path, qsizetype limit = NearlineAttachment
 } // namespace
 
 Attachments::Attachments(QObject *parent) : QObject(parent) {
+#ifdef Q_OS_ANDROID
+    chatPickerPoll_.setInterval(150);
+    connect(&chatPickerPoll_, &QTimer::timeout, this, [this] {
+        const auto result = QJniObject::callStaticObjectMethod(
+            "com/saeed/nearlinechat/NearlineActivity", "takeChatFileSelection",
+            "()Ljava/lang/String;");
+        if (!result.isValid()) return;
+        chatPickerPoll_.stop();
+        const auto text = result.toString();
+        QList<QUrl> urls;
+        QString error;
+        if (text == QStringLiteral("limit")) error = tr("Choose up to 10 files at a time.");
+        else if (text == QStringLiteral("unavailable")) error = tr("Could not open the system file picker.");
+        else {
+            const auto result = QJsonDocument::fromJson(text.toUtf8());
+            if (!result.isArray() || result.array().size() > 10) error = tr("Could not read the file selection.");
+            else for (const auto &entry : result.array()) {
+                const QUrl url(entry.toString(), QUrl::StrictMode);
+                if (!url.isValid() || url.scheme() != QStringLiteral("content")) {
+                    error = tr("Could not read the file selection.");
+                    urls.clear();
+                    break;
+                }
+                urls.push_back(url);
+            }
+        }
+        emit chatFilesChosen(urls, error);
+    });
+#endif
     tick_.setInterval(200);
     connect(&tick_, &QTimer::timeout, this, [this] {
         if (!recording_) return;
@@ -119,6 +150,17 @@ bool Attachments::isLocalDropFile(const QUrl &url) const {
         return false;
     const QFileInfo file(path);
     return file.isFile() && file.isReadable();
+}
+
+bool Attachments::chooseChatFiles() {
+#ifdef Q_OS_ANDROID
+    if (chatPickerPoll_.isActive() || !QJniObject::callStaticMethod<jboolean>(
+            "com/saeed/nearlinechat/NearlineActivity", "openChatFilePicker", "()Z")) return false;
+    chatPickerPoll_.start();
+    return true;
+#else
+    return false;
+#endif
 }
 
 QVariantMap Attachments::prepareFile(const QUrl &url) {

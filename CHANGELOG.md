@@ -1,5 +1,13 @@
 # Nearline Chat changelog
 
+## v1.3.0
+
+- Compact conversation layout, inline composer actions, profile photos and reaction chips, plus a left navigation drawer.
+- Android can select up to ten chat attachments. Offline private file and voice sends can be queued and canceled.
+- Theme-specific chat backgrounds, custom backgrounds, and a Persian right-to-left interface.
+- TLS for Nearby and pinned secure local Room invites; Internet Rooms continue to require HTTPS. Update both Nearby devices and get fresh device-hosted Room invites. See the [security model](docs/security.md).
+- See the [handwritten release notes](docs/releases/v1.3.0.md) and [mobile verification checklist](docs/mobile-testing.md).
+
 ## v1.2.0
 
 - Multi-file drag-and-drop and attachment picking in private chats and room feeds.

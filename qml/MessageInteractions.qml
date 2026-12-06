@@ -15,7 +15,7 @@ Flow {
         const mine = message.myReaction || ""
         const peer = message.peerReaction || ""
         if (mine) grouped.push({emoji: mine, count: peer === mine ? 2 : 1, reactedByMe: true,
-                               names: peer === mine ? ["You", peerName] : ["You"]})
+                               names: peer === mine ? [qsTr("You"), peerName] : [qsTr("You")]})
         if (peer && peer !== mine) grouped.push({emoji: peer, count: 1, reactedByMe: false, names: [peerName]})
         return grouped
     }
