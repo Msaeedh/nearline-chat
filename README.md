@@ -34,11 +34,11 @@ The 1.0 release candidate adds a room Invite layout that keeps the complete QR c
 
 ## Downloads and release history
 
-**Latest stable release: v1.4.0.** The Windows ZIP is portable. The Android APK uses debug signing, so a differently signed version may need to be uninstalled before upgrading.
+**Latest stable release: v1.5.0.** The Windows ZIP is portable. The Android APK uses debug signing, so a differently signed version may need to be uninstalled before upgrading.
 
-- [Download Windows x64 ZIP](https://github.com/Msaeedh/nearline-chat/releases/download/v1.4.0/NearlineChat-v1.4.0-windows-x64.zip)
-- [Download Android ARM64 APK](https://github.com/Msaeedh/nearline-chat/releases/download/v1.4.0/NearlineChat-v1.4.0-android-arm64-preview.apk)
-- [Release notes and checksums](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.4.0) · [Passing Windows and Android build](https://github.com/Msaeedh/nearline-chat/actions/runs/47709359144)
+- [Download Windows x64 ZIP](https://github.com/Msaeedh/nearline-chat/releases/download/v1.5.0/NearlineChat-v1.5.0-windows-x64.zip)
+- [Download Android ARM64 APK](https://github.com/Msaeedh/nearline-chat/releases/download/v1.5.0/NearlineChat-v1.5.0-android-arm64-preview.apk)
+- [Release notes and checksums](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.5.0) · [Passing Windows and Android build](https://github.com/Msaeedh/nearline-chat/actions/runs/47836395223)
 
 [Browse older releases](https://github.com/Msaeedh/nearline-chat/releases). Each release page contains version-specific notes and its download checksums.
 
@@ -304,11 +304,11 @@ If CMake can’t locate Qt, set `CMAKE_PREFIX_PATH` to the Qt installation for y
 
 ### دانلود و تاریخچهٔ نسخه‌ها
 
-**آخرین انتشار پایدار گیت‌هاب: v1.4.0**
+**آخرین انتشار پایدار گیت‌هاب: v1.5.0**
 
-- [دانلود ZIP ویندوز x64](https://github.com/Msaeedh/nearline-chat/releases/download/v1.4.0/NearlineChat-v1.4.0-windows-x64.zip)
-- [دانلود APK اندروید ARM64](https://github.com/Msaeedh/nearline-chat/releases/download/v1.4.0/NearlineChat-v1.4.0-android-arm64-preview.apk)
-- [یادداشت انتشار و هش‌های SHA-256](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.4.0) · [پایپ‌لاین موفق ویندوز و اندروید](https://github.com/Msaeedh/nearline-chat/actions/runs/47709359144) · [همهٔ انتشارها](https://github.com/Msaeedh/nearline-chat/releases)
+- [دانلود ZIP ویندوز x64](https://github.com/Msaeedh/nearline-chat/releases/download/v1.5.0/NearlineChat-v1.5.0-windows-x64.zip)
+- [دانلود APK اندروید ARM64](https://github.com/Msaeedh/nearline-chat/releases/download/v1.5.0/NearlineChat-v1.5.0-android-arm64-preview.apk)
+- [یادداشت انتشار و هش‌های SHA-256](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.5.0) · [پایپ‌لاین موفق ویندوز و اندروید](https://github.com/Msaeedh/nearline-chat/actions/runs/47836395223) · [همهٔ انتشارها](https://github.com/Msaeedh/nearline-chat/releases)
 
 | نسخه | تغییرات |
 | --- | --- |
