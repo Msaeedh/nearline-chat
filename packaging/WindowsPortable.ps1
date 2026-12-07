@@ -33,7 +33,8 @@ $testStderr = $env:QT_FORCE_STDERR_LOGGING
 try {
     $env:PATH = "$(Join-Path $qt 'bin');$sslBin;$testPath"
     $env:QT_FORCE_STDERR_LOGGING = '1'
-    & ctest --test-dir $build -C Release --output-on-failure -R '^nearline-(background-delivery-preference|local-transfers|peer-exchange|peer-one-way-discovery|peer-resume-no-discovery|chat-history|device-protocol|device-host-reconnect|qml-reaction-picker|qml-chat-layout|qml-linked-account|qml-save-as|qml-appearance|qml-chat-scroll|qml-room-workspace|qml-invite-layout|qr-invite|qml-file-drop|qml-quit-session|desktop-activation|voice-calls|relay-client|relay-server|account-service|account-client-over-https)$'
+    # Run every configured Nearline test, including new acceptance tests.
+    & ctest --test-dir $build -C Release --output-on-failure --no-tests=error -R '^nearline-'
     if ($LASTEXITCODE) { throw 'One or more Nearline regression checks failed' }
 } finally {
     $env:PATH = $testPath

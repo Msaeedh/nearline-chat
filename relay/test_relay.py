@@ -214,6 +214,45 @@ class RelayHttpTests(unittest.TestCase):
         self.assertTrue(reset["cursorReset"])
         self.assertEqual([x["id"] for x in reset["messages"]], [sent["id"]])
 
+    def test_managed_invites_and_moderator_permissions(self):
+        self.relay.allow_room_create = True
+        status, created = self.request("POST", "/v1/rooms", {})
+        self.assertEqual(status, 200)
+        room, token, owner = (created[k] for k in ("room", "token", "owner"))
+        other = str(uuid4())
+        def send(action, **fields):
+            return {"id": str(uuid4()), "action": action, **fields}
+        def sync(person, **fields):
+            return self.sync(person, **({"room": room, "token": token, "roomChat": True} | fields))
+        sync(self.a, roomOwner=owner)
+        self.assertFalse(sync(self.b, roomAdmin=send("invite", minutes=10, once=True))["roomAdminResult"]["ok"])
+        operation = send("invite", minutes=1, once=True)
+        data = sync(self.a, roomOwner=owner, roomAdmin=operation)
+        limited = data["roomAdminResult"]["token"]
+        self.assertEqual(sync(self.a, roomOwner=owner, roomAdmin=operation)["roomAdminResult"]["token"], limited)
+        invite_id = data["managedInvites"][0]["id"]
+        sync(self.b, token=limited)
+        sync(other, token=limited, status=403)
+        self.assertTrue(sync(self.a, roomOwner=owner, roomAdmin=send("revoke", invite=invite_id))["roomAdminResult"]["ok"])
+        self.assertTrue(sync(self.b, token=limited)["roomAdministration"])
+        expiring = sync(self.a, roomOwner=owner, roomAdmin=send("invite", minutes=1, once=False))["roomAdminResult"]["token"]
+        self.now += 61
+        sync(other, token=expiring, status=403)
+        sync(other)
+        self.assertTrue(sync(self.a, roomOwner=owner, roomAdmin=send("grant", member=self.b))["roomAdminResult"]["ok"])
+        self.assertTrue(sync(self.b, token=limited)["roomModerator"])
+        self.assertFalse(sync(self.b, token=limited, roomAdmin=send("grant", member=other))["roomAdminResult"]["ok"])
+        self.assertFalse(sync(self.b, token=limited, roomAdmin=send("kick", member=self.a))["roomAdminResult"]["ok"])
+        item = self.msg("@room", kind="room-text")
+        self.assertIn(item["id"], sync(self.a, items=[item])["accepted"])
+        answer = sync(self.b, token=limited, roomAdmin=send("pin", sender=self.a, message=item["id"]))
+        self.assertTrue(answer["roomAdminResult"]["ok"])
+        self.assertEqual(sync(other)["roomPins"], [{"sender": self.a, "message": item["id"]}])
+        self.assertTrue(sync(self.b, token=limited, roomAdmin=send("kick", member=other))["roomAdminResult"]["ok"])
+        sync(other, status=403)
+        self.assertTrue(sync(self.a, roomOwner=owner, roomAdmin=send("demote", member=self.b))["roomAdminResult"]["ok"])
+        self.assertFalse(sync(self.b, token=limited)["roomModerator"])
+
     def test_room_creation_opt_in_and_expiry(self):
         self.assertEqual(self.request("POST", "/v1/rooms", {})[0], 403)
         self.relay.allow_room_create = True

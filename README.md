@@ -44,6 +44,7 @@ The 1.0 release candidate adds a room Invite layout that keeps the complete QR c
 
 | Version | Changes |
 | --- | --- |
+| [**v1.5.0**](docs/releases/v1.5.0.md) | Unread navigation, chat and Room controls, Android sharing, paired devices, account backup, and three new themes. |
 | [**v1.4.0**](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.4.0) | Swipeable Nearby and Rooms, chat pins and unread badges, received-file management, one-tap voice send, and optional linked accounts with recipient-controlled file routing. |
 | [**v1.3.0**](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.3.0) | Compact chat and navigation, up to 10 Android attachments, offline file and voice queues, Persian RTL, chat backgrounds, and mandatory TLS. |
 | [**v1.2.0**](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.2.0) | Multi-file drops in private chats and room feeds, transfer progress in chat, download tools, Nearby details, and Internet Shared Files approvals. |
@@ -137,6 +138,15 @@ Room creation and calls require the relay to be [updated and configured](docs/re
 - Light, Dark and Hacker themes, three palettes, themed settings and a configurable Enter-to-send preference. Chat history is stored locally.
 
 See the [feature brainstorm and scope decisions](docs/feature-notes.md).
+
+## v1.5.0: Unread controls, sharing, and account backup
+
+- Open a conversation at the first unread message. Mark one, selected, or all conversations as read, or flag a conversation as unread just for yourself without reversing read receipts. Saved drafts stay with their conversations.
+- Use chat search, replies and pinned messages. The **Mentions** view gathers recent `@name` mentions from joined Rooms; use the Room's notification menu to receive all messages, only mentions, or none.
+- On Android, choose Nearline from the system Share menu to preview supported text, links or attachments and choose an eligible destination. Nothing is sent until you confirm in chat. You can apply one shared photo to the profile instead.
+- From the conversation's **Received files** view, filter completed or failed downloads. Retry supported Nearby downloads from the list or message, and clean up selected app-managed copies by age or size. Separately saved files and Shared Area originals aren't removed.
+- In Windows Profile, use **Add a device** to choose a same-name Nearby phone, confirm the phone, and enter its six-digit code. Pairing and **Saved Messages** require a compatible [trusted HTTPS account service](docs/linked-accounts.md). There is no included public service.
+- Use [encrypted account backup and restore](docs/account-backup.md) to move recoverable data to a clean installation. Shared Area, live sign-ins, and Room access keys aren't copied. Check the [physical-device verification steps](docs/issue6-verification.md) for what to try on a phone and PC.
 
 ## v1.4.0: Chat inbox, file management, and linked accounts
 
@@ -302,6 +312,7 @@ If CMake can’t locate Qt, set `CMAKE_PREFIX_PATH` to the Qt installation for y
 
 | نسخه | تغییرات |
 | --- | --- |
+| [v1.5.0](docs/releases/v1.5.0.md) | پیمایش پیام‌های خوانده‌نشده، امکانات چت و Room، اشتراک‌گذاری اندروید، پیوند دستگاه، پشتیبان حساب و سه پوستهٔ جدید. |
 | [v1.4.0](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.4.0) | نمای جداگانهٔ Nearby و Rooms، پین و نشان پیام خوانده‌نشده، مدیریت فایل دریافتی، ارسال ویس با یک دکمه و حساب چنددستگاهی با انتخاب مقصد توسط گیرنده. |
 | [v1.3.0](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.3.0) | چت جمع‌وجور، منوی کناری، انتخاب تا ۱۰ فایل در اندروید، صف آفلاین فایل و ویس، فارسی راست‌به‌چپ، پس‌زمینهٔ چت و TLS اجباری. |
 | [v1.2.0](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.2.0) | کشیدن چند فایل در گفت‌وگو، وضعیت انتقال در تاریخچه، ابزارهای دانلود، جزئیات Nearby و تأیید اشتراک فایل روی اینترنت. |
@@ -396,6 +407,15 @@ If CMake can’t locate Qt, set `CMAKE_PREFIX_PATH` to the Qt installation for y
 - سه حالت **Light**، **Dark** و **Hacker Dark**، سه پالت رنگ، اندازهٔ متن و تنظیم ارسال با Enter. تاریخچه روی دستگاه ذخیره می‌شود.
 
 [ایده‌ها و تصمیم‌های طراحی](docs/feature-notes.md)
+
+#### v1.5.0: پیام‌های خوانده‌نشده، اشتراک‌گذاری و پشتیبان حساب
+
+- گفتگو از اولین پیام خوانده‌نشده باز می‌شود. می‌توانید یک گفتگو، موارد انتخاب‌شده یا همه را خوانده‌شده علامت بزنید؛ یا گفتگویی را فقط برای پیگیری خودتان خوانده‌نشده کنید، بدون اینکه رسید قبلی تغییر کند. پیش‌نویس هر گفتگو جدا ذخیره می‌شود.
+- در گفتگو جست‌وجو کنید، به پیام مشخصی پاسخ بدهید یا آن را سنجاق کنید. صفحهٔ **اشاره‌ها** موارد اخیرِ اشاره به `@نام` را در Roomهای عضو‌شده نشان می‌دهد. از منوی اعلان هر Room، همهٔ پیام‌ها، فقط اشاره‌ها یا بی‌صدا را انتخاب کنید.
+- در منوی اشتراک‌گذاری اندروید، Nearline را انتخاب کنید تا متن، لینک یا پیوست پشتیبانی‌شده را ببینید و مقصد را مشخص کنید. تا ارسال را در گفتگو تأیید نکنید، چیزی فرستاده نمی‌شود. به‌جای ارسال، می‌توانید یک عکس اشتراکی را به‌عنوان عکس پروفایل انتخاب کنید.
+- در **فایل‌های دریافتی** هر گفتگو، دانلودهای کامل یا ناموفق را فیلتر کنید. دانلودهای پشتیبانی‌شدهٔ Nearby را از همان پیام یا فهرست دوباره امتحان کنید. نسخه‌های داخل برنامه را بر اساس تاریخ یا حجم پاک کنید؛ فایل‌های جداگانه ذخیره‌شده و اصل فایل‌های Shared Area دست‌نخورده می‌مانند.
+- در پروفایل ویندوز، **افزودن دستگاه** را بزنید و گوشی نزدیک با همان نام را انتخاب کنید. بعد از تأیید گوشی، کد شش‌رقمی آن را وارد کنید. پیوند دستگاه و **پیام‌های ذخیره‌شده** به [سرور HTTPS مورداعتماد](docs/linked-accounts.md) نیاز دارند؛ سرور عمومی همراه برنامه نیست.
+- برای انتقال داده‌های قابل بازیابی به نصب تازه از [پشتیبان رمزگذاری‌شده](docs/account-backup.md) استفاده کنید. Shared Area، نشست‌های فعال و کلیدهای دسترسی Room در پشتیبان نیستند. [مراحل بررسی روی گوشی و کامپیوتر واقعی](docs/issue6-verification.md) را هم ببینید.
 
 #### v1.4.0: فهرست چت‌ها، مدیریت فایل و حساب چنددستگاهی
 

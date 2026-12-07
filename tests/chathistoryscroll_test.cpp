@@ -62,7 +62,7 @@ int main(int argc, char **argv) {
 
     auto first = rows("a", 48);
     window->setProperty("rows", first);
-    CHECK(await([&] { return count() == 48 && bottom() && scroll->isVisible(); }));
+    CHECK(await([&] { return count() == 48 && bottom() && !scroll->isVisible(); }));
     first.append(rows("fresh", 1));
     window->setProperty("rows", first);
     CHECK(await([&] { return count() == 49 && bottom(); }));
@@ -100,7 +100,7 @@ int main(int argc, char **argv) {
     CHECK(scroll->width() >= 44 && scroll->height() >= 44);
     const auto center = scroll->mapToScene(QPointF(scroll->width() / 2, scroll->height() / 2));
     mouseClick(window, center);
-    CHECK(await(bottom) && window->property("jumps").toInt() == 1);
+    CHECK(await(bottom) && !scroll->isVisible() && window->property("jumps").toInt() == 1);
     window->setHeight(270); // E.g. a mobile keyboard shrinks the timeline.
     CHECK(await([&] { return list->height() == 240 && bottom(); }));
     CHECK(seek(5, -4) && await([&] { return anchored("b5", -4); }));
@@ -108,5 +108,29 @@ int main(int argc, char **argv) {
     removed.removeAt(5);
     window->setProperty("rows", removed);
     CHECK(await([&] { return count() == 33 && bottom(); }));
+    // A long unread run opens at its first unread row, not at the last
+    // message. A receipt update stays anchored and preserves the divider.
+    auto unread = rows("u", 48);
+    for (int i = 12; i < unread.size(); ++i) {
+        auto row = unread[i].toMap();
+        row.insert("homeUnread", true);
+        unread[i] = row;
+    }
+    const auto boundary = [&] { return scroll->property("unreadBoundary").toString(); };
+    window->setProperty("conversation", "unread");
+    window->setProperty("rows", unread);
+    CHECK(await([&] { return boundary() == "u12" && anchored("u12", 0) && scroll->isVisible(); }));
+    for (int i = 12; i < 19; ++i) {
+        auto row = unread[i].toMap();
+        row.remove("homeUnread");
+        unread[i] = row;
+    }
+    window->setProperty("rows", unread);
+    CHECK(await([&] { return !scroll->property("displayedRows").toList()[12].toMap().contains("homeUnread"); }));
+    CHECK(boundary() == "u12" && anchored("u12", 0));
+    window->setProperty("conversation", "");
+    CHECK(await([&] { return count() == 0; }));
+    window->setProperty("conversation", "unread");
+    CHECK(await([&] { return boundary() == "u19" && anchored("u19", 0) && scroll->isVisible(); }));
     return 0;
 }

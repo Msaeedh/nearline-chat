@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(NearlineChat VERSION 1.4.0 LANGUAGES CXX)
+project(NearlineChat VERSION 1.5.0 LANGUAGES CXX)
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network Multimedia QuickDialogs2)
 qt_standard_project_setup(REQUIRES 6.8)
@@ -17,6 +17,7 @@ set_target_properties(nearline-quirc PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 add_library(nearline-network STATIC src/peerhub.cpp src/peerhub.h
     src/chathistory.cpp src/chathistory.h
+    src/accountbackup.cpp src/accountbackup.h
     src/relayclient.cpp src/relayclient.h src/roomhub.cpp src/roomhub.h
     src/deviceprotocol.cpp src/deviceprotocol.h src/privatehost.h
     src/transportsecurity.cpp src/transportsecurity.h
@@ -81,6 +82,13 @@ qt_finalize_executable(NearlineChat)
 
 include(CTest)
 if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
+    add_executable(NearlineAccountBackupTest tests/accountbackup_test.cpp)
+    target_link_libraries(NearlineAccountBackupTest PRIVATE nearline-network)
+    if(MSVC)
+        target_compile_options(NearlineAccountBackupTest PRIVATE /utf-8)
+    endif()
+    add_test(NAME nearline-account-backup COMMAND NearlineAccountBackupTest)
+    set_tests_properties(nearline-account-backup PROPERTIES TIMEOUT 35)
     add_executable(NearlineLocalTransfersTest tests/localtransfers_test.cpp)
     target_link_libraries(NearlineLocalTransfersTest PRIVATE nearline-network)
     add_test(NAME nearline-local-transfers COMMAND NearlineLocalTransfersTest)
@@ -117,6 +125,7 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
         target_compile_options(NearlinePeerTest PRIVATE /utf-8)
     endif()
     add_test(NAME nearline-peer-exchange COMMAND NearlinePeerTest)
+    add_test(NAME nearline-nearby-pairing COMMAND NearlinePeerTest --nearby-pairing)
     add_test(NAME nearline-peer-one-way-discovery COMMAND NearlinePeerTest --one-way-beacon)
     add_test(NAME nearline-peer-resume-no-discovery COMMAND NearlinePeerTest --resume-no-discovery)
     add_test(NAME nearline-qml-quit-session COMMAND NearlineChat --smoke --quit-preview)
@@ -186,7 +195,7 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
         if(NEARLINE_OPENSSL_COMMAND)
             add_executable(NearlineAccountClientTest tests/accountclient_test.cpp src/accountclient.cpp src/accountclient.h)
             target_include_directories(NearlineAccountClientTest PRIVATE src)
-            target_link_libraries(NearlineAccountClientTest PRIVATE Qt6::Core Qt6::Network Qt6::Gui)
+            target_link_libraries(NearlineAccountClientTest PRIVATE nearline-network)
             if(MSVC)
                 target_compile_options(NearlineAccountClientTest PRIVATE /utf-8)
             endif()

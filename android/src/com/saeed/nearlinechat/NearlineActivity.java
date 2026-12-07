@@ -64,6 +64,7 @@ public final class NearlineActivity extends QtActivity {
     public void onCreate(Bundle state) {
         application = getApplicationContext();
         stageInvite(getIntent());
+        NearlineIncomingShare.stage(application, getIntent());
         NearlineNotifications.acceptCallLaunch(getIntent());
         super.onCreate(state);
     }
@@ -146,6 +147,7 @@ public final class NearlineActivity extends QtActivity {
     @Override
     public void onNewIntent(Intent intent) {
         stageInvite(intent);
+        NearlineIncomingShare.stage(application, intent);
         NearlineNotifications.acceptCallLaunch(intent);
         super.onNewIntent(intent);
     }

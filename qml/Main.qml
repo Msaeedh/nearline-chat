@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
+import "ThemePresets.js" as Themes
 
 ApplicationWindow {
     id: win
@@ -20,7 +21,7 @@ ApplicationWindow {
     readonly property var wallpaperPreferences: preferences
     LayoutMirroring.enabled: rtl
     LayoutMirroring.childrenInherit: true
-    readonly property bool mainNavigationAvailable: !needsProfile && !conversationPageOpen
+    readonly property bool mainNavigationAvailable: !needsProfile && (!compact || !conversationPageOpen)
         && (!compact || !mobileConversation) && !settings.opened && !localFiles.opened
         && !helpAbout.opened && !noticeSheet.opened && !nameSheet.opened
     readonly property int directFileCountLimit: Qt.platform.os === "android" ? 10 : 5
@@ -44,6 +45,39 @@ ApplicationWindow {
         if (item.lastKind === "voice") return qsTr("Voice message")
         if (item.lastKind === "file") return item.lastText || qsTr("File")
         return (item.lastText || "").replace(/\s+/g, " ").trim()
+    }
+    function chatState(key) { return preferences.conversationState[key] || ({}) }
+    function previewConversation(item, key) {
+        const draft = chatState(key).draft || ""
+        return draft.length ? qsTr("Draft: %1").arg(draft.replace(/\s+/g, " ").trim()) : previewChat(item)
+    }
+    function markChatsRead(keys) {
+        for (const key of keys) {
+            let ok = false
+            if (key.startsWith("peer:")) ok = lanMesh.markChatRead(key.slice(5))
+            else if (key.startsWith("roomPeer:")) {
+                const parts = key.split(":")
+                if (parts.length === 3) ok = rooms.markChatRead(parts[1], parts[2])
+            } else if (key.startsWith("room:")) ok = rooms.markChatRead(key.slice(5), "@room")
+            else if (key.startsWith("account:")) ok = accountClient.markRead(key.slice(8))
+            if (ok) preferences.setConversationFlag(key, "unread", false)
+        }
+    }
+    function markAllConversationsRead() {
+        for (const item of sortedNearby) lanMesh.markChatRead(item.id)
+        rooms.markAllChatsRead()
+        if (accountClient.authenticated) accountClient.markAllChatsRead()
+        for (const key of Object.keys(preferences.conversationState))
+            preferences.setConversationFlag(key, "unread", false)
+    }
+    function flagUnread(key) {
+        if (key.length) preferences.setConversationFlag(key, "unread", true)
+    }
+    function enterConversationState(key) {
+        if (key.length && chatState(key).unread) preferences.setConversationFlag(key, "unread", false)
+    }
+    function toggleMute(key) {
+        preferences.setConversationFlag(key, "muted", !chatState(key).muted)
     }
     function chooseHomeChat(key) {
         const chosen = selectedHomeChats.slice()
@@ -102,6 +136,16 @@ ApplicationWindow {
     }
     property bool lanPaused: false
     onLanPausedChanged: lanMesh.active = !lanPaused && !needsProfile
+    readonly property bool nearbyRefreshing: nearbyRefreshFeedback.running
+    function requestNearbyRefresh(resume) {
+        if (needsProfile || nearbyRefreshing || (lanPaused && !resume)) return
+        if (lanPaused) lanPaused = false
+        // Discovery is asynchronous: this gives short feedback while nearby
+        // devices answer, rather than claiming the scan has already finished.
+        nearbyRefreshFeedback.restart()
+        lanMesh.refresh()
+    }
+    Timer { id: nearbyRefreshFeedback; interval: 1100 }
     readonly property var relay: rooms.active
     readonly property var mesh: internetMode ? relay : lanMesh
     readonly property var activeRoom: rooms.roomList.find(room => room.active) || null
@@ -109,6 +153,8 @@ ApplicationWindow {
     readonly property int roomUnread: rooms.roomList.reduce((total, room) => total + room.unread, 0)
     readonly property string roomDraftKey: internetMode ? (activeRoom ? activeRoom.id : "internet") : "nearby"
     readonly property string conversationKey: activePeerId ? roomDraftKey + ":" + activePeerId : ""
+    readonly property string directChatStateKey: !activePeerId ? ""
+        : internetMode ? "roomPeer:" + roomDraftKey + ":" + activePeerId : "peer:" + activePeerId
     readonly property bool voiceBusy: voice.state === "incoming" || voice.state === "outgoing" || voice.state === "active"
     property string callNavigationNotice: ""
     onRoomDraftKeyChanged: scheduleConversationContext()
@@ -126,26 +172,27 @@ ApplicationWindow {
         return Math.max(0, Math.min(rect.height, windowHeight - rect.y))
     }
     readonly property bool typingOnPhone: Qt.platform.os === "android" && Qt.inputMethod.visible
-    readonly property bool dark: preferences.themeMode !== "light"
+    readonly property var themePreset: Themes.presets[preferences.themeMode] || null
+    readonly property bool dark: preferences.themeMode !== "light" && preferences.themeMode !== "peach"
     readonly property bool hacker: preferences.themeMode === "hacker"
     readonly property string choice: preferences.paletteName
-    readonly property color accent: hacker
+    readonly property color accent: themePreset ? Themes.accent(themePreset, choice, dark) : hacker
         ? (choice === "ember" ? "#ffb46f" : choice === "iris" ? "#cbb0ff" : "#00ff00")
         : dark ? (choice === "ember" ? "#ffc298" : choice === "iris" ? "#d6c1ff" : "#a8e7c1")
                : (choice === "ember" ? "#8c431f" : choice === "iris" ? "#62439e" : "#206443")
-    readonly property color accentInk: hacker ? "#000000"
+    readonly property color accentInk: themePreset ? Themes.accentInk(themePreset, choice, dark) : hacker ? "#000000"
         : dark ? (choice === "ember" ? "#382016" : choice === "iris" ? "#261a39" : "#152c22")
                : "#ffffff"
-    readonly property color tone: hacker
+    readonly property color tone: themePreset ? themePreset.tone : hacker
         ? (choice === "ember" ? "#312213" : choice === "iris" ? "#252038" : "#0b280d")
         : dark ? (choice === "ember" ? "#382620" : choice === "iris" ? "#30263d" : "#21362d")
                : (choice === "ember" ? "#f5e1d5" : choice === "iris" ? "#eee4f9" : "#dcefe1")
-    readonly property color canvas: hacker ? "#000000" : dark ? "#111917" : "#f7f5ee"
-    readonly property color sidebar: hacker ? "#010f00" : dark ? "#18221e" : "#fbfaf5"
-    readonly property color raised: hacker ? "#091b0a" : dark ? "#202d27" : "#ffffff"
-    readonly property color divider: hacker ? "#28542b" : dark ? "#36453d" : "#d7dcd3"
-    readonly property color ink: hacker ? "#ebffeb" : dark ? "#f0f3e9" : "#1d2b24"
-    readonly property color hint: hacker ? "#9dc39f" : dark ? "#adbbb1" : "#536259"
+    readonly property color canvas: themePreset ? themePreset.canvas : hacker ? "#000000" : dark ? "#111917" : "#f7f5ee"
+    readonly property color sidebar: themePreset ? themePreset.sidebar : hacker ? "#010f00" : dark ? "#18221e" : "#fbfaf5"
+    readonly property color raised: themePreset ? themePreset.raised : hacker ? "#091b0a" : dark ? "#202d27" : "#ffffff"
+    readonly property color divider: themePreset ? themePreset.divider : hacker ? "#28542b" : dark ? "#36453d" : "#d7dcd3"
+    readonly property color ink: themePreset ? themePreset.ink : hacker ? "#ebffeb" : dark ? "#f0f3e9" : "#1d2b24"
+    readonly property color hint: themePreset ? themePreset.hint : hacker ? "#9dc39f" : dark ? "#adbbb1" : "#536259"
     readonly property color offlineDot: dark ? "#9ba9a1" : "#697970"
     readonly property string activePeerId: mesh.selectedPeerId || ""
     readonly property bool selected: activePeerId.length > 0
@@ -188,7 +235,7 @@ ApplicationWindow {
     readonly property bool messageViewingAllowed: !settings.opened && !noticeSheet.opened
         && !peerProfileSheet.opened && !inviteSheet.opened && !localFiles.opened
         && !helpAbout.opened && !nameSheet.opened && !leaveRoomSheet.opened && !deleteChatSheet.opened
-        && !conversationFiles.opened && !savePayload && !accountSheet.opened
+        && !conversationFiles.opened && !incomingShare.opened && !savePayload && !accountSheet.opened
         && !roomQrScanner.opened && !mainNavigation.opened
     readonly property bool directFileDropTarget: !handheld && selected && !roomWorkspaceVisible
         && messageViewingAllowed && !messageReaction.opened && !saveFileDialog.visible && !filePickFor
@@ -202,7 +249,7 @@ ApplicationWindow {
     }
     function updateConversationContext() {
         mobileConversation = activePeerId.length > 0
-        if (composer && draftPeer !== conversationKey) {
+        if (composer && draftPeer !== directChatStateKey) {
             attachments.clearPlayback()
             directAutoscroll.stop()
             restoreDraft()
@@ -241,8 +288,8 @@ ApplicationWindow {
             event.accepted = false
         }
     }
-    property var drafts: ({})
     property string draftPeer: ""
+    property bool restoringDraft: false
     color: canvas
     font.family: win.hacker ? (Qt.platform.os === "windows" ? "Consolas" : "monospace") : Qt.platform.os === "windows" ? "Segoe UI" : Qt.platform.os === "android" ? "Roboto" : "DejaVu Sans"
 
@@ -377,9 +424,11 @@ ApplicationWindow {
         return true
     }
     function enterNearby(peerId) {
+        if (accountSheet.docked && accountSheet.opened) accountSheet.close()
         if (chooseNetwork(false)) enterPeer(peerId)
     }
     function switchRoom(roomId) {
+        if (accountSheet.docked && accountSheet.opened) accountSheet.close()
         if (!(activeRoom && roomId === activeRoom.id && internetMode)) {
             if (!canNavigateCall()) return false
             stash()
@@ -389,6 +438,7 @@ ApplicationWindow {
         internetDirect = false
         mobileConversation = false
         openRoomId = roomId
+        enterConversationState("room:" + roomId)
         rooms.setViewedRoom(roomId)
         Qt.inputMethod.hide()
         return true
@@ -416,11 +466,13 @@ ApplicationWindow {
         leaveRoomSheet.open()
     }
     function leaveRoom(roomId) {
-        const kept = ({})
-        for (const key of Object.keys(drafts))
-            if (!key.startsWith(roomId + ":")) kept[key] = drafts[key]
-        drafts = kept
-        if (draftPeer.startsWith(roomId + ":")) draftPeer = ""
+        const roomPrefix = "roomPeer:" + roomId + ":"
+        for (const key of Object.keys(preferences.conversationState)) {
+            if (key !== "room:" + roomId && !key.startsWith(roomPrefix)) continue
+            preferences.saveConversationDraft(key, "")
+            preferences.setConversationFlag(key, "unread", false)
+        }
+        if (draftPeer.startsWith(roomPrefix)) draftPeer = ""
         clearAttachment()
         rooms.leave(roomId)
     }
@@ -448,6 +500,7 @@ ApplicationWindow {
     }
 
     function enterPeer(peerId) {
+        if (accountSheet.docked && accountSheet.opened) accountSheet.close()
         stash()
         mesh.selectPeer(peerId)
         if (internetMode && activePeerId === peerId) internetDirect = true
@@ -464,7 +517,7 @@ ApplicationWindow {
         Qt.inputMethod.hide()
     }
     function stash() {
-        if (draftPeer && composer) drafts[draftPeer] = composer.text
+        if (!restoringDraft && draftPeer && composer) preferences.saveConversationDraft(draftPeer, composer.text)
     }
     property string pendingComposerSend: ""
     Timer {
@@ -481,8 +534,11 @@ ApplicationWindow {
         pendingComposerSend = ""
         composerCommitDeadline.stop()
         stash()
-        draftPeer = conversationKey
-        composer.text = drafts[draftPeer] || ""
+        restoringDraft = true
+        draftPeer = directChatStateKey
+        composer.text = chatState(draftPeer).draft || ""
+        restoringDraft = false
+        enterConversationState(draftPeer)
         composerNotice = ""
     }
     function sendCurrent() {
@@ -506,11 +562,25 @@ ApplicationWindow {
         composerCommitDeadline.stop()
         finishSend(destination)
     }
+    property string replyDraftContext: ""
+    property var replyDraftMessage: null
+    readonly property var activeReplyDraft: replyDraftContext === conversationKey ? replyDraftMessage : null
+    function chooseDirectReply(row) {
+        replyDraftContext = conversationKey
+        replyDraftMessage = row
+        if (composer.enabled) composer.forceActiveFocus()
+    }
+    function clearDirectReply() {
+        replyDraftContext = ""
+        replyDraftMessage = null
+    }
     function finishSend(destination) {
         if (!canSendText || destination !== conversationKey || composer.preeditText.length) return
         const text = composer.text.trim()
         if (!text.length) return
-        if (mesh.send(text)) {
+        const sent = activeReplyDraft ? mesh.sendReply(text, activeReplyDraft.messageId) : mesh.send(text)
+        if (sent) {
+            clearDirectReply()
             composer.clear()
             composerNotice = ""
             stash()
@@ -861,6 +931,7 @@ ApplicationWindow {
     }
 
     Item {
+        id: appShell
         enabled: !win.needsProfile
         anchors.fill: parent
         anchors.leftMargin: win.compact ? 0 : 14
@@ -875,7 +946,7 @@ ApplicationWindow {
             RowLayout {
                 Layout.fillWidth: true
                 objectName: "mainAppToolbar"
-                visible: !win.conversationPageOpen
+                visible: !win.compact || !win.conversationPageOpen
                 Layout.preferredHeight: 47
                 Layout.leftMargin: win.compact ? 5 : 0
                 Layout.rightMargin: win.compact ? 5 : 0
@@ -1131,9 +1202,30 @@ ApplicationWindow {
                                 Action { text: "↑"; Accessible.name: qsTr("Move selected pin up"); enabled: win.selectedHomeChats.length === 1 && preferences.conversationPins.indexOf(win.selectedHomeChats[0]) >= 0; onClicked: win.moveSelectedPin(-1) }
                                 Action { text: "↓"; Accessible.name: qsTr("Move selected pin down"); enabled: win.selectedHomeChats.length === 1 && preferences.conversationPins.indexOf(win.selectedHomeChats[0]) >= 0; onClicked: win.moveSelectedPin(1) }
                             }
+                            Flow {
+                                Layout.fillWidth: true
+                                visible: win.selectingHomeChats
+                                spacing: 4
+                                Action {
+                                    text: qsTr("Select all")
+                                    onClicked: win.selectedHomeChats = (win.homeTab === 0 ? win.sortedNearby : win.sortedRooms)
+                                        .map(row => (win.homeTab === 0 ? "peer:" : "room:") + row.id)
+                                }
+                                Action {
+                                    text: qsTr("Mark as read")
+                                    enabled: win.selectedHomeChats.length > 0
+                                    onClicked: { win.markChatsRead(win.selectedHomeChats); win.selectedHomeChats = [] }
+                                }
+                                Action {
+                                    text: qsTr("Mark as unread")
+                                    enabled: win.selectedHomeChats.length > 0
+                                    onClicked: { for (const key of win.selectedHomeChats) win.flagUnread(key); win.selectedHomeChats = [] }
+                                }
+                                Action { text: qsTr("Mark all as read"); onClicked: win.markAllConversationsRead() }
+                            }
                             RowLayout {
                                 Layout.fillWidth: true
-                                visible: !win.selectingHomeChats && !win.conversationPageOpen
+                                visible: !win.selectingHomeChats && (!win.compact || !win.conversationPageOpen)
                                 spacing: 4
                                 Action {
                                     objectName: "homeLinkedChats"
@@ -1171,14 +1263,11 @@ ApplicationWindow {
                                                     LabelText { text: qsTr("Nearby"); font.pixelSize: 22; font.weight: Font.DemiBold; Layout.fillWidth: true }
                                                 }
                                                 Action {
-                                                    objectName: "refreshButton"
-                                                    visible: !win.handheld || win.lanPaused
-                                                    text: win.lanPaused ? qsTr("Resume") : qsTr("Refresh")
+                                                    objectName: "resumeNearbyDiscovery"
+                                                    visible: win.lanPaused
+                                                    text: qsTr("Resume")
                                                     Accessible.description: qsTr("Scan for nearby devices on this network")
-                                                    onClicked: {
-                                                        if (win.lanPaused) win.lanPaused = false
-                                                        lanMesh.refresh()
-                                                    }
+                                                    onClicked: win.requestNearbyRefresh(true)
                                                 }
                                             }
                                             Item {
@@ -1213,6 +1302,7 @@ ApplicationWindow {
                                                         LabelText {
                                                             objectName: "nearbyRadarStatus"
                                                             text: win.lanPaused ? qsTr("Discovery paused") :
+                                                                win.nearbyRefreshing ? qsTr("Refreshing Nearby…") :
                                                                 nearbyRadarPanel.contacts === 0 ? qsTr("Scanning…") :
                                                                 nearbyRadarPanel.contacts === 1 ? "1 device found" :
                                                                 nearbyRadarPanel.contacts + " devices found"
@@ -1242,15 +1332,37 @@ ApplicationWindow {
                                                     model: win.sortedNearby
                                                     clip: true
                                                     spacing: 1
-                                                    readonly property bool touchRefresh: !win.lanPaused
-                                                        && (Qt.platform.os === "android" || Qt.platform.os === "ios")
+                                                    readonly property bool canPull: !win.lanPaused && !win.selectingHomeChats
+                                                        && !win.nearbyRefreshing && win.homeTab === 0
+                                                    readonly property bool touchRefresh: canPull && win.handheld
+                                                    readonly property bool armed: dragging && touchRefresh && verticalOvershoot < -48
+                                                        || mouseRefresh.active && mouseRefresh.activeTranslation.y >= 56
                                                     property bool releaseToRefresh: false
                                                     flickableDirection: Flickable.VerticalFlick
                                                     boundsBehavior: touchRefresh ? Flickable.DragOverBounds : Flickable.StopAtBounds
-                                                    onVerticalOvershootChanged: if (dragging && verticalOvershoot < -52) releaseToRefresh = true
+                                                    onVerticalOvershootChanged: if (dragging && touchRefresh)
+                                                        releaseToRefresh = verticalOvershoot < -48
                                                     onDraggingChanged: if (!dragging && releaseToRefresh) {
                                                         releaseToRefresh = false
-                                                        if (touchRefresh) lanMesh.refresh()
+                                                        if (touchRefresh) win.requestNearbyRefresh(false)
+                                                    }
+
+                                                    DragHandler {
+                                                        id: mouseRefresh
+                                                        objectName: "nearbyMousePull"
+                                                        target: null
+                                                        enabled: !win.handheld && peopleList.canPull
+                                                                 && (active || peopleList.atYBeginning)
+                                                        acceptedDevices: PointerDevice.Mouse
+                                                        acceptedButtons: Qt.LeftButton
+                                                        xAxis.enabled: false
+                                                        property bool ready: false
+                                                        onActiveTranslationChanged: if (active) ready = activeTranslation.y >= 56
+                                                        onCanceled: point => { ready = false }
+                                                        onActiveChanged: if (!active && ready) {
+                                                            ready = false
+                                                            win.requestNearbyRefresh(false)
+                                                        }
                                                     }
 
                                                     ScrollBar.vertical: ScrollBar {}
@@ -1266,13 +1378,26 @@ ApplicationWindow {
                                                         readonly property bool pinned: preferences.conversationPins.indexOf(chatKey) >= 0
                                                         readonly property bool chosen: win.selectedHomeChats.indexOf(chatKey) >= 0
                                                         Accessible.name: modelData.name + (modelData.unread ? ", " + qsTr("%1 unread").arg(modelData.unread) : "")
-                                                        Accessible.description: win.selectingHomeChats ? qsTr("Select conversation") : qsTr("Open conversation")
+                                                        Accessible.description: [
+                                                            win.selectingHomeChats ? qsTr("Select conversation") : qsTr("Open conversation"),
+                                                            modelData.online ? qsTr("Online") : qsTr("Offline"),
+                                                            pinned ? qsTr("Pinned") : ""
+                                                        ].filter(Boolean).join(" · ")
                                                         onClicked: win.selectingHomeChats ? win.chooseHomeChat(chatKey) : win.enterNearby(modelData.id)
                                                         onPressAndHold: {
                                                             if (!win.selectingHomeChats) {
                                                                 win.selectingHomeChats = true
                                                                 win.chooseHomeChat(chatKey)
                                                             }
+                                                        }
+                                                        TapHandler {
+                                                            acceptedButtons: Qt.RightButton
+                                                            onTapped: { peerRowContext.popup() }
+                                                        }
+                                                        Menu {
+                                                            id: peerRowContext
+                                                            MenuItem { text: qsTr("Mark as read"); onTriggered: win.markChatsRead([peerRow.chatKey]) }
+                                                            MenuItem { text: qsTr("Mark as unread"); onTriggered: win.flagUnread(peerRow.chatKey) }
                                                         }
                                                         background: Rectangle {
                                                             radius: 13
@@ -1291,6 +1416,7 @@ ApplicationWindow {
                                                             Avatar {
                                                                 person: peerRow.modelData.name
                                                                 photo: peerRow.modelData.photo || ""
+                                                                live: !!peerRow.modelData.online
                                                                 roundPhoto: true
                                                                 side: 34
                                                                 TapHandler { enabled: !win.selectingHomeChats; onTapped: win.showPeerProfile(peerRow.modelData, true) }
@@ -1300,24 +1426,43 @@ ApplicationWindow {
                                                                 spacing: 2
                                                                 LabelText { text: peerRow.modelData.name; font.weight: Font.DemiBold; Layout.fillWidth: true }
                                                                 SmallText {
-                                                                    text: win.previewChat(peerRow.modelData)
+                                                                    text: win.previewConversation(peerRow.modelData, peerRow.chatKey)
                                                                     visible: text.length > 0
                                                                     maximumLineCount: 1
                                                                     elide: Text.ElideRight
                                                                     Layout.fillWidth: true
                                                                 }
                                                             }
-                                                            SmallText { text: "◆"; visible: peerRow.pinned; color: win.accent; Accessible.ignored: true }
+                                                            ConversationPin { visible: peerRow.pinned; ink: win.accent }
+                                                            SmallText { text: "●"; color: win.accent; visible: !!win.chatState(peerRow.chatKey).unread; Accessible.name: qsTr("Marked unread") }
                                                             CountBadge { count: peerRow.modelData.unread || 0 }
                                                         }
                                                     }
                                                 }
 
                                                 SmallText {
-                                                    visible: peopleList.count === 0
+                                                    visible: peopleList.count === 0 && !peopleList.armed
                                                     width: parent.width - 4
                                                     wrapMode: Text.WordWrap
                                                     text: win.lanPaused ? qsTr("Discovery paused.") : qsTr("Open Nearline on another device on this network.")
+                                                }
+                                                Rectangle {
+                                                    objectName: "nearbyPullHint"
+                                                    visible: peopleList.armed
+                                                    anchors.top: parent.top
+                                                    anchors.horizontalCenter: parent.horizontalCenter
+                                                    width: Math.min(parent.width, pullLabel.implicitWidth + 26)
+                                                    height: 26
+                                                    radius: 13
+                                                    color: win.raised
+                                                    border.color: win.accent
+                                                    LabelText {
+                                                        id: pullLabel
+                                                        anchors.centerIn: parent
+                                                        text: qsTr("Release to refresh")
+                                                        color: win.accent
+                                                        font.pixelSize: 12
+                                                    }
                                                 }
                                             }
                                     }
@@ -1373,6 +1518,12 @@ ApplicationWindow {
                                                                 win.chooseHomeChat(chatKey)
                                                             }
                                                         }
+                                                        TapHandler { acceptedButtons: Qt.RightButton; onTapped: sidebarRoomContext.popup() }
+                                                        Menu {
+                                                            id: sidebarRoomContext
+                                                            MenuItem { text: qsTr("Mark as read"); onTriggered: win.markChatsRead([sidebarRoom.chatKey]) }
+                                                            MenuItem { text: qsTr("Mark as unread"); onTriggered: win.flagUnread(sidebarRoom.chatKey) }
+                                                        }
                                                         background: Rectangle {
                                                             radius: 11
                                                             color: sidebarRoom.hovered || sidebarRoom.chosen || sidebarRoom.modelData.id === win.openRoomId ? win.tone : "transparent"
@@ -1396,7 +1547,7 @@ ApplicationWindow {
                                                                     Layout.fillWidth: true
                                                                 }
                                                                 SmallText {
-                                                                    text: win.previewChat(sidebarRoom.modelData)
+                                                                    text: win.previewConversation(sidebarRoom.modelData, sidebarRoom.chatKey)
                                                                         || (sidebarRoom.modelData.deviceHosted ? qsTr("Local room") : qsTr("Internet room"))
                                                                     maximumLineCount: 1
                                                                     elide: Text.ElideRight
@@ -1404,6 +1555,7 @@ ApplicationWindow {
                                                                 }
                                                             }
                                                             SmallText { text: "◆"; visible: sidebarRoom.pinned; color: win.accent; Accessible.ignored: true }
+                                                            SmallText { text: "●"; color: win.accent; visible: !!win.chatState(sidebarRoom.chatKey).unread; Accessible.name: qsTr("Marked unread") }
                                                             CountBadge { count: sidebarRoom.modelData.homeUnread || 0 }
                                                         }
                                                     }
@@ -1427,7 +1579,7 @@ ApplicationWindow {
                                     spacing: 6
                                     Button {
                                         objectName: "editNameButton"
-                                        visible: !win.conversationPageOpen
+                                        visible: !win.compact || !win.conversationPageOpen
                                         text: qsTr("Edit your profile")
                                         Accessible.name: text
                                         Layout.fillWidth: true
@@ -1505,7 +1657,6 @@ ApplicationWindow {
                         roomId: win.openRoomId
                         recording: attachments.recording
                         Layout.bottomMargin: win.keyboardLift
-                        onProfileRequested: win.showSettings(4)
                         onConnectRequested: page => win.openRoomConnection(page)
                         onRoomRequested: roomId => win.switchRoom(roomId)
                         onDirectoryRequested: win.showRoomDirectory()
@@ -1519,6 +1670,7 @@ ApplicationWindow {
                     }
 
                     Item {
+                        id: directConversationPane
                         objectName: "conversationPane"
                         visible: !win.roomWorkspaceVisible && (!win.compact || win.mobileConversation)
                         Layout.fillWidth: true
@@ -1645,6 +1797,16 @@ ApplicationWindow {
                                         Menu {
                                             id: conversationMenu
                                             y: conversationActions.height
+                                            MenuItem { text: qsTr("Mark as read"); onTriggered: win.markChatsRead([win.directChatStateKey]) }
+                                            MenuItem { text: qsTr("Mark as unread"); onTriggered: { win.flagUnread(win.directChatStateKey); win.goBack() } }
+                                            MenuItem {
+                                                text: qsTr("Search in chat")
+                                                onTriggered: directSearch.open()
+                                            }
+                                            MenuItem {
+                                                text: qsTr("Pinned messages")
+                                                onTriggered: directPins.open()
+                                            }
                                             MenuItem {
                                                 text: qsTr("Received files")
                                                 onTriggered: win.openConversationFiles(false)
@@ -1675,6 +1837,7 @@ ApplicationWindow {
                             }
 
                             Item {
+                                id: directTimelineArea
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
 
@@ -1718,7 +1881,14 @@ ApplicationWindow {
                                             ? !!win.relay.messageActivitySupported && win.relayReady
                                             : !!lanMesh.selectedPeerSupportsInteractions && win.selectedOnline
                                         width: chatList.width
-                                        height: messageBody.implicitHeight
+                                        height: messageBody.implicitHeight + directDivider.height
+                                        UnreadDivider {
+                                            id: directDivider
+                                            width: parent.width
+                                            ink: win.accent
+                                            visible: directHistoryScroll.unreadBoundary.length > 0
+                                                && directHistoryScroll.unreadBoundary === messageRow.modelData.messageId
+                                        }
                                         Accessible.role: media ? Accessible.Grouping : Accessible.StaticText
                                         Accessible.name: (outbound ? qsTr("You: ") : mesh.selectedPeerName + ": ") +
                                                          (media ? (voice ? qsTr("Voice note") : (modelData.name || qsTr("File"))) : modelData.text)
@@ -1727,7 +1897,7 @@ ApplicationWindow {
 
                                         ColumnLayout {
                                             id: messageBody
-                                            anchors.top: parent.top
+                                            anchors.top: directDivider.bottom
                                             x: messageRow.outbound !== win.rtl ? parent.width - width - 4 : 0
                                             width: messageRow.media ? Math.min(parent.width * 0.86, 360) :
                                                    Math.min(parent.width * 0.79, 560, Math.max(66, messageLabel.implicitWidth + 22,
@@ -1749,10 +1919,20 @@ ApplicationWindow {
                                                     anchors.topMargin: 6
                                                     anchors.bottomMargin: 6
                                                     spacing: 3
+                                                    ReplyQuote {
+                                                        visible: !!messageRow.modelData.replyTo
+                                                        Layout.fillWidth: true
+                                                        Layout.minimumWidth: 0
+                                                        Layout.preferredWidth: visible ? 122 : 0
+                                                        app: win
+                                                        message: visible ? directHistoryScroll.displayedRows.find(row => row.messageId === messageRow.modelData.replyTo) || null : null
+                                                        onNavigate: win.jumpConversationMessage(chatList, directHistoryScroll.displayedRows, messageRow.modelData.replyTo)
+                                                    }
                                                     LabelText {
                                                         id: messageLabel
                                                         Layout.fillWidth: true
-                                                        text: messageRow.modelData.text || ""
+                                                        text: (messageRow.modelData.text || "")
+                                                            + (messageRow.modelData.messageEdited ? " · " + qsTr("Edited") : "")
                                                         textFormat: Text.PlainText
                                                         wrapMode: Text.Wrap
                                                         elide: Text.ElideNone
@@ -1812,6 +1992,17 @@ ApplicationWindow {
                                                         text: !messageRow.streamed ? "" : messageRow.transfer
                                                             ? messageRow.transfer.status
                                                             : messageRow.modelData.transferResult || win.formattedDelivery(messageRow.modelData, true) || qsTr("Transfer interrupted")
+                                                    }
+                                                    Action {
+                                                        Layout.alignment: Qt.AlignLeft
+                                                        visible: messageRow.streamed && !win.internetMode
+                                                            && !messageRow.modelData.outgoing && !messageRow.modelData.sharedFile
+                                                            && !messageRow.modelData.fileRemoved
+                                                            && messageRow.modelData.delivery === "failed" && !messageRow.transfer
+                                                        text: qsTr("Retry ⟲")
+                                                        Accessible.name: qsTr("Retry download")
+                                                        onClicked: if (!localTransfers.retryIncoming(win.activePeerId, messageRow.modelData.messageId))
+                                                            win.composerNotice = localTransfers.message || qsTr("This download cannot be retried.")
                                                     }
                                                     TransferProgress {
                                                         visible: !!messageRow.transfer && !messageRow.transfer.approve
@@ -1881,17 +2072,11 @@ ApplicationWindow {
                                             viewport: chatList
                                             row: messageRow
                                             messageId: messageRow.modelData.messageId || ""
+                                            leadingInset: directDivider.height
                                             eligible: win.active && !messageRow.outbound && !messageRow.streamUnfinished
-                                                      && win.messageViewingAllowed
-                                            onViewed: {
-                                                if (win.internetMode) {
-                                                    win.relay.markHomeRead(messageId, false)
-                                                    if (messageRow.supportsInteractions) win.relay.markMessageSeen(messageId, false)
-                                                } else {
-                                                    lanMesh.markHomeRead(messageId)
-                                                    if (messageRow.supportsInteractions) lanMesh.notifyRead(messageId)
-                                                }
-                                            }
+                                                      && !!messageRow.modelData.homeUnread
+                                                      && win.messageViewingAllowed && !directHistoryScroll.positioning
+                                            onViewed: directHistoryScroll.reportViewed(messageId)
                                         }
                                     }
                                 }
@@ -1906,6 +2091,10 @@ ApplicationWindow {
                                     stroke: win.divider
                                     focusColor: win.accent
                                     onClicked: directAutoscroll.stop()
+                                    onReadBatch: (targetConversation, ids) => {
+                                        if (targetConversation === win.conversationKey && win.activePeerId.length)
+                                            win.mesh.markVisibleRead(win.activePeerId, ids)
+                                    }
                                 }
 
                                 ChatAutoscroll {
@@ -2017,6 +2206,22 @@ ApplicationWindow {
                                     spacing: 4
 
                                     RowLayout {
+                                        visible: !!win.activeReplyDraft
+                                        Layout.fillWidth: true
+                                        ReplyQuote {
+                                            Layout.fillWidth: true
+                                            app: win
+                                            message: win.activeReplyDraft
+                                            onNavigate: win.jumpConversationMessage(chatList, directHistoryScroll.displayedRows, win.activeReplyDraft.messageId)
+                                        }
+                                        AppIconAction {
+                                            glyph: "close"
+                                            Accessible.name: qsTr("Cancel reply")
+                                            onClicked: win.clearDirectReply()
+                                        }
+                                    }
+
+                                    RowLayout {
                                         visible: win.ownsDirectAttachment && (!!win.activeAttachment || attachments.recording)
                                         Layout.fillWidth: true
                                         spacing: 3
@@ -2092,6 +2297,7 @@ ApplicationWindow {
                                                 }
                                                 TextField {
                                                     id: composer
+                                                    onTextChanged: win.stash()
                                                     objectName: "messageInput"
                                                     Layout.fillWidth: true
                                                     implicitHeight: Math.max(42, font.pixelSize + topPadding + bottomPadding + 3)
@@ -2159,6 +2365,28 @@ ApplicationWindow {
                 SmallText { text: win.internetMode ? (win.activeRoom && win.activeRoom.deviceHosted ? qsTr("VIA PRIVATE DEVICE HOST") : qsTr("VIA HTTPS RELAY")) : qsTr("DIRECT DEVICE-TO-DEVICE"); font.letterSpacing: 0.9 }
             }
         }
+    }
+
+    ImportantToast {
+        id: importantToast
+        parent: accountSheet.opened && accountSheet.docked ? accountSheet.toastViewport
+            : win.roomWorkspaceVisible && win.openRoomId.length ? roomWorkspace.toastViewport
+            : win.selected && win.conversationPageOpen ? directTimelineArea : appShell
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: parent === appShell ? 28 : 10
+        x: {
+            const center = parent.mapFromItem(win.contentItem, win.width / 2, 0).x
+            return Math.max(12, Math.min(parent.width - width - 12, Math.round(center - width / 2)))
+        }
+        width: Math.min(510, Math.max(0, parent.width - 24))
+        z: 8
+        entries: notices.entries
+        windowReady: win.active && !win.needsProfile && !noticeSheet.opened && !settings.opened
+                     && (!accountSheet.opened || accountSheet.docked)
+                     && !localFiles.opened && !inviteSheet.opened && !peerProfileSheet.opened
+        ink: win.ink
+        surface: win.raised
+        accent: win.accent
     }
 
     function openName(firstRun) {
@@ -2251,7 +2479,8 @@ ApplicationWindow {
                                 win.composerNotice = qsTr("Could not delete the local chat.")
                             } else {
                                 if (!win.internetMode) localTransfers.cancelChatOffers(deleteChatSheet.peerId)
-                                delete win.drafts[deletedDraft]
+                                preferences.saveConversationDraft(win.internetMode
+                                    ? "roomPeer:" + deletedDraft : "peer:" + deleteChatSheet.peerId, "")
                                 composer.clear()
                                 win.draftPeer = ""
                                 win.clearAttachment()
@@ -2368,7 +2597,34 @@ ApplicationWindow {
                     wrapMode: Text.WordWrap
                     Layout.fillWidth: true
                 }
+                LabelText {
+                    visible: !nameSheet.requiredSetup
+                    Layout.fillWidth: true
+                    text: qsTr("Devices")
+                    font.weight: Font.DemiBold
+                }
                 RowLayout {
+                    visible: !nameSheet.requiredSetup
+                    Layout.fillWidth: true
+                    Action {
+                        visible: !win.handheld
+                        text: qsTr("Add a device")
+                        onClicked: { nameSheet.close(); accountSheet.openNearbyPairing() }
+                    }
+                    Action {
+                        text: accountClient.authenticated ? qsTr("Manage devices") : qsTr("Set up linked devices")
+                        onClicked: { nameSheet.close(); accountSheet.openMyDevices() }
+                    }
+                }
+                Action {
+                    text: qsTr("Restore from backup")
+                    objectName: "restoreFromWelcome"
+                    Layout.fillWidth: true
+                    visible: nameSheet.requiredSetup
+                    onClicked: { Qt.inputMethod.hide(); backupSheet.openRestore() }
+                }
+                RowLayout {
+                    enabled: !accountBackup.pending
                     Layout.fillWidth: true
                     Item { Layout.fillWidth: true }
                     Action { text: qsTr("Cancel"); visible: !nameSheet.requiredSetup; onClicked: nameSheet.close() }
@@ -2381,6 +2637,12 @@ ApplicationWindow {
             }
         }
     }
+    AccountBackupSheet {
+        id: backupSheet
+        appWindow: win
+        tools: accountBackup
+    }
+    function openAccountBackup() { backupSheet.open() }
     FileDialog {
         id: profilePhotoDialog
         objectName: "profilePhotoDialog"
@@ -2406,7 +2668,21 @@ ApplicationWindow {
         messages: roomWide ? (win.relay.roomMessages || []) : win.messageData
         peerName: roomWide ? "" : win.mesh.selectedPeerName
         copyText: text => notices.copyText(text)
+        replyToMessage: row => roomWide ? roomWorkspace.chooseReply(row) : win.chooseDirectReply(row)
         saveAttachment: payload => win.saveAttachment(payload)
+        setPinned: (id, value) => (roomWide || win.internetMode)
+            ? win.relay.setMessagePinnedHere(id, value, roomWide) : lanMesh.setMessagePinnedHere(id, value)
+        isSharedPin: row => roomWorkspace.sharedPin(row)
+        setSharedPin: roomWide && win.relay.roomAdministration && (win.relay.roomOwner || win.relay.roomModerator)
+            ? (row, value) => win.relay.roomAdmin(value ? "pin" : "unpin", {sender: row.activityAuthor, message: row.messageId}) : null
+        deleteHere: id => (roomWide || win.internetMode)
+            ? win.relay.hideMessageHere(id, roomWide) : lanMesh.hideMessageHere(id)
+        editForEveryone: (roomWide || win.internetMode)
+            ? (win.relay.roomMessageMutation ? (id, value) => win.relay.mutateRoomMessage(id, roomWide, value, false) : null)
+            : (lanMesh.selectedPeerSupportsMutation ? (id, value) => lanMesh.editMessageForEveryone(id, value) : null)
+        deleteForEveryone: (roomWide || win.internetMode)
+            ? (win.relay.roomMessageMutation ? id => win.relay.mutateRoomMessage(id, roomWide, "", true) : null)
+            : (lanMesh.selectedPeerSupportsMutation ? id => lanMesh.deleteMessageForEveryone(id) : null)
         blockedReason: {
             if (roomWide || win.internetMode) {
                 if (!win.relayReady) return qsTr("Reconnect to the room to react.")
@@ -2421,6 +2697,34 @@ ApplicationWindow {
         submitReaction: (messageId, emoji) => (roomWide || win.internetMode)
             ? win.relay.setMessageReaction(messageId, emoji, roomWide) : lanMesh.react(messageId, emoji)
     }
+    Connections {
+        target: win.relay
+        function onRoomMessageMutationFinished(ok, roomWide) {
+            if (!ok && !roomWide) win.composerNotice = qsTr("The Room could not change this message. Older messages may be outside the edit window.")
+        }
+    }
+    function jumpConversationMessage(view, rows, messageId) {
+        const index = (rows || []).findIndex(row => (row.messageId || row.id) === messageId)
+        if (index < 0 || !view || !view.visible) return false
+        view.cancelFlick()
+        view.forceLayout()
+        view.positionViewAtIndex(index, ListView.Center)
+        return true
+    }
+    ConversationBrowser {
+        id: directSearch
+        objectName: "directConversationSearch"
+        app: win
+        rows: directHistoryScroll.displayedRows
+        onChosen: row => win.jumpConversationMessage(chatList, directHistoryScroll.displayedRows, row.messageId)
+    }
+    ConversationBrowser {
+        id: directPins
+        app: win
+        mode: "pins"
+        rows: directHistoryScroll.displayedRows.filter(row => row.pinnedLocal)
+        onChosen: row => win.jumpConversationMessage(chatList, directHistoryScroll.displayedRows, row.messageId)
+    }
     HelpSheet { id: helpAbout; appWindow: win }
     Sheet {
         id: peerProfileSheet
@@ -2430,6 +2734,8 @@ ApplicationWindow {
         anchors.centerIn: Overlay.overlay
         property var peerDetails: ({})
         property bool nearby: false
+        readonly property string stateKey: !peerDetails.id ? ""
+            : nearby ? "peer:" + peerDetails.id : "roomPeer:" + win.roomDraftKey + ":" + peerDetails.id
         property bool loading: false
         property url photoSource: ""
         property double observedOnlineMs: -1
@@ -2540,6 +2846,12 @@ ApplicationWindow {
                         win.openNearbySharedFiles(person.id, person.name)
                     }
                 }
+                Action {
+                    text: win.chatState(peerProfileSheet.stateKey).muted ? qsTr("Unmute") : qsTr("Mute")
+                    Accessible.name: text + " " + qsTr("notifications")
+                    enabled: peerProfileSheet.stateKey.length > 0
+                    onClicked: win.toggleMute(peerProfileSheet.stateKey)
+                }
                 Action { text: qsTr("Done"); Layout.fillWidth: true; onClicked: peerProfileSheet.close() }
             }
         }
@@ -2609,6 +2921,15 @@ ApplicationWindow {
                         }
                     }
                     DrawerAction {
+                        objectName: "refreshNearbyMenuAction"
+                        enabled: !win.nearbyRefreshing
+                        text: win.lanPaused ? qsTr("Resume Nearby discovery") : qsTr("Refresh Nearby devices")
+                        onClicked: {
+                            mainNavigation.close()
+                            win.requestNearbyRefresh(true)
+                        }
+                    }
+                    DrawerAction {
                         text: qsTr("Rooms")
                         onClicked: { mainNavigation.close(); if (win.chooseNetwork(false)) win.homeTab = 1 }
                     }
@@ -2644,6 +2965,7 @@ ApplicationWindow {
     AccountSheet {
         id: accountSheet
         app: win
+        desktopDock: win.compact ? null : (win.roomWorkspaceVisible ? roomWorkspace : directConversationPane)
         account: accountClient
     }
     SettingsSheet {
@@ -2997,6 +3319,67 @@ ApplicationWindow {
         appWindow: win
         transferStore: localTransfers
     }
+    readonly property var incomingShareTargets: {
+        const choices = []
+        for (const peer of sortedNearby)
+            choices.push({kind: "nearby", id: peer.id, name: qsTr("Nearby · %1").arg(peer.name || peer.id)})
+        for (const room of rooms.roomList) {
+            if (room.state === "online")
+                choices.push({kind: "room", id: room.id, name: qsTr("Room · %1").arg(room.title || room.room)})
+        }
+        if (accountClient.authenticated) {
+            for (const contact of (accountClient.contacts || []))
+                choices.push({kind: "account", id: contact.account_id, name: qsTr("Linked chat · %1").arg(contact.name)})
+        }
+        return choices
+    }
+    function stageIncomingShare(target, urls, plain) {
+        if (activeAttachment || roomWorkspace.hasRoomFiles || attachments.fileStageBlockedByAudio()
+                || accountSheet.outgoingFile) {
+            incomingShare.problem = qsTr("Send or discard the current attachment first.")
+            return
+        }
+        let ok = false
+        if (target.kind === "nearby") {
+            enterNearby(target.id)
+            if (!internetMode && activePeerId === target.id) {
+                if (plain.length) {
+                    if (composer.text.length) {
+                        incomingShare.problem = qsTr("The selected chat has a draft. Send or clear it first.")
+                        return
+                    }
+                    composer.text = plain
+                    ok = true
+                } else ok = stageAttachmentFiles(urls, conversationKey, false)
+            }
+            if (!ok) incomingShare.problem = composerNotice || qsTr("The selected Nearby chat is not available.")
+        } else if (target.kind === "room") {
+            if (switchRoom(target.id))
+                ok = plain.length ? roomWorkspace.stageIncomingText(plain) : roomWorkspace.stageRoomFiles(urls, target.id, false)
+            if (!ok) incomingShare.problem = roomWorkspace.sendNotice || qsTr("The selected Room is not available.")
+        } else if (target.kind === "account") {
+            ok = plain.length ? accountSheet.stageIncomingText(target.id, plain)
+                              : accountSheet.stageIncomingFiles(target.id, urls)
+            if (!ok) incomingShare.problem = accountSheet.notice || qsTr("The selected linked chat is not available.")
+        }
+        if (ok) incomingShare.staged()
+    }
+    IncomingShare {
+        id: incomingShare
+        app: win
+        destinations: win.incomingShareTargets
+        onDestinationChosen: (target, urls, plain) => win.stageIncomingShare(target, urls, plain)
+    }
+    Timer {
+        interval: 350
+        repeat: true
+        running: Qt.platform.os === "android" && !win.needsProfile && !incomingShare.opened
+                 && Qt.application.state === Qt.ApplicationActive
+        onTriggered: {
+            const data = attachments.takeIncomingShare()
+            if (data.files || data.error || data.text) incomingShare.present(data)
+        }
+    }
     ConversationFiles {
         id: conversationFiles
         appWindow: win
@@ -3050,6 +3433,12 @@ ApplicationWindow {
         onActivated: win.chooseFile()
     }
 
+    Shortcut {
+        objectName: "refreshNearbyShortcut"
+        sequence: "F5"
+        enabled: !win.handheld && win.sidebarVisible && win.homeTab === 0 && win.messageViewingAllowed
+        onActivated: win.requestNearbyRefresh(true)
+    }
     Shortcut {
         sequence: "Esc"
         enabled: win.compact && win.canGoBack

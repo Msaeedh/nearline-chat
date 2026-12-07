@@ -131,6 +131,8 @@ def parse_item(obj, sender):
     else:
         raise RequestError(400, "Unsupported message kind")
     item = {"id": mid, "to": to, "from": sender, "kind": kind, "text": msg, "name": label, "data": data}
+    if kind in ("text", "room-text") and checked(obj.get("replyTo"), ID_RE) and obj["replyTo"] != mid:
+        item["replyTo"] = obj["replyTo"]
     if kind == "shared-control":
         item.update(action=action, share=share)
     if kind == "file-part":
@@ -222,6 +224,7 @@ MAX_ACTIVITY_OPS = 32
 class ActivityRow:
     recipient: str
     time: float
+    kind: str = ""
     delivered: set = field(default_factory=set)
     seen: dict = field(default_factory=dict)
     reactions: dict = field(default_factory=dict)
@@ -310,9 +313,21 @@ class Room:
     voice_notes: bool = False
     group_calls: bool = True
     activity: dict = field(default_factory=dict)
+    grants: dict = field(default_factory=dict)
+    invites: dict = field(default_factory=dict)
+    moderators: dict = field(default_factory=dict)
+    owners: set = field(default_factory=set)
+    kicked: set = field(default_factory=set)
+    pins: dict = field(default_factory=dict)
+    admin_results: dict = field(default_factory=dict)
+    edits: dict = field(default_factory=dict)
 
     def trim(self, now, member=None, cursor=0):
         self.members = {k: v for k, v in self.members.items() if now - v.seen < MEMBER_TTL}
+        self.invites = {key: value for key, value in self.invites.items() if value[1] > now}
+        self.admin_results = {key: value for key, value in self.admin_results.items()
+                              if now - value[0] < MESSAGE_TTL}
+        self.edits = {key: value for key, value in self.edits.items() if now - value[0] < MESSAGE_TTL}
         self.recent = {k: v for k, v in self.recent.items() if now - v[0] < MESSAGE_TTL}
         self.activity = {k: v for k, v in self.activity.items() if now - v.time < MESSAGE_TTL}
         self.queue = [m for m in self.queue if now - m.added < MESSAGE_TTL
@@ -367,15 +382,112 @@ class Relay:
             now = self.clock()
             self.trim_rooms(now)
 
-    def authenticate_room(self, room, token, now):
+    def authenticate_room(self, room, token, now, identity, key_hash, allow_join=False):
         r = self.rooms.get(room)
         if r and r.created is not None and (now - r.created >= ROOM_MAX_TTL or now - r.touched >= ROOM_IDLE_TTL):
             del self.rooms[room]
             r = None
-        match = hmac.compare_digest(digest(token), r.secret_hash if r else self.unknown)
-        if not r or not match:
+        token_hash = digest(token)
+        match = hmac.compare_digest(token_hash, r.secret_hash if r else self.unknown)
+        proof = (identity, key_hash)
+        if not r or proof in r.kicked:
             raise RequestError(403, "Invalid room or invite token")
-        return r
+        if match:
+            return r, None
+        if token_hash in r.grants.get(proof, ()):
+            return r, None
+        invite = r.invites.get(token_hash)
+        if allow_join and invite and invite[1] > now and (not invite[2] or not invite[3]):
+            return r, token_hash
+        raise RequestError(403, "Invalid room or invite token")
+
+    @staticmethod
+    def administer(r, request, identity, proof, owns_room, now):
+        if request is None:
+            return {}
+        op = request.get("id") if isinstance(request, dict) else None
+        if not checked(op, ID_RE):
+            return {}
+        stamp = (identity, proof, op)
+        previous = r.admin_results.get(stamp)
+        if previous is not None:
+            return previous[1]
+        answer = {"id": op, "ok": False}
+        if len(r.admin_results) >= 128:
+            return answer
+        kind = request.get("action")
+        member = request.get("member")
+        target = r.members.get(member) if checked(member, ID_RE) and member != identity else None
+        moderator = hmac.compare_digest(r.moderators.get(identity, b""), proof)
+        if kind in ("edit", "delete"):
+            message = request.get("message")
+            if checked(message, ID_RE):
+                label = (identity, message)
+                item = r.activity.get(label)
+                previous = r.edits.get(label)
+                text = request.get("text", "")
+                deleting = kind == "delete"
+                if (item and (label in r.edits or len(r.edits) < 48) and not (previous and previous[2]["deleted"])
+                        and type(request.get("room")) is bool and request["room"] == (item.recipient == "@room")
+                        and (deleting or (item.kind in ("room-text", "text") and clean(text, 2000, multiline=True)
+                             and bool(text.strip()) and len(text.encode("utf-8")) <= 3072))):
+                    r.seq += 1
+                    r.edits[label] = (now, item.recipient, {"sender": identity, "message": message,
+                        "deleted": deleting, "text": "" if deleting else text.strip(), "revision": r.seq})
+                    if deleting:
+                        r.pins.pop(label, None)
+                        r.queue = [row for row in r.queue if not (row.value["from"] == identity and
+                            (row.value["id"] == message or row.value.get("transfer") == message))]
+                        r.queue_size = sum(row.size for row in r.queue)
+                    else:
+                        for row in r.queue:
+                            if row.value["from"] == identity and row.value["id"] == message:
+                                row.value["text"] = text.strip()
+                    answer["ok"] = True
+        elif kind == "invite" and owns_room and len(r.invites) < 24:
+            minutes, once = request.get("minutes"), request.get("once")
+            if type(minutes) is int and 1 <= minutes <= 1440 and type(once) is bool:
+                token, invite_id = secrets.token_urlsafe(32), str(uuid4())
+                r.invites[digest(token)] = (invite_id, now + minutes * 60, once, False)
+                answer.update(ok=True, token=token)
+        elif kind == "revoke" and owns_room:
+            invite_id = request.get("invite")
+            for key, value in tuple(r.invites.items()):
+                if value[0] == invite_id:
+                    del r.invites[key]
+                    answer["ok"] = True
+                    break
+        elif kind in ("grant", "demote") and owns_room and checked(member, ID_RE):
+            if kind == "grant" and target and member not in r.owners and len(r.moderators) < MAX_PEERS:
+                r.moderators[member] = target.key_hash
+                answer["ok"] = True
+            elif kind == "demote" and member in r.moderators:
+                del r.moderators[member]
+                answer["ok"] = True
+        elif kind == "kick" and (owns_room or moderator) and target and member not in r.owners:
+            elevated = hmac.compare_digest(r.moderators.get(member, b""), target.key_hash)
+            if (owns_room or not elevated) and len(r.kicked) < 256:
+                r.kicked.add((member, target.key_hash))
+                r.members.pop(member, None)
+                r.moderators.pop(member, None)
+                r.grants.pop((member, target.key_hash), None)
+                r.queue = [row for row in r.queue if row.value["to"] != member]
+                r.queue_size = sum(row.size for row in r.queue)
+                r.trim(now)
+                answer["ok"] = True
+        elif kind in ("pin", "unpin") and (owns_room or moderator):
+            sender, message = request.get("sender"), request.get("message")
+            if checked(sender, ID_RE) and checked(message, ID_RE):
+                label = (sender, message)
+                item = r.activity.get(label)
+                if kind == "pin" and item and item.recipient == "@room" and len(r.pins) < 24:
+                    r.pins[label] = now
+                    answer["ok"] = True
+                elif kind == "unpin" and label in r.pins:
+                    del r.pins[label]
+                    answer["ok"] = True
+        r.admin_results[stamp] = (now, answer)
+        return answer
 
     def create_room(self, body, source):
         if not self.allow_room_create:
@@ -424,7 +536,7 @@ class Relay:
             raise RequestError(400, "Invalid voice frame")
         with self.lock:
             now = self.clock()
-            r = self.authenticate_room(room, token, now)
+            r, _ = self.authenticate_room(room, token, now, identity, digest(key))
             r.trim(now)
             member = r.members.get(identity)
             if (not member or now - member.seen >= PRESENCE_TTL
@@ -537,16 +649,16 @@ class Relay:
             raise RequestError(400, "Invalid room options")
         # Reject unauthenticated participants before decoding large attachments.
         # Do not keep the lock during this potentially expensive validation.
-        with self.lock:
-            self.authenticate_room(room, token, self.clock())
         key_hash = digest(key)
+        with self.lock:
+            self.authenticate_room(room, token, self.clock(), identity, key_hash, allow_join=True)
         out = [parse_item(msg, identity) for msg in outgoing]
         if len({msg["id"] for msg in out}) != len(out):
             raise RequestError(400, "Duplicate message in request")
 
         with self.lock:
             now = self.clock()
-            r = self.authenticate_room(room, token, now)
+            r, invite_hash = self.authenticate_room(room, token, now, identity, key_hash, allow_join=True)
             # A process restart can invalidate an old cursor. An ahead-of-server
             # cursor must never delete queued data or skip everyone else's sync.
             reset = cursor > r.seq
@@ -571,7 +683,19 @@ class Relay:
                 if not r.group_calls:
                     r.calls = [call for call in r.calls if call.mode != "group"]
             r.trim(now, identity, cursor)
+            if invite_hash is not None:
+                proof = (identity, key_hash)
+                if len(r.grants) >= 256 or len(r.grants.get(proof, ())) >= 16:
+                    raise RequestError(503, "This room has reached its invitation limit")
+                r.grants.setdefault(proof, set()).add(invite_hash)
+                label, expires, once, _ = r.invites[invite_hash]
+                if once:
+                    r.invites[invite_hash] = (label, expires, once, True)
             r.members[identity] = Member(key_hash, name.strip(), now, chunks, photo, external_shares, app_version)
+            if owns_room:
+                if len(r.owners) < 32:
+                    r.owners.add(identity)
+            admin = self.administer(r, body.get("roomAdmin"), identity, key_hash, owns_room, now)
             if r.created is not None:
                 r.touched = now
             accepted, rejected = [], []
@@ -629,7 +753,7 @@ class Relay:
                 if topic is not None:
                     if len(r.activity) >= MAX_ACTIVITY_ROWS:
                         r.activity.pop(next(iter(r.activity)))
-                    r.activity.setdefault(topic, ActivityRow(rid, now))
+                    r.activity.setdefault(topic, ActivityRow(rid, now, item["kind"]))
                 accepted.append(item["id"])
             pending = []
             size = 0
@@ -653,6 +777,8 @@ class Relay:
                       | ({"photo": peer.photo} if peer.photo else {})
                       | ({"externalShares": True} if peer.external_shares else {})
                       | ({"appVersion": peer.app_version} if peer.app_version else {})
+                      | ({"roomModerator": True} if hmac.compare_digest(r.moderators.get(peerid, b""), peer.key_hash) else {})
+                      | ({"roomCreator": True} if peerid in r.owners else {})
                       | ({"lastSeenAgoMs": max(0, int((now - peer.seen) * 1000))}
                          if peer.app_version or body.get("presenceDetails") is True else {}))
                      for peerid, peer in r.members.items() if peerid != identity]
@@ -666,7 +792,16 @@ class Relay:
                     **activity,
                     "accepted": accepted, "rejected": rejected, "voice": voice, "externalShares": True,
                     "roomChat": True, "roomFiles": True, "roomOwner": owns_room, "roomTitle": r.title, "roomDescription": r.description,
-                    "roomVoiceNotes": r.voice_notes, "roomGroupCalls": r.group_calls}
+                    "roomVoiceNotes": r.voice_notes, "roomGroupCalls": r.group_calls,
+                    "roomAdministration": True, "roomModerator": hmac.compare_digest(r.moderators.get(identity, b""), key_hash),
+                    "roomAdminResult": admin, "roomMessageMutation": True,
+                    "roomEdits": [entry | {"room": target == "@room",
+                        "peer": "" if target == "@room" else target if entry["sender"] == identity else entry["sender"]}
+                        for _, target, entry in r.edits.values()
+                        if (room_chat and target == "@room") or identity in (target, entry["sender"])],
+                    "roomPins": [{"sender": sender, "message": message} for sender, message in r.pins],
+                    "managedInvites": [{"id": item[0], "remaining": max(0, int(item[1]-now)),
+                        "once": item[2], "used": item[3]} for item in r.invites.values()] if owns_room else []}
 
 
 class Handler(BaseHTTPRequestHandler):

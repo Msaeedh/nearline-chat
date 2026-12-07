@@ -49,7 +49,7 @@ QVariantList RoomHub::roomList() const {
             {QStringLiteral("title"), room.lastTitle},
             {QStringLiteral("description"), room.client->roomDescription()},
             {QStringLiteral("active"), room.client == selected_},
-            {QStringLiteral("unread"), room.unread},
+            {QStringLiteral("unread"), room.client->unreadMessageCount()},
             {QStringLiteral("homeUnread"), summary.value("unread")},
             {QStringLiteral("lastActivity"), summary.value("lastActivity")},
             {QStringLiteral("lastKind"), summary.value("lastKind")},
@@ -57,6 +57,66 @@ QVariantList RoomHub::roomList() const {
         });
     }
     return list;
+}
+
+bool RoomHub::mentionsName(const QString &text, const QString &displayName) {
+    const auto name = displayName.trimmed().normalized(QString::NormalizationForm_C);
+    if (name.isEmpty() || name.contains(QLatin1Char('@'))) return false;
+    const auto escaped = QRegularExpression::escape(name);
+    // Standalone @Name; do not treat an embedded address or the beginning
+    // of a longer word as a mention. Supports Unicode and combining marks.
+    const QRegularExpression mention(
+        QStringLiteral("(?<![\\p{L}\\p{N}\\p{M}_.@/#])@") + escaped
+        + QStringLiteral("(?![\\p{L}\\p{N}\\p{M}_@])"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
+    return mention.match(text.normalized(QString::NormalizationForm_C)).hasMatch();
+}
+
+QVariantList RoomHub::mentions() const {
+    QVariantList result;
+    for (const auto &room : rooms_) {
+        if (!room.verified || room.client->state() == QStringLiteral("rejected")) continue;
+        for (const auto &entry : room.client->roomMessages()) {
+            const auto row = entry.toMap();
+            if (row.value("outgoing").toBool() || row.value("kind").toString() != QStringLiteral("room-text")
+                || !mentionsName(row.value("text").toString(), room.client->displayName())) continue;
+            result.append(QVariantMap{{"roomId", room.id}, {"messageId", row.value("messageId")},
+                {"roomName", room.lastTitle.isEmpty() ? room.name : room.lastTitle},
+                {"sender", row.value("senderName")}, {"text", row.value("text")},
+                {"receivedAt", row.value("receivedAt")}});
+        }
+    }
+    std::stable_sort(result.begin(), result.end(), [](const auto &a, const auto &b) {
+        return a.toMap().value("receivedAt").toLongLong() > b.toMap().value("receivedAt").toLongLong();
+    });
+    return result;
+}
+
+QString RoomHub::notificationMode(const QString &roomId) const {
+    const auto room = std::find_if(rooms_.cbegin(), rooms_.cend(), [&](const Room &r) {
+        return r.verified && r.id == roomId;
+    });
+    if (room == rooms_.cend()) return QStringLiteral("all");
+    if (!room->notifyMode.isEmpty()) return room->notifyMode;
+    if (!rememberRooms_) return QStringLiteral("all");
+    const auto key = QStringLiteral("rooms/notificationMode/") + roomId;
+    const auto mode = QSettings().value(key).toString();
+    return mode == QStringLiteral("mentions") || mode == QStringLiteral("muted") ? mode : QStringLiteral("all");
+}
+
+void RoomHub::setNotificationMode(const QString &roomId, const QString &mode) {
+    auto room = std::find_if(rooms_.begin(), rooms_.end(), [&](const Room &r) {
+        return r.verified && r.id == roomId;
+    });
+    if (room == rooms_.end() || (mode != QStringLiteral("all")
+        && mode != QStringLiteral("mentions") && mode != QStringLiteral("muted"))) return;
+    room->notifyMode = mode;
+    if (rememberRooms_) {
+        const auto key = QStringLiteral("rooms/notificationMode/") + roomId;
+        if (mode == QStringLiteral("all")) QSettings().remove(key);
+        else QSettings().setValue(key, mode);
+    }
+    emit roomListChanged();
 }
 
 QUrl RoomHub::normalizedBase(const QUrl &input) const {
@@ -180,7 +240,7 @@ bool RoomHub::joinRemembering(const QUrl &url, const QString &room, const QStrin
         return false;
     }
     const auto id = storedId.isEmpty() ? QUuid::createUuid().toString(QUuid::WithoutBraces) : storedId;
-    rooms_.append(Room{id, base, room, token, client, 0, title.left(64), !verify});
+    rooms_.append(Room{id, base, room, token, client, title.left(64), !verify});
     connect(client, &RelayClient::roomInfoChanged, this, [this, id, client] {
         auto item = std::find_if(rooms_.begin(), rooms_.end(), [client](const Room &r) { return r.client == client; });
         if (item != rooms_.end() && client->roomChatSupported() && item->lastTitle != client->roomTitle()) {
@@ -209,18 +269,28 @@ bool RoomHub::joinRemembering(const QUrl &url, const QString &room, const QStrin
         emit connectionChanged(id, room, client->state());
     });
     connect(client, &RelayClient::roomMessagesChanged, this, &RoomHub::roomListChanged);
-    connect(client, &RelayClient::incomingMessage, this, [this, client, id, room](
-                const QString &senderName, const QString &kind) {
+    connect(client, &RelayClient::peersChanged, this, &RoomHub::roomListChanged);
+    const auto receive = [this, client, id, room](const QString &senderName, const QString &kind,
+                                                   const QString &body, bool publicRoomMessage) {
         if (pendingJoinId_ == id) return;
-        if (viewedRoom_ != id) {
-            auto entry = std::find_if(rooms_.begin(), rooms_.end(),
-                                      [client](const Room &r) { return r.client == client; });
-            if (entry != rooms_.end() && entry->unread < 999) {
-                ++entry->unread;
-                emit roomListChanged();
-            }
+        // A Room's preference applies to its public timeline, not private
+        // conversations or file requests sent through the same relay.
+        const auto mode = publicRoomMessage ? notificationMode(id) : QStringLiteral("all");
+        if (mode == QStringLiteral("all") || (mode == QStringLiteral("mentions")
+            && mentionsName(body, client->displayName()))) {
+            emit incomingMessage(id, room, senderName, kind);
+            if (publicRoomMessage)
+                emit incomingMessageDetail(id, room, QStringLiteral("@room"), senderName, kind, body);
         }
-        emit incomingMessage(id, room, senderName, kind);
+    };
+    connect(client, &RelayClient::incomingMessage, this, [receive](const QString &sender, const QString &kind) {
+        receive(sender, kind, {}, false);
+    });
+    connect(client, &RelayClient::incomingRoomMessage, this,
+        [receive](const QString &sender, const QString &kind, const QString &body) { receive(sender, kind, body, true); });
+    connect(client, &RelayClient::incomingMessageDetail, this, [this, id, room](
+                const QString &peer, const QString &sender, const QString &kind, const QString &body) {
+        if (pendingJoinId_ != id) emit incomingMessageDetail(id, room, peer, sender, kind, body);
     });
     connect(client, &RelayClient::memberPresenceChanged, this, [this, id, room](
                 const QString &personName, bool online) {
@@ -301,13 +371,18 @@ void RoomHub::refreshRooms() {
 }
 
 void RoomHub::setViewedRoom(const QString &roomId) {
-    if (viewedRoom_ == roomId) return;
     viewedRoom_ = roomId;
-    for (auto &room : rooms_) if (room.id == roomId && room.unread > 0) {
-        room.unread = 0;
-        emit roomListChanged();
-        break;
-    }
+}
+
+bool RoomHub::markChatRead(const QString &roomId, const QString &peerId) {
+    for (const auto &room : std::as_const(rooms_))
+        if (room.verified && room.id == roomId) return room.client->markChatRead(peerId);
+    return false;
+}
+
+void RoomHub::markAllChatsRead() {
+    for (const auto &room : std::as_const(rooms_))
+        if (room.verified) room.client->markAllChatsRead();
 }
 
 bool RoomHub::activate(const QString &roomId) {
@@ -320,7 +395,6 @@ bool RoomHub::activate(const QString &roomId) {
         if (selected_) selected_->setInteractive(false);
         selected_ = it->client;
         selected_->setInteractive(true);
-        it->unread = 0;
         saveRooms();
         emit activeChanged();
         emit roomListChanged();
@@ -339,7 +413,6 @@ bool RoomHub::leave(const QString &roomId) {
         const auto next = std::find_if(rooms_.rbegin(), rooms_.rend(), [](const Room &r) { return r.verified; });
         selected_ = next == rooms_.rend() ? nullptr : next->client;
         if (selected_) {
-            next->unread = 0;
             selected_->setInteractive(true);
         }
         emit activeChanged();

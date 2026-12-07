@@ -258,5 +258,55 @@ int main(int argc, char **argv) {
     CHECK(!containsRoomFile(syncFiles(bob, false).second["messages"].toArray()));
     CHECK(containsRoomFile(syncFiles(bob, true).second["messages"].toArray()));
     CHECK(!containsRoomFile(syncFiles(alice, true).second["messages"].toArray()));
+    const auto administration = [&](const QString &id, const QString &proof, const QString &roomToken,
+                                    const QJsonObject &op = {}) {
+        auto body = credentials(id);
+        body.insert("name", id == alice ? "Alice" : id == bob ? "Bob" : "Cara");
+        body.insert("cursor", 0);
+        body.insert("outbox", QJsonArray{});
+        body.insert("roomChat", true);
+        body.insert("token", roomToken);
+        if (!proof.isEmpty()) body.insert("roomOwner", proof);
+        if (!op.isEmpty()) body.insert("roomAdmin", op);
+        roomTime += 800;
+        return shared.handle("/v1/sync", body);
+    };
+    const QJsonObject createInvite{{"id", idFor(931)}, {"action", "invite"}, {"minutes", 1}, {"once", true}};
+    const auto ok = [](const DeviceProtocol::Response &response) {
+        return response.first == 200 && response.second["roomAdminResult"].toObject()["ok"].toBool();
+    };
+    CHECK(!ok(administration(bob, {}, token, createInvite)));
+    const auto created = administration(alice, owner, token, createInvite);
+    CHECK(ok(created));
+    const auto managed = created.second["roomAdminResult"].toObject()["token"].toString();
+    const auto label = created.second["managedInvites"].toArray().first().toObject()["id"].toString();
+    CHECK(managed.size() == 43 && !label.isEmpty());
+    CHECK(administration(cara, {}, managed).first == 200);
+    CHECK(administration(bob, {}, managed).first == 403);
+    CHECK(ok(administration(alice, owner, token, {{"id", idFor(932)}, {"action", "revoke"}, {"invite", label}})));
+    CHECK(administration(cara, {}, managed).first == 200);
+    CHECK(ok(administration(alice, owner, token, {{"id", idFor(933)}, {"action", "grant"}, {"member", bob}})));
+    CHECK(administration(bob, {}, token).second["roomModerator"].toBool());
+    CHECK(!ok(administration(bob, {}, token, {{"id", idFor(934)}, {"action", "grant"}, {"member", cara}})));
+    CHECK(!ok(administration(bob, {}, token, {{"id", idFor(935)}, {"action", "kick"}, {"member", alice}})));
+    CHECK(ok(administration(bob, {}, token, {{"id", idFor(936)}, {"action", "pin"}, {"sender", alice}, {"message", idFor(927)}})));
+    CHECK(administration(cara, {}, managed).second["roomPins"].toArray().size() == 1);
+    CHECK(ok(administration(bob, {}, token, {{"id", idFor(937)}, {"action", "kick"}, {"member", cara}})));
+    CHECK(administration(cara, {}, managed).first == 403);
+    CHECK(ok(administration(alice, owner, token, {{"id", idFor(938)}, {"action", "demote"}, {"member", bob}})));
+    CHECK(!administration(bob, {}, token).second["roomModerator"].toBool());
+    CHECK(!ok(administration(bob, {}, token, {{"id", idFor(939)}, {"action", "edit"},
+        {"message", idFor(927)}, {"room", true}, {"text", "Not mine"}})));
+    CHECK(ok(administration(alice, {}, token, {{"id", idFor(940)}, {"action", "edit"},
+        {"message", idFor(927)}, {"room", true}, {"text", "Edited room"}})));
+    auto edited = administration(bob, {}, token).second["roomEdits"].toArray();
+    CHECK(edited.size() == 1 && edited.first().toObject()["text"] == "Edited room");
+    CHECK(ok(administration(alice, {}, token, {{"id", idFor(941)}, {"action", "delete"},
+        {"message", idFor(927)}, {"room", true}})));
+    const auto afterDelete = administration(bob, {}, token).second;
+    edited = afterDelete["roomEdits"].toArray();
+    CHECK(edited.size() == 1 && edited.first().toObject()["deleted"].toBool()
+        && edited.first().toObject()["text"].toString().isEmpty());
+    CHECK(afterDelete["roomPins"].toArray().isEmpty());
     return 0;
 }

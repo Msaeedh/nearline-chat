@@ -270,8 +270,49 @@ int contactMetadataPersists() {
 
 }
 
+int nearbySecurePairingInvitation() {
+    QUdpSocket left, right;
+    CHECK(left.bind(QHostAddress::LocalHost, 0, QUdpSocket::DontShareAddress));
+    CHECK(right.bind(QHostAddress::LocalHost, 0, QUdpSocket::DontShareAddress));
+    PeerHub::DiscoveryOptions x, y;
+    x.bindPort = left.localPort();
+    y.bindPort = right.localPort();
+    x.loopbackTargets = {y.bindPort};
+    y.loopbackTargets = {x.bindPort};
+    x.heartbeatMs = y.heartbeatMs = 100;
+    x.expiryMs = y.expiryMs = 1300;
+    x.savePreferences = y.savePreferences = x.saveHistory = y.saveHistory = false;
+    y.loopbackSimulatedPhone = true;
+    left.close();
+    right.close();
+    PeerHub pc(x), phone(y);
+    pc.setDisplayName("Matching name");
+    phone.setDisplayName("Different name");
+    const auto pid = pc.localTransferIdentity(), aid = phone.localTransferIdentity();
+    const QString service = "https://account.example.invalid";
+    const QString token(43, QLatin1Char('A'));
+    CHECK(until([&] { return !pc.nearbyPairingPeer(aid).isEmpty()
+        && !phone.nearbyPairingPeer(pid).isEmpty(); }));
+    CHECK(!pc.sendNearbyPairingInvite(aid, service, token, "Matching name"));
+    phone.setDisplayName("Matching name");
+    CHECK(until([&] { return pc.nearbyPairingPeer(aid).value("name").toString() == "Matching name"; }));
+    int invitations = 0;
+    bool ack = false;
+    QObject::connect(&phone, &PeerHub::nearbyPairingInviteReceived, &phone,
+        [&](const QString &id, const QString &name, const QString &url, const QString &invite) {
+            if (id == pid && name == "Matching name" && url == service && invite == token) ++invitations;
+        });
+    QObject::connect(&pc, &PeerHub::nearbyPairingInviteDelivered, &pc,
+        [&](const QString &id, bool ok) { if (id == aid) ack = ok; });
+    CHECK(pc.sendNearbyPairingInvite(aid, service, token, "Matching name"));
+    CHECK(until([&] { return invitations == 1 && ack; }));
+    CHECK(!phone.sendNearbyPairingInvite(pid, service, token, "Matching name"));
+    return 0;
+}
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    if (app.arguments().contains(QStringLiteral("--nearby-pairing"))) return nearbySecurePairingInvitation();
     app.setApplicationName("Nearline Chat Test");
     app.setApplicationVersion("1.4.0");
     app.setOrganizationName("Nearline Test");
@@ -557,6 +598,19 @@ int main(int argc, char **argv) {
     CHECK(a.selectedPeerId().isEmpty() && a.messages().isEmpty());
     a.selectPeer(bId);
     CHECK(a.messages().size() == 4);
+    CHECK(a.selectedPeerSupportsMutation() && b->selectedPeerSupportsMutation());
+    CHECK(a.send("original text before edit"));
+    CHECK(until([&] { return message(a,4).value("delivery") == "sent"
+        && message(*b,4).value("text") == "original text before edit"; }));
+    const auto mutationId = message(a,4).value("messageId").toString();
+    CHECK(a.setMessagePinnedHere(mutationId, true));
+    CHECK(message(a,4).value("pinnedLocal").toBool() && !message(*b,4).value("pinnedLocal").toBool());
+    CHECK(!b->editMessageForEveryone(mutationId, "not my message") && !b->deleteMessageForEveryone(mutationId));
+    CHECK(a.editMessageForEveryone(mutationId, "new edited text"));
+    CHECK(until([&] { return message(*b,4).value("text") == "new edited text"
+        && message(*b,4).value("messageEdited").toBool(); }));
+    CHECK(a.deleteMessageForEveryone(mutationId));
+    CHECK(until([&] { return a.messages().size() == 4 && b->messages().size() == 4; }));
     b.reset();
     CHECK(until([&] { return a.statusText().contains("offline"); }));
     CHECK(a.send("Offline test"));

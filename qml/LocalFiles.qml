@@ -280,7 +280,41 @@ Popup {
             Layout.fillHeight: true
             clip: true
             spacing: 6
-            ScrollBar.vertical: ScrollBar {}
+            activeFocusOnTab: true
+            Accessible.name: qsTr("Files")
+            Keys.onPressed: event => {
+                let delta = 0
+                switch (event.key) {
+                case Qt.Key_Up: delta = -45; break
+                case Qt.Key_Down: delta = 45; break
+                case Qt.Key_PageUp: delta = -fileRows.height; break
+                case Qt.Key_PageDown: delta = fileRows.height; break
+                case Qt.Key_Home: fileRows.positionViewAtBeginning(); event.accepted = true; return
+                case Qt.Key_End: fileRows.positionViewAtEnd(); event.accepted = true; return
+                default: return
+                }
+                fileRows.contentY = Math.max(fileRows.originY, Math.min(
+                    fileRows.originY + fileRows.contentHeight - fileRows.height, fileRows.contentY + delta))
+                event.accepted = true
+            }
+            ScrollBar.vertical: ScrollBar {
+                id: fileScroll
+                objectName: "sharedFilesScrollbar"
+                width: 14
+                padding: 2
+                minimumSize: 0.08
+                policy: fileRows.contentHeight > fileRows.height + 1 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+                contentItem: Rectangle {
+                    implicitWidth: 10
+                    radius: width / 2
+                    color: fileScroll.pressed ? sheet.appWindow.accent : sheet.appWindow.hint
+                }
+                background: Rectangle {
+                    radius: width / 2
+                    color: sheet.appWindow.raised
+                    border.color: sheet.appWindow.divider
+                }
+            }
             model: sheet.page === "remote" ? (sheet.peerId === sheet.transferStore.remotePeer ? sheet.transferStore.remoteShares : [])
                  : sheet.page === "own" ? sheet.transferStore.shares
                  : sheet.page === "downloads" ? sheet.transferStore.downloads : sheet.transferStore.tasks
@@ -291,7 +325,8 @@ Popup {
                     ? sheet.transferStore.tasks.find(task => task.active && task.download
                         && task.peer === sheet.peerId && task.share === modelData.id)
                     : null
-                width: ListView.view.width
+                width: fileRows.width - (fileScroll.policy === ScrollBar.AlwaysOn ? 16 : 0)
+                x: sheet.appWindow.rtl && fileScroll.policy === ScrollBar.AlwaysOn ? 16 : 0
                 height: rowBody.implicitHeight + 20
                 color: sheet.appWindow.canvas
                 border.color: sheet.appWindow.divider
@@ -305,8 +340,33 @@ Popup {
                     RowLayout {
                         Layout.fillWidth: true
                         CheckBox {
+                            id: fileCheck
+                            objectName: "sharedFileSelection"
                             visible: sheet.canSelect && sheet.selecting
+                            Layout.preferredWidth: sheet.appWindow.handheld ? 44 : 30
+                            Layout.preferredHeight: sheet.appWindow.handheld ? 44 : 30
+                            padding: 0
+                            hoverEnabled: true
                             checked: sheet.selection.includes(fileRow.modelData.id)
+                            indicator: Rectangle {
+                                x: (fileCheck.width - width) / 2
+                                y: (fileCheck.height - height) / 2
+                                implicitWidth: 16
+                                implicitHeight: 16
+                                radius: 3
+                                color: fileCheck.checked ? sheet.appWindow.accent
+                                    : fileCheck.hovered ? sheet.appWindow.tone : sheet.appWindow.canvas
+                                border.color: fileCheck.visualFocus ? sheet.appWindow.accent : sheet.appWindow.hint
+                                border.width: fileCheck.visualFocus ? 2 : 1
+                                Text {
+                                    anchors.centerIn: parent
+                                    visible: fileCheck.checked
+                                    text: "✓"
+                                    color: sheet.appWindow.accentInk
+                                    font.pixelSize: 12
+                                    font.bold: true
+                                }
+                            }
                             Accessible.name: qsTr("Select %1").arg(fileRow.modelData.name)
                             onToggled: sheet.toggleSelection(fileRow.modelData.id, checked)
                         }

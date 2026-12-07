@@ -26,12 +26,33 @@ Popup {
             .map(row => ({
                 messageId: row.id,
                 name: row.name || row.filename,
-                size: row.size,
+                size: Number(row.size),
+                receivedAt: Number(row.created_at) * 1000,
                 time: row.created_at ? Qt.formatDateTime(new Date(row.created_at * 1000), Qt.locale().dateTimeFormat(Locale.ShortFormat)) : ""
             })).reverse()
         return items.filter(row => row.kind === "file" && !row.outgoing && !row.fileRemoved
-            && row.delivery !== "sending" && row.delivery !== "failed" && row.delivery !== "canceled")
+            && row.delivery !== "canceled" && (!row.streamed || row.delivery === "received"
+                || row.delivery === "failed" || row.delivery === "sending"))
             .slice().reverse()
+    }
+    readonly property var downloaded: rows.filter(row => row.delivery !== "failed" && row.delivery !== "sending")
+    readonly property var shownRows: statusPicker.currentIndex === 1 ? downloaded
+        : statusPicker.currentIndex === 2 ? rows.filter(row => row.delivery === "failed") : rows
+    function bytes(row) { return Number(row.size || row._fileSize || 0) }
+    function selectCleanup(index) {
+        const cap = Date.now() - 30 * 24 * 60 * 60 * 1000
+        if (index < 0) return
+        const matched = downloaded.filter(row => index === 0
+            ? Number(row.receivedAt) > 0 && Number(row.receivedAt) < cap : bytes(row) >= 10 * 1024 * 1024)
+        if (!matched.length) {
+            notice = qsTr("No downloaded files match that filter in this conversation.")
+            return
+        }
+        // Preview the exact rows first; nothing is deleted until confirmed.
+        statusPicker.currentIndex = 1
+        selecting = true
+        selection = matched.map(row => row.messageId)
+        notice = qsTr("%1 file(s) selected for review.").arg(matched.length)
     }
     function payloadFor(row) {
         if (!linkedAccount) return row
@@ -49,6 +70,7 @@ Popup {
         selection = []
         notice = ""
         selecting = false
+        statusPicker.currentIndex = 0
         open()
     }
     function confirm(rows) {
@@ -106,7 +128,7 @@ Popup {
             Layout.fillWidth: true
             Layout.preferredHeight: childrenRect.height
             spacing: 5
-            visible: sheet.rows.length > 0
+            visible: sheet.downloaded.length > 0
             FileAction {
                 text: sheet.selecting ? qsTr("Cancel selection") : qsTr("Select")
                 onClicked: { sheet.selecting = !sheet.selecting; sheet.selection = [] }
@@ -114,16 +136,34 @@ Popup {
             FileAction {
                 text: qsTr("Select all")
                 visible: sheet.selecting
-                onClicked: sheet.selection = sheet.rows.map(row => row.messageId)
+                onClicked: sheet.selection = sheet.downloaded.map(row => row.messageId)
             }
             FileAction {
                 text: qsTr("Delete selected")
                 visible: sheet.selecting && sheet.selection.length > 0
-                onClicked: sheet.confirm(sheet.rows.filter(row => sheet.selection.includes(row.messageId)))
+                onClicked: sheet.confirm(sheet.downloaded.filter(row => sheet.selection.includes(row.messageId)))
             }
             FileAction {
                 text: qsTr("Clean all received files…")
-                onClicked: sheet.confirm(sheet.rows.slice())
+                onClicked: sheet.confirm(sheet.downloaded.slice())
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            visible: sheet.rows.length > 0
+            ComboBox {
+                id: statusPicker
+                Layout.fillWidth: true
+                model: [qsTr("All downloads"), qsTr("Downloaded"), qsTr("Failed to download")]
+                Accessible.name: qsTr("Download status filter")
+            }
+            ComboBox {
+                Layout.fillWidth: true
+                visible: sheet.downloaded.length > 0
+                model: [qsTr("Older than 30 days"), qsTr("At least 10 MiB")]
+                displayText: qsTr("Select by age or size")
+                Accessible.name: qsTr("Select downloads by age or size")
+                onActivated: index => sheet.selectCleanup(index)
             }
         }
         Caption {
@@ -133,22 +173,27 @@ Popup {
         }
         Caption {
             Layout.fillWidth: true
-            visible: !sheet.rows.length
+            visible: !sheet.shownRows.length
             color: sheet.appWindow.hint
-            text: qsTr("No received files in this conversation.")
+            text: !sheet.rows.length ? qsTr("No received files in this conversation.")
+                : qsTr("No downloads match this filter.")
         }
         ListView {
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
             spacing: 6
-            model: sheet.rows
+            model: sheet.shownRows
             ScrollBar.vertical: ScrollBar {}
             delegate: Rectangle {
                 id: card
                 required property var modelData
-                readonly property bool available: sheet.linkedAccount
-                    || !!(modelData.archivePath || modelData.localCopy || modelData.data)
+                readonly property bool failed: modelData.delivery === "failed"
+                readonly property bool running: modelData.delivery === "sending"
+                readonly property bool available: !failed && !running && (sheet.linkedAccount
+                    || !!(modelData.archivePath || modelData.localCopy || modelData.data))
+                readonly property bool canRetry: failed && modelData.streamed && !modelData.sharedFile
+                    && !sheet.linkedAccount && !sheet.roomWide && sheet.owner === lanMesh
                 width: ListView.view.width
                 height: item.implicitHeight + 20
                 color: sheet.appWindow.canvas
@@ -163,7 +208,7 @@ Popup {
                     RowLayout {
                         Layout.fillWidth: true
                         CheckBox {
-                            visible: sheet.selecting
+                            visible: sheet.selecting && card.available
                             checked: sheet.selection.includes(card.modelData.messageId)
                             Accessible.name: qsTr("Select %1").arg(card.modelData.name || qsTr("Attachment"))
                             onToggled: sheet.selection = checked ? [...sheet.selection, card.modelData.messageId]
@@ -181,11 +226,27 @@ Popup {
                         text: [attachments.displaySize(card.modelData), card.modelData.senderName, card.modelData.time]
                              .filter(value => !!value).join(" · ")
                     }
+                    Caption {
+                        Layout.fillWidth: true
+                        color: card.failed ? sheet.appWindow.discardInk : sheet.appWindow.hint
+                        text: (card.failed ? qsTr("Failed to download")
+                                  : card.running ? qsTr("Downloading…") : qsTr("Downloaded"))
+                              + (card.failed && card.modelData.transferResult ? " · " + card.modelData.transferResult : "")
+                    }
                     Flow {
                         Layout.fillWidth: true
                         Layout.preferredHeight: childrenRect.height
                         spacing: 5
                         FileAction {
+                            text: qsTr("Retry ⟲")
+                            visible: card.canRetry
+                            onClicked: {
+                                const started = sheet.transferStore.retryIncoming(sheet.peerId, card.modelData.messageId)
+                                sheet.notice = started ? "" : sheet.transferStore.message || qsTr("This download cannot be retried.")
+                            }
+                        }
+                        FileAction {
+                            visible: card.available
                             text: qsTr("Open")
                             enabled: card.available
                             onClicked: {
@@ -197,6 +258,7 @@ Popup {
                             }
                         }
                         FileAction {
+                            visible: card.available
                             text: qsTr("Save as…")
                             enabled: card.available
                             onClicked: {
@@ -206,6 +268,7 @@ Popup {
                             }
                         }
                         FileAction {
+                            visible: card.available
                             text: qsTr("Delete file")
                             onClicked: sheet.confirm([card.modelData])
                         }
@@ -223,7 +286,9 @@ Popup {
         standardButtons: Dialog.Ok | Dialog.Cancel
         palette: sheet.palette
         contentItem: Caption {
-            text: qsTr("Remove %1 received file(s) from this conversation on this device? Messages and separately saved copies will be kept.").arg(sheet.pending.length)
+            readonly property string total: attachments.displaySize({size: sheet.pending.reduce((sum, item) => sum + sheet.bytes(item), 0)})
+            text: qsTr("Remove %1 received file(s) from this conversation on this device? Messages and separately saved copies will be kept.")
+                .arg(sheet.pending.length) + (total.length ? "\n" + qsTr("File size: %1").arg(total) : "")
         }
         onAccepted: {
             if (!sheet.owner || sheet.key !== sheet.activeKey) return

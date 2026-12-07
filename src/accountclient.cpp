@@ -1,4 +1,5 @@
 #include "accountclient.h"
+#include "accountbackup.h"
 #include "attachmentpayload.h"
 
 #include <QCryptographicHash>
@@ -12,6 +13,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QRegularExpression>
+#include <QRandomGenerator>
 #include <QSaveFile>
 #include <QSslConfiguration>
 #include <QSslSocket>
@@ -320,6 +322,194 @@ bool AccountClient::createAccount(const QString &name, const QString &deviceName
         [this](const QJsonObject &r) { applyCredential(r); }, tr("Account created."));
 }
 
+void AccountClient::useNearbyPairing(std::function<QString()> displayName,
+                                     std::function<QVariantMap(const QString &)> peer,
+                                     std::function<bool(const QString &, const QString &, const QString &, const QString &)> send) {
+    nearbyDisplayName_ = std::move(displayName);
+    nearbyPeer_ = std::move(peer);
+    sendNearbyInvite_ = std::move(send);
+}
+
+void AccountClient::nearbyPairingDelivered(const QString &peerId, bool ok) {
+    if (nearbyPairingState_ != "sending" || nearbyPairingInfo_.value("id").toString() != peerId) return;
+    if (ok) {
+        nearbyPairingState_ = QStringLiteral("awaiting-code");
+        status_ = tr("Accept on the phone and enter the six-digit code here.");
+    } else {
+        const auto invite = nearbyInvite_;
+        clearNearbyPairing();
+        post(QStringLiteral("pair/nearby/cancel"), {{"invite", invite}}, true, [](const Response &) {});
+        status_ = tr("Could not reach that phone. Make sure Nearline is open on both devices.");
+    }
+    emit changed();
+}
+
+void AccountClient::clearNearbyPairing() {
+    nearbyPairingState_.clear();
+    nearbyPairingInfo_.clear();
+    nearbyInvite_.clear();
+    nearbyPin_.clear();
+    nearbyExpires_ = 0;
+    claimNearby_ = false;
+}
+
+bool AccountClient::startNearbyPairing(const QString &peerId) {
+    if (!nearbyDisplayName_ || deviceType_ != "pc" || !authenticated())
+        return reject(tr("Sign into this computer's Nearline account first."));
+    if (busy_ || !nearbyPairingState_.isEmpty()) return false;
+    const auto phone = nearbyPeer_(peerId);
+    const auto own = nearbyDisplayName_();
+    if (phone.isEmpty() || phone.value("type") != QStringLiteral("mobile"))
+        return reject(tr("The selected phone is not ready for secure Nearby pairing."));
+    if (own.isEmpty() || phone.value("name").toString() != own || name_ != own)
+        return reject(tr("Both Nearby profiles and this account must have the same display name before pairing."));
+    busy_ = true;
+    nearbyPairingInfo_ = phone;
+    nearbyPairingState_ = QStringLiteral("starting");
+    status_.clear();
+    emit changed();
+    post(QStringLiteral("pair/nearby/start"), {{"name", own}}, true, [this, own, peerId](const Response &r) {
+        busy_ = false;
+        const auto invite = r.data.value("invite").toString();
+        if (!r.ok() || !validCredential(invite)) {
+            clearNearbyPairing();
+            status_ = r.status == 404 ? tr("Update this account server to use Nearby pairing.") : errorText(r);
+            return;
+        }
+        nearbyExpires_ = now() + qBound(10, r.data.value("expires_in").toInt(180), 180);
+        nearbyInvite_ = invite;
+        nearbyPairingState_ = QStringLiteral("sending");
+        if (!sendNearbyInvite_(peerId, serviceUrl(), invite, own)) {
+            clearNearbyPairing();
+            post(QStringLiteral("pair/nearby/cancel"), {{"invite", invite}}, true, [](const Response &) {});
+            status_ = tr("The phone is no longer reachable under the matching Nearby name.");
+        }
+    });
+    return true;
+}
+
+void AccountClient::receiveNearbyPairing(const QString &peerId, const QString &name,
+                                        const QString &url, const QString &invite) {
+    if (!nearbyDisplayName_ || deviceType_ != "phone" || !token_.isEmpty() || !claimId_.isEmpty() || busy_
+        || root_.isEmpty() || !nearbyPairingState_.isEmpty() || !validCredential(invite)
+        || name != nearbyDisplayName_())
+        return;
+    const auto service = normalizedService(url);
+    if (service.isEmpty()) return;
+    const auto computer = nearbyPeer_(peerId);
+    if (computer.isEmpty() || computer.value("name").toString() != name
+        || computer.value("type") != QStringLiteral("desktop")) return;
+    nearbyPairingInfo_ = computer;
+    nearbyPairingInfo_.insert("service", service.toString(QUrl::FullyEncoded));
+    nearbyPairingInfo_.insert("serviceConflict", !service_.isEmpty() && service != service_);
+    nearbyInvite_ = invite;
+    nearbyExpires_ = now() + 180;
+    nearbyPairingState_ = QStringLiteral("invited");
+    status_.clear();
+    emit changed();
+}
+
+bool AccountClient::acceptNearbyPairing() {
+    if (!nearbyDisplayName_ || nearbyPairingState_ != "invited" || busy_ || !token_.isEmpty() || !claimId_.isEmpty())
+        return false;
+    const auto invitation = nearbyPairingInfo_;
+    const auto invite = nearbyInvite_;
+    const auto deadline = nearbyExpires_;
+    const auto name = nearbyDisplayName_();
+    const auto url = invitation.value("service").toString();
+    if (now() >= deadline || name != invitation.value("name").toString() ||
+        nearbyPeer_(invitation.value("id").toString()).value("name").toString() != name) {
+        clearNearbyPairing();
+        return reject(tr("The invitation expired or the Nearby names no longer match."));
+    }
+    if (invitation.value("serviceConflict").toBool())
+        return reject(tr("This phone uses a different account service. Configure the shown server manually, then ask for a new invitation."));
+    // The phone changes to an unconfigured endpoint only after explicit consent.
+    if (!configure(url)) return false;
+    nearbyPairingInfo_ = invitation;
+    nearbyPairingState_ = QStringLiteral("registering");
+    nearbyExpires_ = deadline;
+    nearbyInvite_.clear();
+    const auto pin = QStringLiteral("%1").arg(QRandomGenerator::system()->bounded(1'000'000), 6, 10, QLatin1Char('0'));
+    busy_ = true;
+    status_.clear();
+    emit changed();
+    post(QStringLiteral("pair/nearby/request"), {{"invite", invite}, {"pin", pin}, {"device_name", name},
+            {"device_type", deviceType_}, {"version", version_}}, false, [this, pin, deadline](const Response &r) {
+        busy_ = false;
+        const auto id = r.data.value("request_id").toString(), secret = r.data.value("claim_secret").toString();
+        if (!r.ok() || !validId(id) || !validCredential(secret)) {
+            clearNearbyPairing();
+            status_ = r.status == 404 ? tr("The invitation expired or the profile names do not match.") : errorText(r);
+            return;
+        }
+        nearbyPin_ = pin;
+        claimId_ = id;
+        claimSecret_ = secret;
+        claimExpires_ = deadline;
+        claimNearby_ = true;
+        nearbyPairingState_ = QStringLiteral("display-code");
+        pollClaim();
+    });
+    return true;
+}
+
+bool AccountClient::verifyNearbyPairing(const QString &pin) {
+    static const QRegularExpression digits(QStringLiteral("^[0-9]{6}$"));
+    if (nearbyPairingState_ != "awaiting-code" || busy_ || !authenticated()) return false;
+    if (!digits.match(pin).hasMatch()) return reject(tr("Enter exactly six digits."));
+    if (!nearbyDisplayName_ || nearbyDisplayName_() != nearbyPairingInfo_.value("name").toString()
+        || name_ != nearbyPairingInfo_.value("name").toString()) {
+        cancelNearbyPairing();
+        return reject(tr("Your display name changed. Start pairing again when both names match."));
+    }
+    busy_ = true;
+    status_.clear();
+    emit changed();
+    post(QStringLiteral("pair/nearby/approve"), {{"pin", pin}}, true, [this](const Response &r) {
+        busy_ = false;
+        if (r.ok()) {
+            clearNearbyPairing();
+            status_ = tr("Code confirmed. The phone can now join your account.");
+            lastRoster_ = 0;
+            pollRoster();
+        } else if (r.status == 410 || r.status == 404) {
+            clearNearbyPairing();
+            status_ = tr("This pairing expired or is locked. Start a new invitation.");
+        } else if (r.status == 422) {
+            status_ = tr("That code did not match. Check what the phone displays.");
+        } else if (r.status == 409) {
+            status_ = tr("The phone has not accepted the invitation yet.");
+        } else {
+            status_ = errorText(r);
+        }
+    });
+    return true;
+}
+
+void AccountClient::cancelNearbyPairing() {
+    if (nearbyPairingState_.isEmpty() || busy_) return;
+    const auto invite = nearbyInvite_;
+    const bool remote = deviceType_ == "pc" && authenticated() && validCredential(invite);
+    if (claimNearby_) {
+        claimId_.clear(); claimSecret_.clear();
+        // Ignore an in-flight reply to this canceled claim.
+        ++generation_;
+        claimActive_ = false;
+    }
+    clearNearbyPairing();
+    status_ = tr("Nearby pairing canceled.");
+    emit changed();
+    if (remote) post(QStringLiteral("pair/nearby/cancel"), {{"invite", invite}}, true, [](const Response &) {});
+}
+
+bool AccountClient::signOutCurrentDevice() {
+    return action(QStringLiteral("signout"), {}, true, [this](const QJsonObject &) {
+        signOut();
+        if (!authenticated()) status_ = tr("Signed out. Other devices are still linked.");
+    });
+}
+
 bool AccountClient::startPairing() {
     return action(QStringLiteral("pair/start"), {}, true, [this](const QJsonObject &r) {
         const auto code = r.value("code").toString();
@@ -369,19 +559,23 @@ void AccountClient::pollClaim() {
     if (!enabled_ || claimActive_ || claimId_.isEmpty()) return;
     if (now() >= claimExpires_) {
         claimId_.clear(); claimSecret_.clear();
+        if (claimNearby_) clearNearbyPairing();
         reject(tr("Pairing expired. Start again from a linked device."));
         return;
     }
     claimActive_ = true;
-    post(QStringLiteral("pair/claim"), {{"request_id", claimId_}, {"claim_secret", claimSecret_}}, false,
+    post(claimNearby_ ? QStringLiteral("pair/nearby/claim") : QStringLiteral("pair/claim"),
+        {{"request_id", claimId_}, {"claim_secret", claimSecret_}}, false,
         [this](const Response &r) {
             claimActive_ = false;
             if (r.status == 409 || r.status == 429 || r.status == 0 || r.status >= 500) return;
             if (!r.ok()) {
                 claimId_.clear(); claimSecret_.clear();
+                if (claimNearby_) clearNearbyPairing();
                 status_ = r.status == 404 || r.status == 410 ? tr("Pairing expired. Start again from a linked device.") : errorText(r);
                 return;
             }
+            if (claimNearby_) clearNearbyPairing();
             status_ = tr("This device is now linked.");
             applyCredential(r.data);
         });
@@ -548,7 +742,7 @@ QVariantList AccountClient::contacts() const {
     QHash<QString, Summary> stats;
     for (const auto &row : journal_) {
         const auto peer = accountFor(row);
-        if (!contacts_.contains(peer)) continue;
+        if (!contacts_.contains(peer) || row.value("hidden_local").toBool() || row.value("deleted_remote").toBool()) continue;
         auto &summary = stats[peer];
         const auto time = row.value("created_at").toInteger();
         const auto previous = summary.latest.value("created_at").toInteger();
@@ -620,7 +814,9 @@ bool AccountClient::saveInstall() const {
 void AccountClient::loadJournal() {
     contacts_.clear();
     journal_.clear();
-    const auto journalPath = QDir(journalDirectory()).filePath(QStringLiteral("messages.json"));
+    const auto directory = journalDirectory();
+    AccountBackup::adoptAccountJournal(root_, serviceUrl(), accountId_, directory);
+    const auto journalPath = QDir(directory).filePath(QStringLiteral("messages.json"));
     const auto doc = readJson(journalPath, kMaxJournalJson);
     if (QFile::exists(journalPath) && (!doc.value("contacts").isArray() || !doc.value("messages").isArray())) {
         status_ = tr("The local account journal is unreadable. It has not been overwritten.");
@@ -684,6 +880,12 @@ QVariantMap AccountClient::visibleRow(const QJsonObject &row) const {
     result.remove("local_deadline");
     result.remove("remote_accepted");
     result.remove("read_pending");
+    result.remove("hidden_local");
+    result.remove("deleted_remote");
+    result.remove("mutation_revision");
+    result.insert("pinnedLocal", row.value("pinned_local").toBool());
+    result.remove("pinned_local");
+    result.insert("messageEdited", row.value("mutation_revision").toInteger() > 0 && !row.value("deleted_remote").toBool());
     result.insert("name", row.value("filename").toString());
     const auto key = keyFor(row.value("id").toString(), row.value("from_account").toString(),
         row.value("direction").toString());
@@ -695,13 +897,109 @@ QVariantList AccountClient::messages() const {
     QVariantList list;
     if (selectedAccount_.isEmpty()) return list;
     for (const auto &row : journal_)
-        if (accountFor(row) == selectedAccount_) list.push_back(visibleRow(row));
+        if (accountFor(row) == selectedAccount_ && !row.value("hidden_local").toBool()
+            && !row.value("deleted_remote").toBool()) list.push_back(visibleRow(row));
     std::sort(list.begin(), list.end(), [](const QVariant &a, const QVariant &b) {
         const auto left = a.toMap(), right = b.toMap();
         const auto first = left.value("created_at").toLongLong(), second = right.value("created_at").toLongLong();
         return first == second ? left.value("id").toString() < right.value("id").toString() : first < second;
     });
     return list;
+}
+
+bool AccountClient::setMessageViewFlag(const QString &id, const QString &flag, bool value) {
+    if (!authenticated() || selectedAccount_.isEmpty() || !validId(id)) return false;
+    auto key = findMessage(id, incoming);
+    if (key.isEmpty()) key = findMessage(id, outgoing);
+    const auto original = journal_.value(key);
+    if (original.isEmpty() || original.value("hidden_local").toBool() || original.value("deleted_remote").toBool())
+        return false;
+    auto row = original;
+    row.insert(flag, value);
+    journal_.insert(key, row);
+    if (!saveJournal()) {
+        journal_.insert(key, original);
+        return reject(tr("Could not save your local message change."));
+    }
+    emit changed();
+    return true;
+}
+
+bool AccountClient::setMessagePinnedHere(const QString &id, bool pinned) {
+    return setMessageViewFlag(id, QStringLiteral("pinned_local"), pinned);
+}
+
+bool AccountClient::hideMessageHere(const QString &id) {
+    return setMessageViewFlag(id, QStringLiteral("hidden_local"), true);
+}
+
+bool AccountClient::editMessageForEveryone(const QString &id, const QString &text) {
+    const auto trimmed = text.trimmed();
+    if (trimmed.isEmpty() || trimmed.toUtf8().size() > kMaxTextBytes)
+        return reject(tr("Enter a non-empty account message up to 16 KiB."));
+    return sendMessageMutation(id, false, trimmed);
+}
+
+bool AccountClient::deleteMessageForEveryone(const QString &id) {
+    return sendMessageMutation(id, true, {});
+}
+
+bool AccountClient::sendMessageMutation(const QString &id, bool deleting, const QString &text) {
+    if (!messageMutationSupported()) return reject(tr("The account server does not support message changes."));
+    if (selectedAccount_.isEmpty() || !validId(id)) return false;
+    const auto row = journal_.value(keyFor(id, accountId_, outgoing));
+    if (row.isEmpty() || accountFor(row) != selectedAccount_ || row.value("deleted_remote").toBool()
+        || row.value("hidden_local").toBool() || (!deleting && row.value("kind").toString() != "text"))
+        return reject(tr("Only your own available messages can be changed."));
+    if (row.value("local_pending").toBool())
+        return reject(tr("Wait for this message to reach the account server."));
+    return action(QStringLiteral("mutate"), {{"id", id}, {"operation", deleting ? "delete" : "edit"},
+        {"revision", row.value("mutation_revision").toInteger()}, {"text", text}}, true,
+        [this](const QJsonObject &event) { applyMessageMutation(event); });
+}
+
+bool AccountClient::applyMessageMutation(const QJsonObject &event) {
+    if (!journalUsable_) return false;
+    const auto id = event.value("id").toString(), from = event.value("from_account").toString();
+    const auto to = event.value("to_account").toString(), content = event.value("text").toString();
+    const auto revision = event.value("revision").toInteger();
+    const auto deleting = event.value("deleted").toBool();
+    if (!validId(id) || !validId(from) || !validId(to) || (from != accountId_ && to != accountId_)
+        || revision <= 0 || revision > 1000000 || !event.value("deleted").isBool()
+        || (!deleting && (content.trimmed().isEmpty() || content.toUtf8().size() > kMaxTextBytes))) return false;
+    QHash<QString, QJsonObject> original;
+    for (const auto &direction : {incoming, outgoing}) {
+        if ((direction == incoming && to != accountId_) || (direction == outgoing && from != accountId_)) continue;
+        const auto key = keyFor(id, from, direction);
+        auto it = journal_.find(key);
+        if (it == journal_.end() || it->value("to_account").toString() != to) continue;
+        if (it->value("deleted_remote").toBool() || it->value("mutation_revision").toInteger() >= revision) continue;
+        if (!deleting && it->value("kind").toString() != "text") continue;
+        original.insert(key, it.value());
+        it->insert("mutation_revision", revision);
+        it->insert("text", deleting ? QString{} : content);
+        it->insert("local_pending", false);
+        it->insert("remote_accepted", true);
+        if (deleting) {
+            it->insert("deleted_remote", true);
+            it->insert("pinned_local", false);
+            it->insert("attachment_removed", true);
+            it->insert("filename", QString{});
+            it->remove("read_pending");
+        }
+    }
+    // A missing row is safe to acknowledge: subsequent sync returns edited
+    // bodies with their revision and never returns deleted originals.
+    if (original.isEmpty()) return true;
+    if (!saveJournal()) {
+        for (auto it = original.cbegin(); it != original.cend(); ++it) journal_.insert(it.key(), it.value());
+        status_ = tr("Could not save the synchronized message change.");
+        return false;
+    }
+    if (deleting)
+        for (const auto &key : original.keys()) QFile::remove(bodyPath(key));
+    emit changed();
+    return true;
 }
 
 bool AccountClient::stagePayload(const QString &account, const QString &target, const QVariantMap &payload) {
@@ -723,6 +1021,23 @@ bool AccountClient::sendText(const QString &account, const QString &text) {
     return stageOutgoing(account, {}, QStringLiteral("text"), trimmed);
 }
 
+bool AccountClient::sendReply(const QString &account, const QString &text, const QString &replyId) {
+    if (!accountReplySupported()) return reject(tr("The account server does not support quoted replies."));
+    const auto trimmed = text.trimmed();
+    if (trimmed.isEmpty() || trimmed.toUtf8().size() > kMaxTextBytes)
+        return reject(tr("Enter a non-empty account message up to 16 KiB."));
+    if (account != selectedAccount_ || !validId(replyId))
+        return reject(tr("Choose a message from this conversation to reply to."));
+    const auto inbound = journal_.value(findMessage(replyId, incoming));
+    const auto outbound = journal_.value(findMessage(replyId, outgoing));
+    if (!inbound.isEmpty() && !outbound.isEmpty()) return reject(tr("The quoted message is not available."));
+    const auto quoted = inbound.isEmpty() ? outbound : inbound;
+    if (quoted.isEmpty() || quoted.value("hidden_local").toBool() || quoted.value("deleted_remote").toBool()
+        || quoted.value("local_pending").toBool() || !quoted.value("target_device").toString().isEmpty())
+        return reject(tr("The quoted message is not available."));
+    return stageOutgoing(account, {}, QStringLiteral("text"), trimmed, {}, replyId);
+}
+
 bool AccountClient::sendPayload(const QString &account, const QVariantMap &payload) {
     return stagePayload(account, {}, payload);
 }
@@ -738,10 +1053,9 @@ bool AccountClient::sendToDevice(const QString &id, const QVariantMap &payload) 
 }
 
 bool AccountClient::stageOutgoing(const QString &account, const QString &target, const QString &kind,
-                                  const QString &body, const QString &filename) {
+                                  const QString &body, const QString &filename, const QString &replyId) {
     if (!authenticated() || (account != accountId_ && !contacts_.contains(account)) || !validId(account))
         return reject(tr("Select an account contact first."));
-    if (account == accountId_ && target.isEmpty()) return reject(tr("Use My Devices to transfer a file to yourself."));
     if (!journalUsable_) return reject(tr("The local account journal is unreadable and has not been overwritten."));
     if (journal_.size() >= kMaxJournal) return reject(tr("This device's account message store is full."));
     const auto pending = std::count_if(journal_.cbegin(), journal_.cend(), [](const QJsonObject &o) {
@@ -764,11 +1078,13 @@ bool AccountClient::stageOutgoing(const QString &account, const QString &target,
             return reject(tr("Could not save this attachment in the local account queue."));
     }
     const auto toName = account == accountId_ ? name_ : contacts_.value(account).value("name").toString();
+    const bool saved = account == accountId_ && target.isEmpty();
     journal_.insert(key, QJsonObject{{"id", id}, {"from_account", accountId_}, {"from_name", name_},
         {"to_account", account}, {"to_name", toName}, {"kind", kind}, {"filename", filename},
         {"text", binary ? QString{} : body}, {"size", double(size)}, {"created_at", time},
         {"direction", outgoing}, {"status", "queued"}, {"local_pending", true},
-        {"target_device", target}, {"local_deadline", kind == "file" ? time + 120 : 0}});
+        {"target_device", target}, {"local_deadline", kind == "file" && !saved ? time + 120 : 0},
+        {"reply_to", replyId}});
     if (!saveJournal()) {
         journal_.remove(key);
         if (binary) QFile::remove(bodyPath(key));
@@ -817,6 +1133,8 @@ void AccountClient::flushOutgoing() {
     QJsonObject data{{"to_account", row.value("to_account")}, {"id", id}, {"kind", kind}, {"body", body}};
     if (kind != "text") data.insert("filename", row.value("filename"));
     if (!row.value("target_device").toString().isEmpty()) data.insert("target_device", row.value("target_device"));
+    if (kind == "text" && validId(row.value("reply_to").toString()))
+        data.insert("reply_to", row.value("reply_to"));
     uploadActive_ = true;
     row.insert("status", "sending");
     journal_.insert(key, row);
@@ -914,11 +1232,14 @@ void AccountClient::acceptMessage(const QJsonObject &wire) {
     if (newContact) contacts_.insert(other, {{"account_id", other},
         {"name", contactName.isEmpty() ? other : contactName}, {"avatar", QString{}}});
     const auto metadataSize = qBound(qint64(0), wire.value("bytes").toInteger(), qint64(kMaxBody));
-    const auto row = QJsonObject{{"id", id}, {"from_account", from}, {"from_name", fromName},
+    auto row = QJsonObject{{"id", id}, {"from_account", from}, {"from_name", fromName},
         {"to_account", to}, {"to_name", toName}, {"kind", kind}, {"filename", filename},
         {"text", binary ? QString{} : body}, {"size", metadataOnly ? metadataSize : size}, {"created_at", created},
         {"direction", direction}, {"status", direction == incoming ? "delivered" : "queued"},
-        {"read", wire.value("read").toBool()}, {"remote_accepted", true}};
+        {"read", wire.value("read").toBool()}, {"remote_accepted", true},
+        {"mutation_revision", qBound(qint64(0), wire.value("mutation_revision").toInteger(), qint64(1000000))}};
+    const auto replyId = wire.value("reply_to").toString();
+    if (kind == "text" && validId(replyId) && replyId != id) row.insert("reply_to", replyId);
     journal_.insert(key, row);
     if (!saveJournal()) {
         journal_.remove(key);
@@ -928,7 +1249,7 @@ void AccountClient::acceptMessage(const QJsonObject &wire) {
         return;
     }
     ack();
-    if (direction == incoming) emit receivedMessage(visibleRow(row));
+    if (direction == incoming && !row.value("read").toBool()) emit receivedMessage(visibleRow(row));
 }
 
 void AccountClient::applyReceipt(const QJsonObject &r) {
@@ -954,7 +1275,7 @@ void AccountClient::applyReceipt(const QJsonObject &r) {
 void AccountClient::pollSync() {
     if (!enabled_ || syncActive_ || !authenticated()) return;
     syncActive_ = true;
-    post(QStringLiteral("sync"), {{"version", version_}}, true, [this](const Response &r) {
+    post(QStringLiteral("sync"), {{"version", version_}, {"mutations", true}}, true, [this](const Response &r) {
         syncActive_ = false;
         if (!r.ok()) return;
         int n = 0;
@@ -968,6 +1289,18 @@ void AccountClient::pollSync() {
             applyReceipt(receipt.toObject());
         }
         applyReadReceipts(r.data.value("read_receipts").toArray());
+        messageMutationSupported_ = r.data.value("message_mutation_supported").toBool();
+        accountReplySupported_ = r.data.value("account_reply_supported").toBool();
+        QJsonArray acknowledged;
+        for (const auto &event : r.data.value("mutations").toArray()) {
+            if (acknowledged.size() >= 12) break;
+            const auto update = event.toObject();
+            if (applyMessageMutation(update))
+                acknowledged.append(QJsonObject{{"id", update.value("id")}, {"from_account", update.value("from_account")},
+                    {"revision", update.value("revision")}});
+        }
+        if (!acknowledged.isEmpty()) post(QStringLiteral("mutation/ack"), {{"items", acknowledged}}, true,
+                                         [](const Response &) {});
     });
 }
 
@@ -981,7 +1314,9 @@ bool AccountClient::retry(const QString &id) {
         const auto previous = row;
         row.insert("status", "queued");
         row.insert("local_pending", true);
-        row.insert("local_deadline", row.value("kind").toString() == "file" ? now() + 120 : 0);
+        const bool saved = row.value("to_account").toString() == accountId_
+            && row.value("target_device").toString().isEmpty();
+        row.insert("local_deadline", row.value("kind").toString() == "file" && !saved ? now() + 120 : 0);
         journal_.insert(key, row);
         if (!saveJournal()) {
             journal_.insert(key, previous);
@@ -1006,7 +1341,8 @@ QVariantMap AccountClient::receivedPayload(const QString &id) const {
     if (key.isEmpty()) return {};
     const auto row = journal_.value(key);
     const auto kind = row.value("kind").toString(), file = row.value("filename").toString();
-    if ((kind != "file" && kind != "voice") || row.value("attachment_removed").toBool()) return {};
+    if ((kind != "file" && kind != "voice") || row.value("attachment_removed").toBool()
+        || row.value("deleted_remote").toBool()) return {};
     const auto body = QString::fromLatin1(boundedRead(bodyPath(key), NearlineAttachment::maxEncodedFor(kMaxBody)));
     const auto bytes = NearlineAttachment::decodedSize(body, kMaxBody);
     if (!bytes) return {};
@@ -1081,6 +1417,11 @@ void AccountClient::setSyncEnabled(bool enabled) {
 
 void AccountClient::refresh() {
     if (!enabled_) return;
+    if (!nearbyPairingState_.isEmpty() && nearbyExpires_ > 0 && nearbyExpires_ <= now()
+        && !claimNearby_ && !busy_) {
+        clearNearbyPairing();
+        reject(tr("Nearby pairing expired. Ask the computer for a new invitation."));
+    }
     if (!claimId_.isEmpty()) { pollClaim(); return; }
     if (!authenticated()) return;
     if (!pairCode_.isEmpty() && pairCodeExpires_ <= now()) {
@@ -1102,6 +1443,8 @@ void AccountClient::resetSession() {
     accountId_.clear(); deviceId_.clear(); token_.clear();
     name_.clear(); avatar_.clear(); preferredDevice_.clear(); selectedAccount_.clear();
     pairCode_.clear(); claimId_.clear(); claimSecret_.clear();
+    clearNearbyPairing();
+    messageMutationSupported_ = accountReplySupported_ = false;
     pairCodeExpires_ = claimExpires_ = 0;
     devices_.clear(); pendingPairings_.clear(); contactDetails_.clear(); contacts_.clear(); journal_.clear();
     activeReadAcks_.clear();
@@ -1128,12 +1471,31 @@ void AccountClient::signOut() {
 }
 
 bool AccountClient::markRead(const QString &account) {
-    if (!authenticated() || !validId(account)) return false;
+    return markReadRows(account, {}, false, true);
+}
+
+bool AccountClient::markMessageRead(const QString &account, const QString &id) {
+    if (!validId(id)) return false;
+    return markReadRows(account, {id}, false, false);
+}
+
+bool AccountClient::markVisibleRead(const QString &account, const QStringList &ids) {
+    return markReadRows(account, ids, false, false);
+}
+
+bool AccountClient::markAllChatsRead() { return markReadRows({}, {}, true, true); }
+
+bool AccountClient::markReadRows(const QString &account, const QStringList &ids, bool allAccounts, bool allMessages) {
+    if (!authenticated() || (!allAccounts && !validId(account))) return false;
+    if (!allMessages && ids.isEmpty()) return true;
+    const QSet<QString> selected(ids.cbegin(), ids.cend());
     QHash<QString, QJsonObject> original;
     for (auto it = journal_.begin(); it != journal_.end(); ++it) {
         auto &row = it.value();
-        if (row.value("direction").toString() != incoming || row.value("from_account").toString() != account
-            || row.value("read").toBool()) continue;
+        if (row.value("direction").toString() != incoming || row.value("read").toBool()
+            || row.value("hidden_local").toBool() || row.value("deleted_remote").toBool()
+            || (!allAccounts && row.value("from_account").toString() != account)
+            || (!allMessages && !selected.contains(row.value("id").toString()))) continue;
         original.insert(it.key(), row);
         row.insert("read", true);
         row.insert("read_pending", true);
@@ -1143,6 +1505,8 @@ bool AccountClient::markRead(const QString &account) {
         for (auto it = original.cbegin(); it != original.cend(); ++it) journal_.insert(it.key(), it.value());
         return false;
     }
+    for (const auto &row : original)
+        emit receivedMessageRead(row.value("from_account").toString(), row.value("id").toString());
     emit changed();
     flushReadAcks();
     return true;
@@ -1185,6 +1549,11 @@ void AccountClient::applyReadReceipts(const QJsonArray &receipts) {
         it->insert("read", true);
         it->remove("read_pending");
     }
-    if (!original.isEmpty() && !saveJournal())
+    if (original.isEmpty()) return;
+    if (!saveJournal()) {
         for (auto it = original.cbegin(); it != original.cend(); ++it) journal_.insert(it.key(), it.value());
+        return;
+    }
+    for (const auto &row : original)
+        emit receivedMessageRead(row.value("from_account").toString(), row.value("id").toString());
 }

@@ -1,5 +1,6 @@
 #include "attachments.h"
 #include "attachmentpayload.h"
+#include "profilephoto.h"
 
 #include <QAudioDevice>
 #include <QAudioInput>
@@ -30,6 +31,7 @@
 #include <QJniObject>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QFuture>
 #endif
 
@@ -192,6 +194,70 @@ bool Attachments::isLocalDropFile(const QUrl &url) const {
         return false;
     const QFileInfo file(path);
     return file.isFile() && file.isReadable();
+}
+
+QVariantMap Attachments::takeIncomingShare() {
+#ifdef Q_OS_ANDROID
+    const auto value = QJniObject::callStaticObjectMethod("com/saeed/nearlinechat/NearlineIncomingShare",
+        "take", "()Ljava/lang/String;").toString();
+    if (value.isEmpty()) return {};
+    if (value == QStringLiteral("unsupported"))
+        return {{"error", tr("Share text, a link, or up to 10 files.")}};
+    if (value == QStringLiteral("limit"))
+        return {{"error", tr("This share is empty or too large. Try a smaller batch.")}};
+    const auto document = QJsonDocument::fromJson(value.toUtf8());
+    if (document.isObject()) {
+        const auto plain = document.object().value("text").toString().trimmed();
+        if (!plain.isEmpty() && plain.size() <= 2000 && plain.toUtf8().size() <= 3072)
+            return {{"text", plain}};
+    }
+    const auto array = document.array();
+    QVariantList files;
+    const auto context = QNativeInterface::QAndroidApplication::context();
+    const auto directory = context.callObjectMethod("getCacheDir", "()Ljava/io/File;");
+    const auto parent = directory.callObjectMethod("getAbsolutePath", "()Ljava/lang/String;").toString();
+    const auto root = QDir(parent).filePath(QStringLiteral("incoming-share"));
+    const auto base = QFileInfo(root).canonicalFilePath();
+    for (const auto &entry : array) {
+        const auto row = entry.toObject();
+        const QFileInfo file(row.value("path").toString());
+        if (base.isEmpty() || !file.isFile() || file.isSymLink()
+            || QFileInfo(file.absolutePath()).canonicalPath() != base
+            || file.size() <= 0 || !NearlineAttachment::validName(file.fileName())) break;
+        files.push_back(QVariantMap{{"url", QUrl::fromLocalFile(file.absoluteFilePath())},
+             {"name", file.fileName()}, {"size", file.size()}, {"image", row.value("image").toBool()}});
+    }
+    if (files.isEmpty() || files.size() != array.size() || files.size() > 10) {
+        discardIncomingShare(files);
+        return {{"error", tr("The shared files could not be opened.")}};
+    }
+    return {{"files", files}};
+#else
+    return {};
+#endif
+}
+
+void Attachments::discardIncomingShare(const QVariantList &files) {
+#ifdef Q_OS_ANDROID
+    const auto context = QNativeInterface::QAndroidApplication::context();
+    const auto directory = context.callObjectMethod("getCacheDir", "()Ljava/io/File;");
+    const auto cache = directory.callObjectMethod("getAbsolutePath", "()Ljava/lang/String;").toString();
+    const auto root = QFileInfo(QDir(cache).filePath(QStringLiteral("incoming-share"))).canonicalFilePath();
+    if (root.isEmpty()) return;
+    for (const auto &entry : files) {
+        const auto url = entry.toMap().value("url").toUrl();
+        if (!url.isLocalFile()) continue;
+        const QFileInfo file(url.toLocalFile()), folder(file.absolutePath());
+        if (!file.isFile() || file.isSymLink() || folder.isSymLink() || folder.canonicalPath() != root) continue;
+        if (QFile::remove(file.absoluteFilePath())) QDir(root).rmdir(folder.fileName());
+    }
+#else
+    Q_UNUSED(files);
+#endif
+}
+
+QUrl Attachments::sharedPhotoPreview(const QUrl &file) const {
+    return NearlineProfilePhoto::imageUrl(NearlineProfilePhoto::prepare(file));
 }
 
 bool Attachments::chooseChatFiles() {

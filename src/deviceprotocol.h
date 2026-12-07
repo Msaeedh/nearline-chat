@@ -7,6 +7,7 @@
 #include <QJsonObject>
 #include <QList>
 #include <QPair>
+#include <QSet>
 #include <QString>
 #include <functional>
 
@@ -64,7 +65,9 @@ private:
         bool active;
     };
 
+    QJsonObject administer(const QJsonValue &value, const QString &identity, const QByteArray &key, bool owner, qint64 now);
     Response sync(const QJsonObject &body, const QString &identity, const QByteArray &key, qint64 now);
+
     Response voice(const QJsonObject &body, const QString &identity, const QByteArray &key, qint64 now);
     void trim(qint64 now);
     void clearParticipant(Call &call, const QString &identity);
@@ -73,6 +76,19 @@ private:
     QByteArray exchangePcm(Call &call, const QString &identity, const QByteArray &pcm, qint64 now);
     bool online(const QString &identity, qint64 now) const;
 
+    struct ManagedInvite { QString id; qint64 expires; bool once, used; };
+    struct AdminResult { qint64 time; QJsonObject result; };
+    QHash<QByteArray, ManagedInvite> invites_;
+    QHash<QByteArray, QSet<QByteArray>> grants_;
+    QHash<QString, QByteArray> moderators_;
+    QSet<QString> owners_;
+    QSet<QByteArray> kicked_;
+    QHash<QString, QJsonObject> roomPins_;
+    QHash<QByteArray, AdminResult> adminResults_;
+    struct RoomEdit { qint64 time; QString recipient; QJsonObject data; };
+    QHash<QString, RoomEdit> roomEdits_;
+
+    QString invitePrefix_;
     QString room_;
     const QByteArray secretHash_;
     const QByteArray ownerHash_;

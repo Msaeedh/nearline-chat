@@ -15,6 +15,24 @@ Popup {
     required property var submitReaction
     required property var copyText
     required property var saveAttachment
+    property var replyToMessage: null
+    property var setPinned: null
+    property var deleteHere: null
+    property var setSharedPin: null
+    property var isSharedPin: null
+    property var editForEveryone: null
+    property var deleteForEveryone: null
+    property bool reactionAvailable: true
+    readonly property bool canDeleteAll: !!target && !!target.outgoing && !!deleteForEveryone
+        && ["sent", "accepted", "read"].includes(target.delivery)
+    readonly property bool canEdit: canDeleteAll && !!editForEveryone && ["text", "room-text"].includes(target.kind)
+    function mutate(handler, value) {
+        if (!target || !handler || !handler(targetId, value)) {
+            error = qsTr("Could not change this message.")
+            return
+        }
+        close()
+    }
     property string peerName: ""
     property string targetContext: ""
     property string targetId: ""
@@ -23,9 +41,9 @@ Popup {
     property point requestedPosition
     readonly property var choices: ["👍", "❤️", "😂", "😮", "😢", "🎉"]
     readonly property var target: targetId && targetContext === contextKey
-        ? (messages || []).find(row => row.messageId === targetId) || null : null
+        ? (messages || []).find(row => (row.messageId || row.id) === targetId) || null : null
     readonly property bool media: !!target && ["voice", "room-voice", "file", "room-file"].includes(target.kind)
-    readonly property bool storedMedia: media && !!(target.data || target.archivePath || target.localCopy)
+    readonly property bool storedMedia: media && !!(target.data || target.archivePath || target.localCopy || target.attachmentAvailable)
     readonly property var readers: {
         if (!target || !target.outgoing) return []
         const seen = target.seenBy || []
@@ -98,10 +116,23 @@ Popup {
         spacing: 5
         Label {
             text: !picker.target ? qsTr("Message no longer available") : picker.page === "reactions" ? qsTr("React to message")
-                : picker.page === "seen" ? qsTr("Seen by · ") + picker.readers.length : qsTr("Message actions")
+                : picker.page === "seen" ? qsTr("Seen by · ") + picker.readers.length
+                : picker.page === "edit" ? qsTr("Edit message") : picker.page === "delete" ? qsTr("Delete for everyone?")
+                : picker.page === "manage" ? qsTr("Manage message") : qsTr("Message actions")
             color: picker.app.ink
             font.weight: Font.DemiBold
             Layout.fillWidth: true
+        }
+        Choice {
+            objectName: "messageMenuReply"
+            visible: picker.page === "actions" && !!picker.target && !!picker.replyToMessage
+            text: qsTr("Reply")
+            Layout.fillWidth: true
+            onClicked: {
+                const row = picker.target
+                picker.close()
+                picker.replyToMessage(row)
+            }
         }
         Choice {
             objectName: "messageMenuCopy"
@@ -128,17 +159,91 @@ Popup {
         }
         Choice {
             objectName: "messageMenuReact"
-            visible: picker.page === "actions" && !!picker.target
+            visible: picker.page === "actions" && !!picker.target && picker.reactionAvailable
             text: qsTr("React")
             Layout.fillWidth: true
             onClicked: picker.page = "reactions"
         }
         Choice {
             objectName: "messageMenuSeen"
-            visible: picker.page === "actions" && !!picker.target && !!picker.target.outgoing
+            visible: picker.page === "actions" && !!picker.target && !!picker.target.outgoing && picker.reactionAvailable
             text: qsTr("See who has seen it")
             Layout.fillWidth: true
             onClicked: picker.page = "seen"
+        }
+        Choice {
+            objectName: "messageMenuManage"
+            visible: picker.page === "actions" && !!picker.target && !!(picker.deleteHere || picker.setPinned)
+            text: qsTr("Manage message")
+            Layout.fillWidth: true
+            onClicked: picker.page = "manage"
+        }
+        Choice {
+            visible: picker.page === "manage" && !!picker.target && !!picker.setPinned
+            text: picker.target && picker.target.pinnedLocal ? qsTr("Unpin message here") : qsTr("Pin message here")
+            Layout.fillWidth: true
+            onClicked: picker.mutate(picker.setPinned, !picker.target.pinnedLocal)
+        }
+        Choice {
+            visible: picker.page === "manage" && !!picker.target && !!picker.setSharedPin
+            text: picker.target && picker.isSharedPin && picker.isSharedPin(picker.target)
+                ? qsTr("Unpin in Room") : qsTr("Pin in Room")
+            Layout.fillWidth: true
+            onClicked: {
+                if (!picker.setSharedPin(picker.target, !(picker.isSharedPin && picker.isSharedPin(picker.target))))
+                    picker.error = qsTr("Could not change this message.")
+                else picker.close()
+            }
+        }
+        Choice {
+            visible: picker.page === "manage" && picker.canEdit
+            text: qsTr("Edit message")
+            Layout.fillWidth: true
+            onClicked: { editor.text = picker.target.text || ""; picker.page = "edit"; editor.forceActiveFocus() }
+        }
+        Choice {
+            visible: picker.page === "manage" && !!picker.target && !!picker.deleteHere
+            text: qsTr("Delete for me")
+            Layout.fillWidth: true
+            onClicked: picker.mutate(picker.deleteHere)
+        }
+        Choice {
+            visible: picker.page === "manage" && picker.canDeleteAll
+            text: qsTr("Delete for everyone")
+            Layout.fillWidth: true
+            onClicked: picker.page = "delete"
+        }
+        TextField {
+            id: editor
+            visible: picker.page === "edit"
+            Layout.fillWidth: true
+            maximumLength: 4000
+            Accessible.name: qsTr("Edited message")
+            color: picker.app.ink
+            background: Rectangle { radius: 8; color: picker.app.raised; border.color: picker.app.divider }
+            onAccepted: if (visible && text.trim().length) picker.mutate(picker.editForEveryone, text)
+        }
+        Label {
+            visible: picker.page === "delete"
+            text: qsTr("This removes the message for everyone after it syncs.")
+            color: picker.app.ink
+            wrapMode: Text.Wrap
+            Layout.fillWidth: true
+        }
+        Choice {
+            visible: picker.page === "edit" || picker.page === "delete"
+            enabled: picker.page === "delete" || editor.text.trim().length > 0
+            Layout.fillWidth: true
+            text: picker.page === "edit" ? qsTr("Save edit") : qsTr("Confirm deletion")
+            onClicked: picker.page === "edit" ? picker.mutate(picker.editForEveryone, editor.text)
+                                               : picker.mutate(picker.deleteForEveryone)
+        }
+        Label {
+            visible: ["manage", "edit", "delete"].includes(picker.page) && !!picker.error
+            text: picker.error
+            color: picker.app.hint
+            wrapMode: Text.Wrap
+            Layout.fillWidth: true
         }
         ScrollView {
             visible: picker.page === "seen"

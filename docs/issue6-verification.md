@@ -1,0 +1,18 @@
+# Nearline next update: Windows–Android acceptance checks
+
+Run these checks with disposable profiles and fixture files. Use the same version on both devices, one trusted local network for Nearby, and a test HTTPS relay/account service for Internet Rooms and linked accounts. This is a checklist, not evidence that the physical checks passed.
+
+| Area | Check |
+| --- | --- |
+| Unread counts | Send a burst that spans more than two screens. Enter the conversation, scroll through only part of the unread messages, exit, then reopen. The divider should move to the first actually unread message. Test incoming messages while away from the bottom and after a restart. Confirm viewed messages and badges agree with receipts. |
+| Read actions | Mark one conversation, a subset, then all as read. Use Select all from the list. Mark a previously read chat as unread locally, reopen it, and verify no sender-visible receipt is reversed. |
+| Notification behavior | Exercise a full preview, mute/unmute, a Room mention and mentions-only mode. Read a message from another linked device; only stale notifications should clear. Verify the bottom-center in-app feedback doesn't cover the composer or replace an alert that still needs action. |
+| Drafts and navigation | Leave a draft, open another chat, and restart. Switch between Nearby, Rooms, and a chat on desktop without losing the global header or left profile. Test jumping to latest from above the bottom and confirm that the arrow hides while already at the bottom. |
+| Pairing and removal | Start at Windows Profile settings. Try mismatched names, then the same display name, decline a request, enter wrong/expired codes, and complete a fresh pairing. Check that the selected phone joins the PC account; a different phone or a replay must not work. Revoke the phone from the PC, then pair again and sign out only the phone. Send a note and fixture file to yourself. |
+| Share handoff | From Android Photos and a document provider, share to Nearline when stopped and already open. Preview a file and pick a destination; none should send until confirmed. Cancel another handoff. Set a profile photo via the separate action and ensure nothing is sent to chat. |
+| Download recovery | Interrupt a transfer and retry via the chat row and per-chat download list. Check same transfer identity, exact bytes and no duplicate downloads. Test a lost source and an offline sender. |
+| Cleanup and restore | Apply size/age filters to chat-managed attachment copies. Confirm chat history, other conversations, Shared Area originals and separately saved copies stay intact. Export with a passphrase; restore in a fresh test profile and test wrong password and collision handling. Verify Shared Area, device credentials and active sessions do not appear in the backup. |
+| Message and Room tools | Search and jump to a match; reply, pin, edit and delete permitted messages; test local-only vs everyone scope and reconnect. Verify member vs moderator vs owner operations, and fresh, expired, used and revoked invites. From Mentions, jump to the right message in an accessible Room. |
+| Input and appearance | Exercise keyboard-only navigation, a conventional mouse, and Android touch. Test Nearby pull refresh and its fallback, an overflowing Shared Files scrollbar, and compact selection controls. Check Persian/English and light/dark/new theme contrast. |
+
+For background receiving, permission prompts, and original transfer tests, see [mobile verification](mobile-testing.md). For exact artifact validation, use the release's checksum sidecars and its Windows and Android GitHub Actions results.

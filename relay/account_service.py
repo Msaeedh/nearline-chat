@@ -30,6 +30,7 @@ MAX_ACCOUNTS = 512
 MAX_DEVICES = 12
 PRESENCE_SECONDS = 30
 PAIR_SECONDS = 180
+NEARBY_PAIR_ATTEMPTS = 5
 FILE_TIMEOUT = 120
 RETENTION_SECONDS = 7 * 24 * 3600
 ACCOUNT_INACTIVE_SECONDS = 180 * 24 * 3600
@@ -37,6 +38,7 @@ TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{43}")
 IDENTIFIER_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 ITEM_RE = re.compile(r"[A-Za-z0-9_-]{1,80}")
 CODE_RE = re.compile(r"[A-HJ-NP-Z2-9]{12}")
+PIN_RE = re.compile(r"[0-9]{6}")
 DEVICE_TYPES = ("pc", "phone")
 KINDS = ("text", "voice", "file")
 PAIR_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -57,6 +59,12 @@ CREATE TABLE IF NOT EXISTS pairing(
  expires INTEGER NOT NULL, request TEXT UNIQUE, claim BLOB,
  name TEXT, kind TEXT, version TEXT, approved INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS nearby_pairing(
+ issuer TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+ invite BLOB UNIQUE NOT NULL, expires INTEGER NOT NULL,
+ request TEXT UNIQUE, claim BLOB, pin BLOB, phone_name TEXT, phone_version TEXT,
+ tries INTEGER NOT NULL DEFAULT 0, approved INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS messages(
  sender TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
  id TEXT NOT NULL, recipient TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -73,6 +81,19 @@ CREATE TABLE IF NOT EXISTS acknowledgments(
  direction TEXT NOT NULL, is_read INTEGER NOT NULL DEFAULT 0,
  PRIMARY KEY(sender,id,device,direction),
  FOREIGN KEY(sender,id) REFERENCES messages(sender,id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS message_replies(
+ sender TEXT NOT NULL, id TEXT NOT NULL, reply_to TEXT NOT NULL,
+ PRIMARY KEY(sender,id), FOREIGN KEY(sender,id) REFERENCES messages(sender,id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS message_mutations(
+ sender TEXT NOT NULL, id TEXT NOT NULL, revision INTEGER NOT NULL, deleted INTEGER NOT NULL,
+ PRIMARY KEY(sender,id), FOREIGN KEY(sender,id) REFERENCES messages(sender,id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS mutation_acks(
+ sender TEXT NOT NULL, id TEXT NOT NULL, device TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+ revision INTEGER NOT NULL, PRIMARY KEY(sender,id,device),
+ FOREIGN KEY(sender,id) REFERENCES message_mutations(sender,id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS admission(
  bucket TEXT PRIMARY KEY, count INTEGER NOT NULL, expires INTEGER NOT NULL
@@ -201,6 +222,7 @@ class AccountService:
         with self._connect() as db, db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("DELETE FROM pairing WHERE expires<=?", (now,))
+            db.execute("DELETE FROM nearby_pairing WHERE expires<=?", (now,))
             db.execute("DELETE FROM admission WHERE expires<=?", (now,))
             db.execute("DELETE FROM messages WHERE expires<=?", (now,))
             db.execute("DELETE FROM accounts WHERE active<=?", (now - ACCOUNT_INACTIVE_SECONDS,))
@@ -223,15 +245,16 @@ class AccountService:
         if not isinstance(body, dict):
             raise AccountError(400, "Expected a JSON object")
         if op not in {"create", "pair/start", "pair/request", "pair/pending", "pair/approve",
-                      "pair/claim", "state", "profile", "route", "revoke", "lookup",
-                      "send", "sync", "ack", "retry", "heartbeat", "cancel"}:
+                      "pair/claim", "pair/nearby/start", "pair/nearby/request", "pair/nearby/approve",
+                      "pair/nearby/claim", "pair/nearby/cancel", "signout", "state", "profile", "route", "revoke", "lookup",
+                      "send", "sync", "ack", "retry", "heartbeat", "cancel", "mutate", "mutation/ack"}:
             raise AccountError(404, "Account endpoint not found")
         now = int(self.clock())
         try:
             with self._connect() as db, db:
                 db.execute("BEGIN IMMEDIATE")
                 # Commit admission before validating credentials/code, so invalid requests count.
-                if op in ("create", "pair/request", "pair/claim"):
+                if op in ("create", "pair/request", "pair/claim", "pair/nearby/request", "pair/nearby/claim"):
                     cap, interval = (16, 3600) if op == "create" else (80, 60)
                     self._admit(db, source, op, now, cap, interval)
                     db.commit()
@@ -240,6 +263,10 @@ class AccountService:
                         return self._create(db, body, now)
                     if op == "pair/request":
                         return self._request(db, body, now)
+                    if op == "pair/nearby/request":
+                        return self._nearby_request(db, body, now)
+                    if op == "pair/nearby/claim":
+                        return self._nearby_claim(db, body, now)
                     return self._claim(db, body, now)
                 actor = self._authenticate(db, auth, now, body.get("version") if op in ("state", "heartbeat", "sync") else None)
                 if op == "state" or op == "heartbeat":
@@ -255,6 +282,20 @@ class AccountService:
                     return self._route(db, body, actor, now)
                 if op == "revoke":
                     return self._revoke(db, body, actor, now)
+                if op == "signout":
+                    self._remove_device(db, actor["account"], actor["id"])
+                    return {"ok": True}
+                if op == "pair/nearby/start":
+                    return self._nearby_start(db, body, actor, now)
+                if op == "pair/nearby/approve":
+                    return self._nearby_approve(db, body, actor, now)
+                if op == "pair/nearby/cancel":
+                    invite = body.get("invite")
+                    if not _match(invite, TOKEN_RE):
+                        raise AccountError(400, "Invalid Nearby invitation")
+                    db.execute("DELETE FROM nearby_pairing WHERE issuer=? AND invite=?",
+                               (actor["id"], _digest(invite)))
+                    return {"ok": True}
                 if op == "pair/start":
                     return self._start(db, actor, now)
                 if op == "pair/pending":
@@ -264,9 +305,13 @@ class AccountService:
                 if op == "send":
                     return self._send(db, body, actor, now)
                 if op == "sync":
-                    return self._sync(db, actor, now)
+                    return self._sync(db, actor, now, body.get("mutations") is True)
                 if op == "ack":
                     return self._ack(db, body, actor, now)
+                if op == "mutate":
+                    return self._mutate(db, body, actor, now)
+                if op == "mutation/ack":
+                    return self._mutation_ack(db, body, actor, now)
                 if op == "retry":
                     return self._retry(db, body, actor, now)
                 return self._cancel(db, body, actor)
@@ -369,6 +414,72 @@ class AccountService:
         return result
 
     @staticmethod
+    def _nearby_start(db, body, actor, now):
+        name = _string(body.get("name"), 160, "profile name")
+        account_name = db.execute("SELECT name FROM accounts WHERE id=?", (actor["account"],)).fetchone()[0]
+        if actor["kind"] != "pc" or name != account_name:
+            raise AccountError(422, "The computer's account and Nearby names must match")
+        invite = secrets.token_urlsafe(32)
+        db.execute("DELETE FROM nearby_pairing WHERE issuer=?", (actor["id"],))
+        db.execute("INSERT INTO nearby_pairing(issuer,invite,expires) VALUES(?,?,?)",
+                   (actor["id"], _digest(invite), now + PAIR_SECONDS))
+        return {"invite": invite, "expires_in": PAIR_SECONDS}
+
+    @staticmethod
+    def _nearby_request(db, body, now):
+        invite, pin = body.get("invite"), body.get("pin")
+        name, kind, version = _identity_fields(body)
+        if not _match(invite, TOKEN_RE) or not _match(pin, PIN_RE) or kind != "phone":
+            raise AccountError(404, "Nearby invitation is unavailable")
+        req, claim = str(uuid4()), secrets.token_urlsafe(32)
+        changed = db.execute("""UPDATE nearby_pairing SET request=?,claim=?,pin=?,phone_name=?,phone_version=?
+                               WHERE invite=? AND expires>? AND request IS NULL
+                                 AND issuer IN (SELECT d.id FROM devices d JOIN accounts a ON a.id=d.account
+                                                WHERE d.kind='pc' AND a.name=?)""",
+                             (req, _digest(claim), _digest(req + pin), name, version,
+                              _digest(invite), now, name)).rowcount
+        if not changed:
+            raise AccountError(404, "Nearby invitation expired, is in use, or profile names do not match")
+        return {"request_id": req, "claim_secret": claim}
+
+    @staticmethod
+    def _nearby_approve(db, body, actor, now):
+        pin = body.get("pin")
+        if not _match(pin, PIN_RE):
+            raise AccountError(400, "Enter exactly six digits")
+        row = db.execute("""SELECT p.*,a.name FROM nearby_pairing p JOIN devices d ON d.id=p.issuer
+                            JOIN accounts a ON a.id=d.account
+                            WHERE p.issuer=? AND p.expires>?""", (actor["id"], now)).fetchone()
+        if row is None or row["tries"] >= NEARBY_PAIR_ATTEMPTS or row["phone_name"] not in (None, row["name"]):
+            raise AccountError(410, "Nearby pairing expired or is locked")
+        if row["request"] is None:
+            raise AccountError(409, "Waiting for the phone to accept the invitation")
+        if not hmac.compare_digest(row["pin"], _digest(row["request"] + pin)):
+            db.execute("UPDATE nearby_pairing SET tries=tries+1 WHERE issuer=?", (actor["id"],))
+            # Make the failed attempt durable before raising the public error.
+            db.commit()
+            raise AccountError(422 if row["tries"] + 1 < NEARBY_PAIR_ATTEMPTS else 410,
+                               "Incorrect code" if row["tries"] + 1 < NEARBY_PAIR_ATTEMPTS else "Nearby pairing is locked")
+        db.execute("UPDATE nearby_pairing SET approved=1 WHERE issuer=?", (actor["id"],))
+        return {"ok": True}
+
+    def _nearby_claim(self, db, body, now):
+        req, claim = body.get("request_id"), body.get("claim_secret")
+        row = None
+        if _match(req, IDENTIFIER_RE) and _match(claim, TOKEN_RE):
+            row = db.execute("""SELECT p.*,d.account,a.name FROM nearby_pairing p JOIN devices d ON d.id=p.issuer
+                               JOIN accounts a ON a.id=d.account WHERE p.request=? AND p.expires>?""",
+                             (req, now)).fetchone()
+        if (row is None or row["phone_name"] != row["name"] or row["tries"] >= NEARBY_PAIR_ATTEMPTS
+                or not hmac.compare_digest(row["claim"], _digest(claim))):
+            raise AccountError(404, "Nearby pairing request unavailable")
+        if not row["approved"]:
+            raise AccountError(409, "Waiting for the computer to confirm the code")
+        result = self._enroll(db, row["account"], (row["phone_name"], "phone", row["phone_version"]), now)
+        db.execute("DELETE FROM nearby_pairing WHERE request=?", (req,))
+        return result
+
+    @staticmethod
     def _primary(account, devices):
         explicit = account["preferred"]
         return (next((d for d in devices if d["id"] == explicit), None)
@@ -421,11 +532,15 @@ class AccountService:
         aid = actor["account"]
         if not _match(dev, IDENTIFIER_RE) or dev == actor["id"]:
             raise AccountError(400, "Select another linked device to revoke")
+        self._remove_device(db, aid, dev)
+        return self._state(db, aid, now, private=True)
+
+    @staticmethod
+    def _remove_device(db, aid, dev):
         if not db.execute("DELETE FROM devices WHERE id=? AND account=?", (dev, aid)).rowcount:
             raise AccountError(404, "Linked device not found")
         db.execute("""UPDATE accounts SET preferred=CASE WHEN preferred=? THEN NULL ELSE preferred END,
                       revision=revision+1 WHERE id=?""", (dev, aid))
-        return self._state(db, aid, now, private=True)
 
     @staticmethod
     def _status(message, now):
@@ -459,14 +574,30 @@ class AccountService:
                 raise AccountError(400, "Invalid voice-note filename")
             if not raw:
                 raise AccountError(400, "Attachment is empty")
+        reply = body.get("reply_to", "")
+        if reply != "" and (kind != "text" or not _match(reply, ITEM_RE) or reply == item):
+            raise AccountError(400, "Invalid reply reference")
         size = len(data.encode("utf-8"))
-        digest = hashlib.sha256(json.dumps([recipient, kind, data, filename, target],
+        identity = [recipient, kind, data, filename, target]
+        # Keep legacy unquoted sends byte-for-byte compatible.
+        if reply:
+            identity.append(reply)
+        digest = hashlib.sha256(json.dumps(identity,
                                           ensure_ascii=False).encode("utf-8")).digest()
         old = db.execute("SELECT * FROM messages WHERE sender=? AND id=?", (sender, item)).fetchone()
         if old is not None:
             if not hmac.compare_digest(old["hash"], digest):
                 raise AccountError(409, "Message ID already used for a different payload")
             return {"status": self._status(old, now)}
+        if reply:
+            options = db.execute("""SELECT m.sender FROM messages m
+                         LEFT JOIN message_mutations x ON x.sender=m.sender AND x.id=m.id
+                         WHERE m.id=? AND m.expires>? AND coalesce(x.deleted,0)=0
+                           AND m.explicit_target IS NULL
+                           AND ((m.sender=? AND m.recipient=?) OR (m.sender=? AND m.recipient=?))
+                         LIMIT 2""", (reply, now, sender, recipient, recipient, sender)).fetchall()
+            if len(options) != 1:
+                raise AccountError(404, "Quoted message is unavailable in this conversation")
         for sql, args, max_items, max_bytes in (
             ("SELECT COUNT(*),COALESCE(SUM(size),0) FROM messages", (), MAX_GLOBAL_ITEMS, MAX_GLOBAL_BYTES),
             ("SELECT COUNT(*),COALESCE(SUM(size),0) FROM messages WHERE sender=?", (sender,), MAX_ACCOUNT_ITEMS, MAX_ACCOUNT_BYTES),
@@ -475,10 +606,12 @@ class AccountService:
             if count >= max_items or total + size > max_bytes:
                 raise AccountError(429, "Account mailbox quota reached")
         db.execute("""INSERT INTO messages(sender,id,recipient,kind,body,filename,size,hash,explicit_target,
-                      created,deadline,expires) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                      created,deadline,expires,delivered) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                    (sender, item, recipient, kind, data, filename, size, digest, target or None,
-                    now, now + FILE_TIMEOUT, now + RETENTION_SECONDS))
-        return {"status": "queued"}
+                    now, now + FILE_TIMEOUT, now + RETENTION_SECONDS, int(sender == recipient and not target)))
+        if reply:
+            db.execute("INSERT INTO message_replies VALUES(?,?,?)", (sender, item, reply))
+        return {"status": "delivered" if sender == recipient and not target else "queued"}
 
     def _file_destination(self, db, row, devices, primary, actor, now):
         # Once the body has been exposed to a device, keep that assignment. If it later
@@ -493,7 +626,74 @@ class AccountService:
             return primary["id"]
         return next((d["id"] for d in devices if d["kind"] == "phone" and online(d)), None)
 
-    def _sync(self, db, actor, now):
+    @staticmethod
+    def _mutation_event(row):
+        return {"id": row["id"], "from_account": row["sender"], "to_account": row["recipient"],
+                "revision": row["revision"], "deleted": bool(row["deleted"]),
+                "text": "" if row["deleted"] else row["body"]}
+
+    def _mutate(self, db, body, actor, now):
+        sender, item, op = actor["account"], body.get("id"), body.get("operation")
+        base = body.get("revision")
+        if not _match(item, ITEM_RE) or op not in ("edit", "delete") or type(base) is not int or not 0 <= base <= 1000000:
+            raise AccountError(400, "Invalid message change")
+        row = db.execute("""SELECT m.*,coalesce(x.revision,0) revision,coalesce(x.deleted,0) deleted
+                            FROM messages m LEFT JOIN message_mutations x ON x.sender=m.sender AND x.id=m.id
+                            WHERE m.sender=? AND m.id=? AND m.expires>?""", (sender, item, now)).fetchone()
+        if row is None:
+            raise AccountError(404, "Message not available for editing")
+        if row["deleted"]:
+            if op == "delete":
+                return self._mutation_event(row)
+            raise AccountError(409, "Message was already deleted")
+        if row["revision"] != base or base >= 1000000:
+            raise AccountError(409, "Message changed; sync and try again")
+        content = ""
+        if op == "edit":
+            if row["kind"] != "text":
+                raise AccountError(400, "Only text messages can be edited")
+            content = _string(body.get("text"), 16384, "message", multiline=True)
+        amount = len(content.encode("utf-8"))
+        delta = amount - row["size"]
+        if delta > 0:
+            for sql, args, limit in (
+                ("SELECT COALESCE(SUM(size),0) FROM messages", (), MAX_GLOBAL_BYTES),
+                ("SELECT COALESCE(SUM(size),0) FROM messages WHERE sender=?", (sender,), MAX_ACCOUNT_BYTES),
+                ("SELECT COALESCE(SUM(size),0) FROM messages WHERE recipient=?", (row["recipient"],), MAX_ACCOUNT_BYTES),
+            ):
+                if db.execute(sql, args).fetchone()[0] + delta > limit:
+                    raise AccountError(429, "Account mailbox quota reached")
+        # Preserve the original hash for send-retry idempotence; the row is a
+        # tombstone until normal retention expires and cannot be re-sent.
+        db.execute("UPDATE messages SET body=?,size=? WHERE sender=? AND id=?",
+                   (content, amount, sender, item))
+        db.execute("""INSERT INTO message_mutations VALUES(?,?,?,?)
+                      ON CONFLICT(sender,id) DO UPDATE SET revision=excluded.revision,deleted=excluded.deleted""",
+                   (sender, item, base + 1, int(op == "delete")))
+        return self._mutation_event(dict(id=item, sender=sender, recipient=row["recipient"],
+                                         revision=base + 1, deleted=op == "delete", body=content))
+
+    @staticmethod
+    def _mutation_ack(db, body, actor, now):
+        items = body.get("items")
+        if not isinstance(items, list) or not 1 <= len(items) <= 12:
+            raise AccountError(400, "Invalid mutation acknowledgments")
+        for item in items:
+            if not isinstance(item, dict):
+                raise AccountError(400, "Invalid mutation acknowledgment")
+            sender, mid, rev = item.get("from_account"), item.get("id"), item.get("revision")
+            if not _match(sender, IDENTIFIER_RE) or not _match(mid, ITEM_RE) or type(rev) is not int or not 1 <= rev <= 1000000:
+                raise AccountError(400, "Invalid mutation acknowledgment")
+            db.execute("""INSERT INTO mutation_acks(sender,id,device,revision)
+                          SELECT m.sender,m.id,?,? FROM messages m JOIN message_mutations x
+                          ON x.sender=m.sender AND x.id=m.id
+                          WHERE m.sender=? AND m.id=? AND m.expires>? AND x.revision>=?
+                            AND (m.sender=? OR m.recipient=?)
+                          ON CONFLICT(sender,id,device) DO UPDATE SET revision=MAX(revision,excluded.revision)""",
+                       (actor["id"], rev, sender, mid, now, rev, actor["account"], actor["account"]))
+        return {"ok": True}
+
+    def _sync(self, db, actor, now, include_mutations=False):
         aid, dev = actor["account"], actor["id"]
         acct = db.execute("SELECT * FROM accounts WHERE id=?", (aid,)).fetchone()
         devices = db.execute("SELECT * FROM devices WHERE account=? ORDER BY seq", (aid,)).fetchall()
@@ -502,21 +702,37 @@ class AccountService:
         # Allow scans past files targeted to another device so they cannot starve this inbox.
         rows = db.execute("""SELECT m.sender,m.id,m.recipient,m.kind,m.filename,m.size,m.claimed,m.explicit_target,
                              m.created,m.deadline,m.delivered,m.seen,s.name from_name,t.name to_name,
+                             coalesce(x.revision,0) revision,p.reply_to,
                              CASE WHEN m.kind='text' THEN 0
                                   WHEN substr(m.body,-2)='==' THEN m.size*3/4-2
                                   WHEN substr(m.body,-1)='=' THEN m.size*3/4-1
                                   ELSE m.size*3/4 END AS file_bytes,
                              a_in.device has_in,a_out.device has_out
                              FROM messages m JOIN accounts s ON s.id=m.sender JOIN accounts t ON t.id=m.recipient
+                             LEFT JOIN message_mutations x ON x.sender=m.sender AND x.id=m.id
+                             LEFT JOIN message_replies p ON p.sender=m.sender AND p.id=m.id
                              LEFT JOIN acknowledgments a_in ON a_in.sender=m.sender AND a_in.id=m.id
                                AND a_in.device=? AND a_in.direction='incoming'
                              LEFT JOIN acknowledgments a_out ON a_out.sender=m.sender AND a_out.id=m.id
                                AND a_out.device=? AND a_out.direction='outgoing'
-                             WHERE (m.recipient=? OR m.sender=?) AND m.expires>? ORDER BY m.created,m.sender,m.id""",
+                             WHERE (m.recipient=? OR m.sender=?) AND m.expires>? AND coalesce(x.deleted,0)=0
+                             ORDER BY m.created,m.sender,m.id""",
                           (dev, dev, aid, aid, now)).fetchall()
-        messages, receipts, read_receipts, approx = [], [], [], 256 * 1024
+        mutations = []
+        if include_mutations:
+            changes = db.execute("""SELECT m.sender,m.id,m.recipient,m.body,x.revision,x.deleted
+                                  FROM message_mutations x JOIN messages m ON m.sender=x.sender AND m.id=x.id
+                                  LEFT JOIN mutation_acks a ON a.sender=x.sender AND a.id=x.id AND a.device=?
+                                  WHERE (m.sender=? OR m.recipient=?) AND m.expires>? AND coalesce(a.revision,0)<x.revision
+                                  ORDER BY m.created,m.sender,m.id LIMIT 12""", (dev, aid, aid, now))
+            mutations = [self._mutation_event(row) for row in changes]
+        messages, receipts, read_receipts = [], [], []
+        approx = 256 * 1024 + len(json.dumps(mutations, ensure_ascii=False).encode("utf-8"))
         for row in rows:
-            inbound = row["recipient"] == aid and not row["has_in"]
+            saved = row["sender"] == row["recipient"] and not row["explicit_target"]
+            # Saved Messages is one outgoing item per linked device, not
+            # two copies or an unread notification from your own account.
+            inbound = not saved and row["recipient"] == aid and not row["has_in"]
             outbound = row["sender"] == aid and not row["has_out"]
             if row["recipient"] == aid and row["seen"]:
                 read_receipts.append({"id": row["id"], "from_account": row["sender"]})
@@ -528,7 +744,7 @@ class AccountService:
             for direction, include in (("incoming", inbound), ("outgoing", outbound)):
                 if not include:
                     continue
-                metadata_only = row["kind"] == "file" and direction == "outgoing"
+                metadata_only = row["kind"] == "file" and direction == "outgoing" and not saved
                 if len(messages) >= 24 or approx + (0 if metadata_only else row["size"]) + 2300 > MAX_REPLY_BODY:
                     continue
                 data = "" if metadata_only else db.execute(
@@ -537,7 +753,9 @@ class AccountService:
                            "to_account": row["recipient"], "to_name": row["to_name"], "kind": row["kind"],
                            "body": data, "filename": row["filename"], "direction": direction,
                            "bytes": row["file_bytes"], "read": bool(row["seen"]),
-                           "created_at": row["created"]}
+                           "created_at": row["created"], "mutation_revision": row["revision"]}
+                if row["reply_to"]:
+                    message["reply_to"] = row["reply_to"]
                 approx += len(json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) + 1
                 if approx > MAX_REPLY_BODY:
                     break
@@ -545,7 +763,8 @@ class AccountService:
                 if row["kind"] == "file" and direction == "incoming":
                     db.execute("UPDATE messages SET claimed=? WHERE sender=? AND id=?",
                                (dev, row["sender"], row["id"]))
-        return {"messages": messages, "receipts": receipts, "read_receipts": read_receipts}
+        return {"messages": messages, "receipts": receipts, "read_receipts": read_receipts,
+                "message_mutation_supported": True, "account_reply_supported": True, "mutations": mutations}
 
     def _ack(self, db, body, actor, now):
         from_aid, item, direction = body.get("from_account"), body.get("id"), body.get("direction", "incoming")
@@ -573,7 +792,9 @@ class AccountService:
         if _match(item, ITEM_RE):
             row = db.execute("SELECT * FROM messages WHERE sender=? AND id=? AND expires>?",
                              (actor["account"], item, now)).fetchone()
-        if row is None or row["kind"] != "file":
+        if row is None or row["kind"] != "file" or db.execute(
+            "SELECT 1 FROM message_mutations WHERE sender=? AND id=? AND deleted=1",
+            (actor["account"], item)).fetchone():
             raise AccountError(404, "Transfer not found")
         if row["delivered"]:
             return {"status": self._status(row, now)}
@@ -587,7 +808,9 @@ class AccountService:
     def _cancel(db, body, actor):
         item = body.get("id")
         if not _match(item, ITEM_RE) or not db.execute(
-             "DELETE FROM messages WHERE sender=? AND id=? AND claimed IS NULL AND delivered=0",
+             """DELETE FROM messages WHERE sender=? AND id=? AND claimed IS NULL AND delivered=0
+                AND NOT EXISTS(SELECT 1 FROM message_mutations x WHERE x.sender=messages.sender
+                               AND x.id=messages.id AND x.deleted=1)""",
              (actor["account"], item)).rowcount:
             raise AccountError(409, "Transfer is no longer cancellable")
         return {"ok": True}
@@ -609,7 +832,7 @@ class AccountHandler(BaseHTTPRequestHandler):
             self.reply(404, {"error": "Not found"})
             return
         op = self.path[len(PREFIX):]
-        public = op in ("create", "pair/request", "pair/claim")
+        public = op in ("create", "pair/request", "pair/claim", "pair/nearby/request", "pair/nearby/claim")
         lengths = self.headers.get_all("Content-Length", [])
         auth = self.headers.get_all("Authorization", [])
         try:

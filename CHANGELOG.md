@@ -1,5 +1,14 @@
 # Nearline Chat changelog
 
+## v1.5.0
+
+- Actual-view unread tracking, jump to first unread, individual and bulk mark-read controls, private follow-up flags, conversation drafts, and full notification previews.
+- Per-chat search, replies, pins, message edits and deletion; a Room Mentions view, notification modes, moderators, and managed invites.
+- Android system share intake, profile-photo imports, per-conversation download filtering and retry, and attachment cleanup by age or size.
+- Nearby same-name phone pairing with a six-digit verification code, Saved Messages for linked accounts, and encrypted account backup and restore.
+- Persistent desktop navigation, a Shared Files scrollbar, Nearby pull refresh, temporary in-app notices, and Violet Signal, Midnight Chrome and Ink & Peach themes.
+- Read the [release notes and compatibility limits](docs/releases/v1.5.0.md).
+
 ## v1.4.0
 
 - Separate Nearby and Rooms Home pages, saved contact photos, activity-sorted previews, unread badges and persistent conversation pins.

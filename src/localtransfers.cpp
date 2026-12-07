@@ -148,7 +148,7 @@ struct LocalTransfers::Job {
     QTimer *timer = nullptr;
     Stage stage = Incoming;
     QString id, copyId, peer, operation, share, name, path, destinationRoot, destinationPath, exportTree;
-    qint64 size = -1, moved = 0, sampleStart = 0;
+    qint64 size = -1, moved = 0, sampleStart = 0, sourceModified = 0;
     QElapsedTimer sample, ui;
     int pauseSequence = 0, remotePauseSequence = 0;
     bool pausable = false, localPaused = false, remotePaused = false, pausePending = false;
@@ -260,6 +260,14 @@ bool LocalTransfers::offer(const QString &peer, const QUrl &file) {
     const auto size = prepared.value("size").toLongLong();
     if (!hub_->localTransferAvailable(peer)) return queueOffer(peer, path, name, size);
     return start(peer, "offer", {}, path, name, size);
+}
+
+bool LocalTransfers::retryIncoming(const QString &peerId, const QString &messageId) {
+    if (lookup(messageId)) return false;
+    const auto row = hub_->failedStreamedFile(peerId, messageId, false);
+    if (row.isEmpty() || hub_->didReceiveStreamedFile(peerId, messageId)) return false;
+    const auto size = row.value("_fileSize").toLongLong();
+    return start(peerId, "retry", {}, {}, row.value("name").toString(), size, true, messageId);
 }
 
 bool LocalTransfers::queueOffer(const QString &peer, const QString &source,
@@ -742,8 +750,8 @@ QVariantList LocalTransfers::tasks() const {
             : job->stage == Job::Send ? tr("Sending") : job->stage == Job::Receive ? tr("Receiving") : tr("Connecting");
         list.append(QVariantMap{{"id", job->id}, {"name", job->name}, {"size", job->size},
             {"status", status}, {"approve", wait}, {"active", true}, {"moved", moved},
-            {"peer", job->peer}, {"direct", job->operation == "offer"},
-            {"download", job->client && job->operation == "get"}, {"share", job->share},
+            {"peer", job->peer}, {"direct", job->operation == "offer" || job->operation == "retry"},
+            {"download", job->client && (job->operation == "get" || job->operation == "retry")}, {"share", job->share},
             {"streaming", streaming}, {"paused", job->paused()}, {"localPaused", job->localPaused},
             {"pauseSupported", job->pausable && streaming && job->stage != Job::Ack},
             {"canPause", job->pausable && streaming && job->stage != Job::Ack
@@ -799,12 +807,14 @@ bool LocalTransfers::start(const QString &peer, const QString &operation, const 
     job->pausable = true; // Advertised; reply confirms whether a streamed job supports it.
     job->peer = peer;
     job->id = queuedId.isEmpty() ? identity() : queuedId;
-    job->queuedOffer = !queuedId.isEmpty();
+    job->queuedOffer = operation == "offer" && !queuedId.isEmpty();
     job->operation = operation;
     job->share = item;
     job->generation = remoteGeneration_;
     job->name = name;
     job->path = path;
+    if (operation == "offer" && !isContentFile(path))
+        job->sourceModified = QFileInfo(path).lastModified().toMSecsSinceEpoch();
     job->size = size;
     job->approvedLarge = approvedLarge;
     connect(connection, &QSslSocket::encrypted, this, [this, job, item] {
@@ -817,10 +827,10 @@ bool LocalTransfers::start(const QString &peer, const QString &operation, const 
     });
     const auto status = operation == "list" ? tr("Loading shared files...") : tr("Transfer requested");
     if (operation != "offer" && peer == remotePeer_) remoteMessage_ = status;
-    if ((operation == "offer" || operation == "get")
+    if ((operation == "offer" || operation == "get" || operation == "retry")
         && !hub_->beginStreamedFile(peer, job->id, name, operation == "offer", operation == "get", size)
-        && job->queuedOffer) {
-        finish(job, tr("Could not update the offline outbox."), true);
+        && (job->queuedOffer || operation == "retry")) {
+        finish(job, tr("Could not update this transfer."), true);
         return false;
     }
     notify(status);
@@ -952,7 +962,7 @@ void LocalTransfers::reportProgress(Job *job, bool force) {
 }
 void LocalTransfers::finish(Job *job, const QString &status, bool abort, bool delivered, bool retry) {
     if (!jobs_.removeOne(job)) return;
-    if (job->operation == "offer" || job->operation == "get") {
+    if (job->operation == "offer" || job->operation == "get" || job->operation == "retry") {
         const bool outgoing = job->operation == "offer" ? job->client : !job->client;
         const auto copy = delivered ? (outgoing ? job->path : job->destinationPath) : QString();
         if (job->queuedOffer && retry && outgoing && !delivered) {
@@ -960,6 +970,21 @@ void LocalTransfers::finish(Job *job, const QString &status, bool abort, bool de
             if (!queuedOffers_.isActive()) queuedOffers_.start();
         } else retryAfter_.remove(job->id);
         hub_->finishStreamedFile(job->peer, job->id, outgoing, delivered, status, copy, retry);
+        if (outgoing && (job->operation == "offer" || job->operation == "retry")) {
+            if (delivered) {
+                retrySources_.remove(job->id);
+            } else if (retry && !job->queuedOffer && !isContentFile(job->path)
+                       && job->sourceModified > 0 && !job->path.isEmpty()) {
+                const auto now = queueClock_.elapsed();
+                for (auto it = retrySources_.begin(); it != retrySources_.end();) {
+                    if (it->deadline <= now) it = retrySources_.erase(it);
+                    else ++it;
+                }
+                if (retrySources_.size() < 48 || retrySources_.contains(job->id))
+                    retrySources_.insert(job->id, {job->peer, job->path, job->name, job->size,
+                        job->sourceModified, now + 30 * 60 * 1000});
+            }
+        }
     }
     if (job->client && job->peer == remotePeer_ &&
         (job->operation == "get" || (job->operation == "list" && job->generation == remoteGeneration_)))
@@ -1080,7 +1105,7 @@ void LocalTransfers::advance(Job *job) {
                 finish(job, tr("The owner’s device cannot open this file right now. Try again later."));
                 return;
             }
-            if (job->operation == "get" && status == "data") {
+            if ((job->operation == "get" || job->operation == "retry") && status == "data") {
                 const auto actual = dataSize(obj.value("size"));
                 if (actual != job->size || (actual > approvalLimit && !job->approvedLarge) || !beginReceive(job)) {
                     finish(job, tr("File changed or not enough space"), true); return;
@@ -1090,7 +1115,9 @@ void LocalTransfers::advance(Job *job) {
                 updatePause(job);
                 return;
             } else {
-                if (job->operation == "get" && status == "missing")
+                if (job->operation == "retry")
+                    finish(job, tr("The sender no longer has this transfer. Ask them to send the file again."));
+                else if (job->operation == "get" && status == "missing")
                     finish(job, tr("File unavailable. Reload the shared list to check what the owner still offers."));
                 else
                     finish(job, status == "declined" ? tr("Recipient declined") : tr("File unavailable"));
@@ -1114,7 +1141,7 @@ void LocalTransfers::advance(Job *job) {
                 const auto seq = obj.value("sequence").toInt();
                 const bool valid = target && target != job && target->peer == from && target->pausable
                     && (target->stage == Job::Send || target->stage == Job::Receive || target->stage == Job::Ack
-                        || (target->stage == Job::Reply && (target->operation == "offer" || target->operation == "get")))
+                        || (target->stage == Job::Reply && (target->operation == "offer" || target->operation == "get" || target->operation == "retry")))
                     && obj.value("paused").isBool() && seq > 0;
                 writeLine(socket, {{"status", valid ? "flow-ok" : "flow-failed"}});
                 finish(job, QString());
@@ -1128,6 +1155,38 @@ void LocalTransfers::advance(Job *job) {
             if (jobs_.size() > maxTransfers) {
                 writeLine(socket, {{"status", "busy"}});
                 finish(job, QString());
+                return;
+            }
+            if (job->operation == "retry") {
+                const auto record = retrySources_.value(id);
+                const auto row = hub_->failedStreamedFile(from, id, true);
+                const QFileInfo original(record.path);
+                if (record.peer != from || record.deadline <= queueClock_.elapsed()
+                    || row.isEmpty() || record.bytes != dataSize(obj.value("size"))
+                    || (record.bytes > approvalLimit && !obj.value("large").toBool())
+                    || !isRegularOriginal(record.path) || original.size() != record.bytes
+                    || original.lastModified().toMSecsSinceEpoch() != record.modified) {
+                    writeLine(socket, {{"status", "missing"}});
+                    finish(job, {});
+                    return;
+                }
+                job->source = std::make_unique<QFile>(record.path);
+                if (!job->source->open(QIODevice::ReadOnly) || job->source->size() != record.bytes
+                    || !hub_->beginStreamedFile(from, id, record.name, true, false, record.bytes)) {
+                    writeLine(socket, {{"status", "unavailable"}});
+                    finish(job, {});
+                    return;
+                }
+                job->path = record.path;
+                job->name = record.name;
+                job->size = record.bytes;
+                job->sourceModified = record.modified;
+                if (!writeLine(socket, {{"status", "data"}, {"size", QString::number(job->size)}, {"pause", job->pausable}})) {
+                    finish(job, tr("Could not start transfer"), true, false, true);
+                    return;
+                }
+                job->stage = Job::Send;
+                updatePause(job);
                 return;
             }
             if (job->operation == "list") {
@@ -1218,7 +1277,7 @@ void LocalTransfers::advance(Job *job) {
     if (downloads_.size() == 250) downloads_.removeLast();
     QVariantMap saved{{"id", job->copyId}, {"name", job->name}, {"size", job->size},
                       {"date", QDateTime::currentDateTime().toString(Qt::ISODate)}, {"root", job->destinationRoot}};
-    if (job->operation == QStringLiteral("offer") || job->operation == QStringLiteral("get")) {
+    if (job->operation == QStringLiteral("offer") || job->operation == QStringLiteral("get") || job->operation == QStringLiteral("retry")) {
         saved["transfer"] = job->id;
         saved["peer"] = job->peer;
     }

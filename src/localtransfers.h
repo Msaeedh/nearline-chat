@@ -40,6 +40,7 @@ public:
     QVariantMap externalSharePayload(const QString &id, bool pruneMissing);
     Q_INVOKABLE QVariantMap draft(const QUrl &file) const;
     Q_INVOKABLE bool offer(const QString &peerId, const QUrl &file);
+    Q_INVOKABLE bool retryIncoming(const QString &peerId, const QString &messageId);
     Q_INVOKABLE bool browse(const QString &peerId);
     Q_INVOKABLE bool addShare(const QUrl &file);
     Q_INVOKABLE bool addShares(const QList<QUrl> &files);
@@ -104,6 +105,8 @@ private:
     QElapsedTimer queueClock_;
     QHash<QString, PendingSnapshot> snapshots_;
     QHash<QString, qint64> retryAfter_;
+    struct RetrySource { QString peer, path, name; qint64 bytes, modified, deadline; };
+    QHash<QString, RetrySource> retrySources_;
     QList<Job*> jobs_;
     QVariantList shares_, remote_, downloads_, recent_;
 };

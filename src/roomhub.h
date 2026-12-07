@@ -10,6 +10,7 @@ class RoomHub final : public QObject {
     Q_OBJECT
     Q_PROPERTY(RelayClient* active READ active NOTIFY activeChanged)
     Q_PROPERTY(QVariantList roomList READ roomList NOTIFY roomListChanged)
+    Q_PROPERTY(QVariantList mentions READ mentions NOTIFY roomListChanged)
     Q_PROPERTY(bool joining READ joining NOTIFY joiningChanged)
     Q_PROPERTY(int roomCapacity READ roomCapacity CONSTANT)
     Q_PROPERTY(bool creating READ creating NOTIFY creatingChanged)
@@ -26,6 +27,10 @@ public:
 
     RelayClient *active() const;
     QVariantList roomList() const;
+    QVariantList mentions() const;
+    Q_INVOKABLE QString notificationMode(const QString &roomId) const;
+    Q_INVOKABLE void setNotificationMode(const QString &roomId, const QString &mode);
+    static bool mentionsName(const QString &text, const QString &displayName);
     int roomCapacity() const;
     bool joining() const { return !pendingJoinId_.isEmpty(); }
     bool creating() const { return createReply_ != nullptr; }
@@ -45,6 +50,8 @@ public:
     Q_INVOKABLE void refreshRooms();
     Q_INVOKABLE void restoreRooms(const QString &name);
     Q_INVOKABLE void setViewedRoom(const QString &roomId);
+    Q_INVOKABLE bool markChatRead(const QString &roomId, const QString &peerId);
+    Q_INVOKABLE void markAllChatsRead();
     Q_INVOKABLE bool leave(const QString &roomId);
     Q_INVOKABLE void leaveAll();
     void setSharedProfilePhoto(const QByteArray &jpeg);
@@ -62,6 +69,8 @@ signals:
     void inviteChanged();
     void incomingMessage(const QString &roomId, const QString &roomName, const QString &senderName,
                          const QString &kind);
+    void incomingMessageDetail(const QString &roomId, const QString &roomName, const QString &peerId,
+                               const QString &senderName, const QString &kind, const QString &body);
     void connectionChanged(const QString &roomId, const QString &roomName, const QString &state);
     void memberPresenceChanged(const QString &roomId, const QString &roomName,
                                const QString &personName, bool online);
@@ -75,9 +84,9 @@ private:
         QString name;
         QString token;
         RelayClient *client;
-        int unread = 0;
         QString lastTitle;
         bool verified = true;
+        QString notifyMode;
     };
 
     QUrl normalizedBase(const QUrl &input) const;

@@ -122,6 +122,8 @@ int main(int argc, char **argv) {
             || !beta->messages().isEmpty()) return 10;
         if (!left.activate(alphaId) || left.active() != alpha
             || alpha->messages().size() != 1 || alpha->selectedPeerName() != QStringLiteral("Mina")
+            || roomInfo(left, firstRoom).value("unread").toInt() != 1
+            || !left.markChatRead(alphaId, alpha->selectedPeerId())
             || roomInfo(left, firstRoom).value("unread").toInt() != 0) return 11;
         if (!left.join(url, firstRoom, alphaKey, QStringLiteral("Ali"))
             || left.active() != alpha || left.roomList().size() != 2 || alpha->messages().size() != 1) return 12;
@@ -151,7 +153,59 @@ int main(int argc, char **argv) {
                     && senderRows.first().toMap().value("delivery") == "accepted";
             })
             || !left.active()->messages().isEmpty() || !alpha->roomMessages().isEmpty()
+            || roomInfo(left, freshRoom).value("unread").toInt() != 1
+            || !left.active()->markVisibleRead("@room", {left.active()->roomMessages().constFirst().toMap().value("messageId").toString()})
             || roomInfo(left, freshRoom).value("unread").toInt() != 0) return 23;
+        const auto freshId = roomInfo(left, freshRoom).value("id").toString();
+        int details = 0;
+        QObject::connect(&left, &RoomHub::incomingMessageDetail, &left,
+            [&](const QString &scope, const QString &, const QString &peer, const QString &who,
+                const QString &type, const QString &body) {
+                if (scope == freshId && peer == "@room" && who == "Mina" && type == "text"
+                    && body == "Check this, @Ali!") ++details;
+            });
+        left.setNotificationMode(freshId, "mentions");
+        const int before = notifications;
+        if (!right.active()->sendRoomText("No mention; @Alice and name@Ali.example do not match.")
+            || !await([&] { return left.active()->roomMessages().size() == 2; })
+            || notifications != before || !left.mentions().isEmpty()) return 29;
+        const auto quotedId = right.active()->roomMessages().first().toMap().value("messageId").toString();
+        if (quotedId.isEmpty() || !right.active()->sendRoomReply("Check this, @Ali!", quotedId)
+            || !await([&] { return left.active()->roomMessages().size() == 3 && details == 1; })
+            || left.active()->roomMessages().last().toMap().value("replyTo") != quotedId
+            || notifications != before + 1 || left.mentions().size() != 1
+            || left.mentions().first().toMap().value("roomId") != freshId
+            || left.mentions().first().toMap().value("messageId")
+               != left.active()->roomMessages().last().toMap().value("messageId")) return 30;
+        left.setNotificationMode(freshId, "muted");
+        if (!right.active()->sendRoomText("@Ali, this must not notify.")
+            || !await([&] { return left.active()->roomMessages().size() == 4; })
+            || notifications != before + 1 || left.mentions().size() != 2) return 31;
+        if (!RoomHub::mentionsName(QString::fromUtf8("سلام @سعید!"), QString::fromUtf8("سعید"))
+            || !RoomHub::mentionsName(QStringLiteral("@New Ali hello"), QStringLiteral("New Ali"))
+            || RoomHub::mentionsName(QStringLiteral("@New Alice"), QStringLiteral("New Ali"))) return 32;
+        const auto groupRow = [&]() -> QVariantMap {
+            for (const auto &row : left.active()->roomMessages())
+                if (row.toMap().value("messageId") == quotedId) return row.toMap();
+            return {};
+        };
+        if (left.active()->mutateRoomMessage(quotedId, true, "not my message", false)
+            || !right.active()->mutateRoomMessage(quotedId, true, "Edited Room message", false)
+            || !await([&] { return groupRow().value("text") == "Edited Room message"
+                && groupRow().value("messageEdited").toBool(); })
+            || !right.active()->mutateRoomMessage(quotedId, true, {}, true)
+            || !await([&] { return groupRow().isEmpty() && left.active()->roomMessages().size() == 3; })) return 33;
+        auto *freshRight = right.active();
+        freshRight->selectPeer(peer(freshRight, "Ali"));
+        left.active()->selectPeer(peer(left.active(), "Mina"));
+        if (!freshRight->send("Private original")
+            || !await([&] { return !left.active()->messages().isEmpty() && !freshRight->messages().isEmpty()
+                && freshRight->messages().last().toMap().value("delivery") == "accepted"; })) return 34;
+        const auto privateId = freshRight->messages().last().toMap().value("messageId").toString();
+        if (privateId.isEmpty() || !freshRight->mutateRoomMessage(privateId, false, "Private edited", false)
+            || !await([&] { return left.active()->messages().last().toMap().value("text") == "Private edited"; })
+            || !freshRight->mutateRoomMessage(privateId, false, {}, true)
+            || !await([&] { return left.active()->messages().isEmpty() && freshRight->messages().isEmpty(); })) return 35;
         left.setDisplayName(QStringLiteral("New Ali"));
         if (!await([&] { return !peer(right.active(), QStringLiteral("New Ali")).isEmpty(); })
             || alpha->displayName() != QStringLiteral("New Ali")) return 17;

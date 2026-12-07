@@ -294,6 +294,77 @@ int main(int argc, char **argv) {
     CHECK(until([&] { return !newest(bFiles).isEmpty() && transferRow(a, uploadId).value("delivery") == "sent"; }, 20000));
     CHECK(transferRow(b, uploadId).value("delivery") == "received");
     CHECK(hash == digest(bFiles.copyUrl(newest(bFiles).value("id").toString())));
+    // A real failed incoming download can be retried from its original
+    // conversation after the destination is available again. Identity stays
+    // the same, unrelated chats cannot retry it, and two taps make one copy.
+    const auto unavailable = root.filePath("temporarily-unavailable");
+    CHECK(QDir().mkpath(unavailable));
+    CHECK(bFiles.setDownloadsFolder(QUrl::fromLocalFile(unavailable)));
+    CHECK(QDir(root.path()).rmdir("temporarily-unavailable"));
+    const auto downloadsBeforeRetry = bFiles.downloads().size();
+    CHECK(until([&] { return a.localTransferAvailable(bob) && b.localTransferAvailable(alice); }));
+    CHECK(aFiles.offer(bob, temporary));
+    QString recoverableId;
+    CHECK(until([&] {
+        for (const auto &item : b.messages()) {
+            const auto row = item.toMap();
+            if (row.value("name") == "temporary.txt" && row.value("delivery") == "failed"
+                && !row.value("sharedFile").toBool()) {
+                recoverableId = row.value("messageId").toString();
+                return transferRow(a, recoverableId).value("delivery") == "failed";
+            }
+        }
+        return false;
+    }));
+    CHECK(!recoverableId.isEmpty() && bFiles.downloads().size() == downloadsBeforeRetry);
+    CHECK(!bFiles.retryIncoming(bob, recoverableId));
+    CHECK(QDir().mkpath(unavailable));
+    CHECK(until([&] { return b.localTransferAvailable(alice); }));
+    CHECK(bFiles.retryIncoming(alice, recoverableId));
+    CHECK(!bFiles.retryIncoming(alice, recoverableId));
+    CHECK(until([&] {
+        return transferRow(b, recoverableId).value("delivery") == "received"
+            && transferRow(a, recoverableId).value("delivery") == "sent";
+    }));
+    CHECK(bFiles.downloads().size() == downloadsBeforeRetry + 1);
+    CHECK(newest(bFiles).value("transfer") == recoverableId);
+    CHECK(digest(temporary) == digest(bFiles.copyUrl(newest(bFiles).value("id").toString())));
+    CHECK(!bFiles.retryIncoming(alice, recoverableId));
+
+    const auto unavailableAgain = root.filePath("temporarily-unavailable-again");
+    CHECK(QDir().mkpath(unavailableAgain));
+    CHECK(bFiles.setDownloadsFolder(QUrl::fromLocalFile(unavailableAgain)));
+    CHECK(QDir(root.path()).rmdir("temporarily-unavailable-again"));
+    const auto changes = QUrl::fromLocalFile(root.filePath("changes-after-offer.txt"));
+    {
+        QFile f(changes.toLocalFile());
+        CHECK(f.open(QIODevice::WriteOnly) && f.write("original") == 8);
+    }
+    CHECK(aFiles.offer(bob, changes));
+    QString rejectedRetryId;
+    CHECK(until([&] {
+        for (const auto &item : b.messages()) {
+            const auto row = item.toMap();
+            if (row.value("name") != "changes-after-offer.txt" || row.value("delivery") != "failed") continue;
+            rejectedRetryId = row.value("messageId").toString();
+            return transferRow(a, rejectedRetryId).value("delivery") == "failed";
+        }
+        return false;
+    }));
+    {
+        QFile f(changes.toLocalFile());
+        CHECK(f.open(QIODevice::Append) && f.write(" replaced") == 9);
+    }
+    CHECK(QDir().mkpath(unavailableAgain));
+    CHECK(bFiles.retryIncoming(alice, rejectedRetryId));
+    CHECK(until([&] {
+        const auto row = transferRow(b, rejectedRetryId);
+        return row.value("delivery") == "failed"
+            && row.value("transferResult").toString().contains("Ask them to send the file again.");
+    }));
+    CHECK(bFiles.downloads().size() == downloadsBeforeRetry + 1);
+    CHECK(transferRow(a, rejectedRetryId).value("delivery") == "failed");
+
     a.setActive(false);
     CHECK(until([&] { return !b.localTransferAvailable(alice); }));
     CHECK(!bFiles.download(alice, cachedBig, true));

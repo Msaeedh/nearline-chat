@@ -9,11 +9,16 @@ Popup {
     required property var app
     required property var account
     objectName: "accountSheet"
-    anchors.centerIn: Overlay.overlay
-    width: Math.min(720, Math.max(292, app.width - 18))
-    height: Math.min(790, Math.max(240, app.height - 24 - (app.keyboardLift || 0)))
+    property Item desktopDock
+    readonly property bool docked: !!desktopDock && inChat
+    readonly property alias toastViewport: timeline
+    parent: docked ? desktopDock : Overlay.overlay
+    x: docked ? 0 : (app.width - width) / 2
+    y: docked ? 0 : Math.max(0, (app.height - (app.keyboardLift || 0) - height) / 2)
+    width: docked ? desktopDock.width : Math.min(720, Math.max(292, app.width - 18))
+    height: docked ? desktopDock.height : Math.min(790, Math.max(240, app.height - 24 - (app.keyboardLift || 0)))
     padding: width < 400 ? 8 : 13
-    modal: true
+    modal: !docked
     focus: true
     closePolicy: Popup.CloseOnEscape
     font.family: app.font.family
@@ -29,6 +34,7 @@ Popup {
     property int page: 0
     property bool showId: false
     property bool selectingContacts: false
+    property bool savedFromContacts: false
     property var selectedContacts: []
     readonly property var sortedContacts: app.sortedChats(account.contacts || [], "account:")
     function chooseContact(key) {
@@ -46,10 +52,37 @@ Popup {
         if (selectedContacts.length !== 1) return
         app.moveChatPin(selectedContacts[0], sortedContacts.map(peer => "account:" + peer.account_id), direction)
     }
+    readonly property string draftKey: opened && inChat ? "account:" + account.selectedAccount : ""
+    property bool loadingDraft: false
+    onDraftKeyChanged: {
+        if (!composer) return
+        loadingDraft = true
+        composer.text = draftKey.length ? app.chatState(draftKey).draft || "" : ""
+        loadingDraft = false
+        app.enterConversationState(draftKey)
+    }
+    readonly property var timelineRows: (account.messages || []).map(row => Object.assign({}, row, {
+        messageId: row.direction + ":" + row.id,
+        homeUnread: row.direction === "incoming" && !row.read
+    }))
     property bool ownsVoice: false
     property bool autoSendVoice: false
     property string voiceTarget: ""
     property string notice: ""
+    property string linkedQuoteContext: ""
+    property var linkedQuoteMessage: null
+    readonly property var activeLinkedQuote: linkedQuoteContext === account.selectedAccount ? linkedQuoteMessage : null
+    function chooseLinkedQuote(row) {
+        if (!inChat || !row.id) return
+        linkedQuoteContext = account.selectedAccount
+        linkedQuoteMessage = row
+        composer.forceActiveFocus()
+    }
+    function clearLinkedQuote() {
+        linkedQuoteContext = ""
+        linkedQuoteMessage = null
+    }
+
     property string deviceTarget: ""
     property bool pickingFile: false
     property string pickDestination: ""
@@ -67,6 +100,24 @@ Popup {
 
     function openMyDevices() { page = account.authenticated ? 1 : 0; open() }
     function openContacts() { page = account.authenticated ? 2 : 0; open() }
+    function openNearbyPairing() {
+        openMyDevices()
+        if (account.authenticated) {
+            pairNearby.candidate = null
+            pairNearby.pinText = ""
+            pairNearby.open()
+        }
+    }
+    function openSavedMessages() {
+        savedFromContacts = page === 2
+        resetSelection()
+        account.selectAccount(account.accountId)
+        page = 2
+    }
+    readonly property bool shouldShowNearbyInvitation: app.handheld && app.active
+        && (account.nearbyPairingState === "invited" || account.nearbyPairingState === "display-code")
+    onShouldShowNearbyInvitationChanged: if (shouldShowNearbyInvitation && !pairNearby.opened) pairNearby.open()
+
     function cancelVoice() {
         autoSendVoice = false
         voiceDeadline.stop()
@@ -76,12 +127,12 @@ Popup {
         voiceTarget = ""
     }
     function resetSelection() {
+        clearLinkedQuote()
         cancelVoice()
         outgoingFile = null
         deviceTarget = ""
         pickDestination = ""
         pickingFile = false
-        composer.clear()
         selectingContacts = false
         selectedContacts = []
         Qt.inputMethod.hide()
@@ -90,7 +141,7 @@ Popup {
         const devices = ownConversation
         resetSelection()
         account.selectAccount("")
-        page = devices ? 1 : 2
+        page = devices && !savedFromContacts ? 1 : 2
     }
     function deviceDescription(device) {
         const type = device.device_type === "phone" || device.device_type === "mobile" ? qsTr("Phone") : qsTr("Computer")
@@ -139,6 +190,46 @@ Popup {
             filesPicker.open()
         }
     }
+    function stageIncomingText(target, plain) {
+        if (!account.authenticated || !plain.length
+                || !(account.contacts || []).some(contact => contact.account_id === target))
+            return false
+        if (composer.text.length) {
+            notice = qsTr("Finish your current linked-chat draft first.")
+            return false
+        }
+        if (!account.selectAccount(target)) return false
+        page = 2
+        if (!opened) open()
+        if (composer.text.length) {
+            notice = qsTr("This chat has a draft. Send or clear it first.")
+            return false
+        }
+        composer.text = plain
+        return true
+    }
+
+    function stageIncomingFiles(target, urls) {
+        if (!account.authenticated || !urls.length || urls.length > 10
+                || !(account.contacts || []).some(contact => contact.account_id === target))
+            return false
+        // Check before switching to avoid displaying an empty attachment draft.
+        const payloads = []
+        for (const url of urls) {
+            const payload = attachments.prepareFileWithLimit(url, maxFile)
+            if (!payload.kind) {
+                notice = qsTr("Choose readable files up to 4 MiB each.")
+                return false
+            }
+            payloads.push(payload)
+        }
+        if (!account.selectAccount(target)) return false
+        page = 2
+        if (!opened) open()
+        outgoingFile = {payloads: payloads, id: target, device: false}
+        return true
+    }
+
     function finishFile(urls, error) {
         if (!pickingFile) return
         pickingFile = false
@@ -196,15 +287,18 @@ Popup {
             attachments.stopRecording()
         } else if (haveVoice) {
             sendVoice()
-        } else if (account.sendText(account.selectedAccount, composer.text.trim())) {
-            composer.clear()
+        } else {
+            const text = composer.text.trim()
+            const sent = activeLinkedQuote
+                ? account.sendReply(account.selectedAccount, text, activeLinkedQuote.id)
+                : account.sendText(account.selectedAccount, text)
+            if (sent) {
+                composer.clear()
+                clearLinkedQuote()
+            }
         }
     }
 
-    onInChatChanged: if (inChat) {
-        timeline.keepEnd = true
-        Qt.callLater(timeline.positionViewAtEnd)
-    }
     onAboutToShow: {
         if (!account.authenticated) page = 0
         serviceInput.text = account.serviceUrl || ""
@@ -240,13 +334,6 @@ Popup {
         }
     }
     Timer {
-        interval: 450
-        running: sheet.opened && sheet.inChat && sheet.app.active && timeline.atYEnd && !timeline.moving
-                 && !linkedFiles.opened && !contactDetails.opened
-                 && (sheet.account.messages || []).some(row => row.direction === "incoming" && !row.read)
-        onTriggered: sheet.account.markRead(sheet.account.selectedAccount)
-    }
-    Timer {
         id: voiceDeadline
         interval: 6000
         onTriggered: sheet.autoSendVoice = false
@@ -277,6 +364,12 @@ Popup {
         background: Rectangle { radius: 13; color: sheet.app.raised; border.color: sheet.app.divider }
         contentItem: ListView {
             clip: true
+            header: Action {
+                width: ListView.view.width
+                text: sheet.app.chatState(sheet.draftKey).muted ? qsTr("Unmute notifications") : qsTr("Mute notifications")
+                enabled: sheet.draftKey.length > 0
+                onClicked: sheet.app.toggleMute(sheet.draftKey)
+            }
             model: (sheet.account.contactDetails || {}).devices || []
             spacing: 6
             ScrollBar.vertical: ScrollBar {}
@@ -317,7 +410,9 @@ Popup {
         contentItem: Label {
             text: confirmAccess.deviceId.length
                 ? qsTr("Remove %1 from your account? It will no longer receive new messages or files.").arg(confirmAccess.displayName)
-                : qsTr("Sign out of this device? To sign in again you will need another linked device to approve it.")
+                : sheet.app.handheld
+                    ? qsTr("Sign out and unlink this device? Other linked devices will stay signed in. To sign in again you need another linked device.")
+                    : qsTr("Sign out of this computer? To sign in again you need another linked device.")
             color: sheet.app.ink
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
@@ -325,14 +420,159 @@ Popup {
         background: Rectangle { radius: 13; color: sheet.app.raised; border.color: sheet.app.divider }
         onAccepted: {
             if (deviceId.length) sheet.account.revokeDevice(deviceId)
+            else if (sheet.app.handheld) sheet.account.signOutCurrentDevice()
             else sheet.account.signOut()
+        }
+    }
+
+    Dialog {
+        id: pairNearby
+        objectName: "nearbyAccountPairing"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(480, sheet.app.width - 22)
+        height: Math.min(530, sheet.app.height - 30 - (sheet.app.keyboardLift || 0))
+        modal: true
+        focus: true
+        closePolicy: Popup.NoAutoClose
+        title: qsTr("Link a Nearby device")
+        property var candidate: null
+        property alias pinText: enteredPin.text
+        readonly property string stage: sheet.account.nearbyPairingState || ""
+        readonly property var phones: (lanMesh.peers || []).filter(p => p.online && p.canPairNearby && p.deviceType === "mobile")
+        onClosed: { pinText = ""; candidate = null }
+        onStageChanged: if (!stage) { pinText = ""; candidate = null }
+        background: Rectangle { radius: 13; color: sheet.app.sidebar; border.color: sheet.app.divider }
+        contentItem: ScrollView {
+            id: pairScroll
+            clip: true
+            contentWidth: availableWidth
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            ColumnLayout {
+                width: pairScroll.availableWidth
+                spacing: 8
+                Muted {
+                    visible: !sheet.app.handheld && !pairNearby.stage && !pairNearby.candidate
+                    Layout.fillWidth: true
+                    text: qsTr("Choose your phone. Open Nearline on it and use the exact same profile name on both devices.")
+                }
+                Muted {
+                    visible: !sheet.app.handheld && !pairNearby.stage && !pairNearby.candidate && !pairNearby.phones.length
+                    Layout.fillWidth: true
+                    text: qsTr("No compatible, securely reachable phone found.")
+                }
+                Repeater {
+                    model: !sheet.app.handheld && !pairNearby.stage && !pairNearby.candidate ? pairNearby.phones : []
+                    delegate: Action {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        text: [modelData.verifiedPairingName, qsTr("Phone"), modelData.appVersion, modelData.lanAddress].filter(Boolean).join(" · ")
+                        onClicked: pairNearby.candidate = modelData
+                    }
+                }
+                Caption {
+                    visible: !!pairNearby.candidate && !pairNearby.stage
+                    Layout.fillWidth: true
+                    text: qsTr("Are you sure you want to add this phone to this computer's account?")
+                }
+                Muted {
+                    visible: !!pairNearby.candidate && !pairNearby.stage
+                    Layout.fillWidth: true
+                    text: pairNearby.candidate ? [pairNearby.candidate.verifiedPairingName, pairNearby.candidate.appVersion, pairNearby.candidate.lanAddress].filter(Boolean).join(" · ") : ""
+                }
+                Muted {
+                    visible: !!pairNearby.candidate && !pairNearby.stage && (pairNearby.candidate.verifiedPairingName !== lanMesh.displayName || sheet.account.name !== lanMesh.displayName)
+                    Layout.fillWidth: true
+                    text: qsTr("Names do not match. Make the Nearby display names and the computer's account name identical, then reopen pairing.")
+                }
+                Action {
+                    visible: !!pairNearby.candidate && !pairNearby.stage
+                    enabled: visible && !sheet.account.busy && pairNearby.candidate.verifiedPairingName === lanMesh.displayName && sheet.account.name === lanMesh.displayName
+                    text: qsTr("Yes, add this phone")
+                    onClicked: sheet.account.startNearbyPairing(pairNearby.candidate.id)
+                }
+                Muted {
+                    visible: pairNearby.stage === "starting" || pairNearby.stage === "sending" || pairNearby.stage === "registering"
+                    Layout.fillWidth: true
+                    text: qsTr("Preparing a secure pairing request…")
+                }
+                Caption {
+                    visible: pairNearby.stage === "invited"
+                    Layout.fillWidth: true
+                    text: qsTr("Is this your computer?")
+                }
+                Muted {
+                    visible: pairNearby.stage === "invited"
+                    Layout.fillWidth: true
+                    text: qsTr("Join the account from %1 (%2) on %3. Continue only if you recognize that computer and trust this HTTPS account server.")
+                        .arg(sheet.account.nearbyPairingInfo.name || "").arg(sheet.account.nearbyPairingInfo.address || "")
+                        .arg(sheet.account.nearbyPairingInfo.service || "")
+                }
+                Muted {
+                    visible: pairNearby.stage === "invited" && !!sheet.account.nearbyPairingInfo.serviceConflict
+                    Layout.fillWidth: true
+                    text: qsTr("This phone uses a different account server. Change it in account settings yourself, then ask for another invitation.")
+                }
+                Action {
+                    visible: pairNearby.stage === "invited"
+                    enabled: !sheet.account.busy && !sheet.account.nearbyPairingInfo.serviceConflict
+                    text: qsTr("Accept and show code")
+                    onClicked: sheet.account.acceptNearbyPairing()
+                }
+                Caption {
+                    visible: pairNearby.stage === "display-code"
+                    Layout.fillWidth: true
+                    text: qsTr("Enter this six-digit code only on your computer.")
+                }
+                Field {
+                    visible: pairNearby.stage === "display-code"
+                    Layout.fillWidth: true
+                    readOnly: true
+                    selectByMouse: false
+                    font.pixelSize: 24
+                    text: sheet.account.nearbyPairingCode || ""
+                    Accessible.name: qsTr("Nearby pairing verification code")
+                }
+                Muted {
+                    visible: pairNearby.stage === "awaiting-code"
+                    Layout.fillWidth: true
+                    text: qsTr("Accept the invitation on the phone first. The code is shown there and expires shortly.")
+                }
+                Field {
+                    id: enteredPin
+                    visible: pairNearby.stage === "awaiting-code"
+                    Layout.fillWidth: true
+                    maximumLength: 6
+                    validator: RegularExpressionValidator { regularExpression: /[0-9]{0,6}/ }
+                    inputMethodHints: Qt.ImhDigitsOnly | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+                    placeholderText: qsTr("Six-digit code")
+                    onAccepted: if (text.length === 6) sheet.account.verifyNearbyPairing(text)
+                }
+                Action {
+                    visible: pairNearby.stage === "awaiting-code"
+                    enabled: !sheet.account.busy && enteredPin.text.length === 6
+                    text: qsTr("Verify and link")
+                    onClicked: sheet.account.verifyNearbyPairing(enteredPin.text)
+                }
+                Muted {
+                    Layout.fillWidth: true
+                    visible: !!sheet.account.statusText
+                    text: sheet.account.statusText || ""
+                }
+                Action {
+                    Layout.alignment: Qt.AlignRight
+                    enabled: !sheet.account.busy
+                    text: pairNearby.stage ? qsTr("Cancel pairing") : qsTr("Done")
+                    onClicked: { sheet.account.cancelNearbyPairing(); pairNearby.close() }
+                }
+            }
         }
     }
 
     background: Rectangle {
         color: sheet.app.sidebar
         border.color: sheet.app.divider
-        radius: 16
+        radius: sheet.docked ? 0 : 16
     }
     component Caption: Label {
         color: sheet.app.ink
@@ -416,6 +656,43 @@ Popup {
     }
     component Divider: Rectangle { color: sheet.app.divider; implicitHeight: 1 }
 
+    ReactionPicker {
+        id: accountMessageMenu
+        app: sheet.app
+        contextKey: sheet.inChat ? "account:" + sheet.account.selectedAccount : ""
+        messages: (sheet.account.messages || []).map(row => Object.assign({}, row, {
+            outgoing: row.direction === "outgoing", delivery: row.status === "seen" ? "read" : row.status
+        }))
+        reactionAvailable: false
+        blockedReason: ""
+        submitReaction: () => false
+        copyText: text => notices.copyText(text)
+        replyToMessage: sheet.account.accountReplySupported && typeof sheet.account.sendReply === "function"
+            ? row => sheet.chooseLinkedQuote(row) : null
+        saveAttachment: row => {
+            const payload = sheet.account.receivedPayload(row.id)
+            if (payload.kind) sheet.app.saveAttachment(payload)
+            else sheet.notice = qsTr("This attachment is not available yet.")
+        }
+        setPinned: (id, value) => sheet.account.setMessagePinnedHere(id, value)
+        deleteHere: id => sheet.account.hideMessageHere(id)
+        editForEveryone: sheet.account.messageMutationSupported ? (id, text) => sheet.account.editMessageForEveryone(id, text) : null
+        deleteForEveryone: sheet.account.messageMutationSupported ? id => sheet.account.deleteMessageForEveryone(id) : null
+    }
+    ConversationBrowser {
+        id: accountPins
+        app: sheet.app
+        mode: "pins"
+        rows: (sheet.account.messages || []).filter(row => row.pinnedLocal)
+        onChosen: row => sheet.app.jumpConversationMessage(timeline, sheet.account.messages, row.id)
+    }
+    ConversationBrowser {
+        id: accountSearch
+        objectName: "linkedConversationSearch"
+        app: sheet.app
+        rows: sheet.account.messages || []
+        onChosen: row => sheet.app.jumpConversationMessage(timeline, sheet.account.messages, row.id)
+    }
     contentItem: ColumnLayout {
         LayoutMirroring.enabled: !!sheet.app.rtl
         LayoutMirroring.childrenInherit: true
@@ -432,13 +709,31 @@ Popup {
                 Layout.fillWidth: true
                 maximumLineCount: 1
                 elide: Text.ElideRight
-                text: sheet.inChat ? (sheet.ownConversation ? qsTr("My device transfers") : sheet.contact.name) : qsTr("Nearline account")
+                text: sheet.inChat ? (sheet.ownConversation ? qsTr("Saved messages") : sheet.contact.name) : qsTr("Nearline account")
             }
             Icon {
                 glyph: "menu"
                 visible: sheet.inChat && !sheet.ownConversation
                 Accessible.name: qsTr("Contact devices")
                 onClicked: contactDetails.open()
+            }
+            Icon {
+                objectName: "accountSearchMessages"
+                visible: sheet.inChat
+                glyph: "menu"
+                Accessible.name: qsTr("Search in chat")
+                ToolTip.visible: hovered
+                ToolTip.text: Accessible.name
+                onClicked: accountSearch.open()
+            }
+            Icon {
+                objectName: "accountPinnedMessages"
+                visible: sheet.inChat
+                glyph: "menu"
+                Accessible.name: qsTr("Pinned messages")
+                ToolTip.visible: hovered
+                ToolTip.text: Accessible.name
+                onClicked: accountPins.open()
             }
             Icon {
                 objectName: "accountConversationFiles"
@@ -511,6 +806,12 @@ Popup {
                             if (sheet.account.configure(serviceInput.text.trim()))
                                 serviceInput.text = sheet.account.serviceUrl
                         }
+                    }
+                    Action {
+                        visible: sheet.account.state === "revoked"
+                        enabled: !sheet.account.busy
+                        text: qsTr("Clear this device's old sign-in")
+                        onClicked: sheet.account.signOut()
                     }
                     Title { Layout.fillWidth: true; visible: !sheet.account.authenticated; text: qsTr("Choose how to start") }
                     Field {
@@ -669,12 +970,8 @@ Popup {
                     }
                     Action {
                         Layout.fillWidth: true
-                        text: qsTr("My device transfers")
-                        onClicked: {
-                            sheet.resetSelection()
-                            sheet.account.selectAccount(sheet.account.accountId)
-                            sheet.page = 2
-                        }
+                        text: qsTr("Saved messages")
+                        onClicked: sheet.openSavedMessages()
                     }
                     Repeater {
                         model: sheet.account.devices || []
@@ -730,6 +1027,12 @@ Popup {
                     }
                     Title { Layout.fillWidth: true; text: qsTr("Link another device") }
                     Action {
+                        visible: !sheet.app.handheld
+                        enabled: !sheet.account.busy
+                        text: qsTr("Add a Nearby device")
+                        onClicked: sheet.openNearbyPairing()
+                    }
+                    Action {
                         objectName: "accountStartPairingButton"
                         visible: !sheet.account.pairCode
                         enabled: !sheet.account.busy
@@ -769,6 +1072,11 @@ Popup {
 
             ColumnLayout {
                 spacing: 6
+                Action {
+                    Layout.fillWidth: true
+                    text: qsTr("Saved messages")
+                    onClicked: sheet.openSavedMessages()
+                }
                 RowLayout {
                     Layout.fillWidth: true
                     Field {
@@ -802,6 +1110,14 @@ Popup {
                     Action { visible: sheet.selectingContacts; enabled: sheet.selectedContacts.length === 1; text: "↓"; Accessible.name: qsTr("Move selected pin down"); onClicked: sheet.moveContactPin(1) }
                     Item { Layout.fillWidth: true }
                 }
+                Flow {
+                    Layout.fillWidth: true
+                    visible: sheet.selectingContacts
+                    spacing: 4
+                    Action { text: qsTr("Select all"); onClicked: sheet.selectedContacts = sheet.sortedContacts.map(peer => "account:" + peer.account_id) }
+                    Action { text: qsTr("Mark as read"); enabled: sheet.selectedContacts.length > 0; onClicked: { sheet.app.markChatsRead(sheet.selectedContacts); sheet.selectedContacts = [] } }
+                    Action { text: qsTr("Mark as unread"); enabled: sheet.selectedContacts.length > 0; onClicked: { for (const key of sheet.selectedContacts) sheet.app.flagUnread(key); sheet.selectedContacts = [] } }
+                }
                 ListView {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
@@ -824,6 +1140,12 @@ Popup {
                                 sheet.resetSelection()
                                 sheet.account.selectAccount(modelData.account_id)
                             }
+                        }
+                        TapHandler { acceptedButtons: Qt.RightButton; onTapped: linkedContactMenu.popup() }
+                        Menu {
+                            id: linkedContactMenu
+                            MenuItem { text: qsTr("Mark as read"); onTriggered: sheet.app.markChatsRead([contactRow.chatKey]) }
+                            MenuItem { text: qsTr("Mark as unread"); onTriggered: sheet.app.flagUnread(contactRow.chatKey) }
                         }
                         contentItem: RowLayout {
                             spacing: 8
@@ -848,12 +1170,13 @@ Popup {
                                 }
                                 Muted {
                                     Layout.fillWidth: true
-                                    text: sheet.app.previewChat(contactRow.modelData)
+                                    text: sheet.app.previewConversation(contactRow.modelData, contactRow.chatKey)
                                     visible: text.length > 0
                                     maximumLineCount: 1
                                     elide: Text.ElideRight
                                 }
                             }
+                            Muted { visible: !!sheet.app.chatState(contactRow.chatKey).unread; text: "●"; color: sheet.app.accent; Accessible.name: qsTr("Marked unread") }
                             Muted { visible: contactRow.pinned; text: "◆"; color: sheet.app.accent; Accessible.ignored: true }
                             Rectangle {
                                 visible: contactRow.modelData.unread > 0
@@ -880,55 +1203,104 @@ Popup {
                 Muted {
                     visible: sheet.ownConversation
                     Layout.fillWidth: true
-                    text: qsTr("Files sent between your linked devices appear here. Choose a device from My devices to start a transfer.")
+                    text: qsTr("Save notes, links, or files to this account. To send a file only to a particular device, choose that device under My devices.")
                 }
-                ListView {
-                    id: timeline
-                    objectName: "accountChatMessages"
+                Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
+                    ChatHistoryScroll {
+                        id: linkedHistoryScroll
+                        history: timeline
+                        conversation: sheet.draftKey
+                        rows: sheet.timelineRows
+                        base: sheet.app.raised
+                        ink: sheet.app.accent
+                        stroke: sheet.app.divider
+                        focusColor: sheet.app.accent
+                        onReadBatch: (targetConversation, ids) => {
+                            if (targetConversation === sheet.draftKey && sheet.inChat)
+                                sheet.account.markVisibleRead(sheet.account.selectedAccount, ids)
+                        }
+                    }
+                    ListView {
+                    id: timeline
+                    objectName: "accountChatMessages"
+                    anchors.fill: parent
                     clip: true
                     spacing: 3
-                    model: sheet.account.messages || []
-                    property bool keepEnd: true
-                    onMovementEnded: keepEnd = atYEnd
-                    onCountChanged: if (keepEnd) Qt.callLater(positionViewAtEnd)
+                    bottomMargin: 42
+                    boundsBehavior: Flickable.StopAtBounds
+                    model: linkedHistoryScroll.displayedRows
                     ScrollBar.vertical: ScrollBar {}
                     delegate: Item {
                         id: message
                         required property var modelData
                         width: ListView.view.width
-                        height: bubble.height
+                        height: bubble.height + linkedDivider.height
+                        UnreadDivider {
+                            id: linkedDivider
+                            width: parent.width
+                            ink: sheet.app.accent
+                            visible: linkedHistoryScroll.unreadBoundary.length > 0
+                                && linkedHistoryScroll.unreadBoundary === message.modelData.messageId
+                        }
+                        ChatReadTracker {
+                            viewport: timeline
+                            row: message
+                            messageId: message.modelData.messageId || ""
+                            leadingInset: linkedDivider.height
+                            eligible: sheet.opened && sheet.inChat && sheet.app.active && !message.outgoing
+                                && !message.modelData.read && !linkedFiles.opened && !contactDetails.opened
+                                && !confirmAccess.opened && !linkedHistoryScroll.positioning
+                            onViewed: linkedHistoryScroll.reportViewed(message.modelData.id)
+                        }
                         readonly property bool outgoing: modelData.direction ? modelData.direction === "outgoing" : modelData.from_account === sheet.account.accountId
                         readonly property string currentStatus: modelData.status || ""
                         readonly property bool attachMessage: modelData.kind === "file" || modelData.kind === "voice"
                         Rectangle {
                             id: bubble
+                            anchors.top: linkedDivider.bottom
                             anchors.right: message.outgoing ? parent.right : undefined
                             anchors.left: message.outgoing ? undefined : parent.left
                             width: Math.min(message.width, Math.max(110, rows.implicitWidth + 18))
                             height: rows.implicitHeight + 10
                             color: message.outgoing ? sheet.app.tone : sheet.app.raised
                             radius: 11
+                            MessageMenuTrigger {
+                                anchors.fill: parent
+                                z: 2
+                                messageId: message.modelData.id
+                                focusColor: sheet.app.accent
+                                onMenuRequested: (id, pos) => accountMessageMenu.openFor(id, pos)
+                            }
                             ColumnLayout {
                                 id: rows
                                 anchors.fill: parent
                                 anchors.margins: 5
                                 spacing: 1
+                                ReplyQuote {
+                                    Layout.fillWidth: true
+                                    visible: !!message.modelData.reply_to
+                                    app: sheet.app
+                                    message: visible ? (sheet.account.messages || []).find(row => row.id === message.modelData.reply_to) || null : null
+                                    onNavigate: sheet.app.jumpConversationMessage(timeline, sheet.account.messages, message.modelData.reply_to)
+                                }
                                 Caption {
                                     Layout.fillWidth: true
                                     text: message.attachMessage ? message.modelData.filename || qsTr("Attachment") : message.modelData.text || ""
                                 }
                                 Muted {
                                     Layout.fillWidth: true
-                                    text: [sheet.formatBytes(message.modelData.size), sheet.displayTime(message.modelData.created_at), message.outgoing ? sheet.messageStatus(message.currentStatus) : ""].filter(Boolean).join(" · ")
+                                    text: [sheet.formatBytes(message.modelData.size), sheet.displayTime(message.modelData.created_at),
+                                           message.outgoing ? sheet.messageStatus(message.currentStatus) : "",
+                                           message.modelData.messageEdited ? qsTr("Edited") : ""].filter(Boolean).join(" · ")
                                 }
                                 RowLayout {
                                     Layout.fillWidth: true
-                                    visible: (message.attachMessage && !message.outgoing)
+                                    visible: (message.attachMessage && (!message.outgoing || sheet.ownConversation))
                                         || (message.outgoing && (message.currentStatus === "failed" || message.currentStatus === "timeout"))
                                     Action {
-                                        visible: message.attachMessage && !message.outgoing
+                                        visible: message.attachMessage && (!message.outgoing || sheet.ownConversation)
                                         text: message.modelData.kind === "voice" ? qsTr("Play") : qsTr("Open")
                                         onClicked: {
                                             const payload = sheet.account.receivedPayload(message.modelData.id)
@@ -938,7 +1310,7 @@ Popup {
                                         }
                                     }
                                     Action {
-                                        visible: message.attachMessage && !message.outgoing
+                                        visible: message.attachMessage && (!message.outgoing || sheet.ownConversation)
                                         text: qsTr("Save as")
                                         onClicked: {
                                             const payload = sheet.account.receivedPayload(message.modelData.id)
@@ -955,6 +1327,7 @@ Popup {
                                 }
                             }
                         }
+                    }
                     }
                 }
                 ListView {
@@ -996,11 +1369,28 @@ Popup {
                     text: attachments.recording ? qsTr("Recording · %1 s").arg(attachments.recordingSeconds) : attachments.statusText
                 }
                 RowLayout {
-                    visible: !sheet.ownConversation
+                    visible: !!sheet.activeLinkedQuote
+                    Layout.fillWidth: true
+                    ReplyQuote {
+                        Layout.fillWidth: true
+                        app: sheet.app
+                        message: sheet.activeLinkedQuote
+                        onNavigate: if (sheet.activeLinkedQuote)
+                            sheet.app.jumpConversationMessage(timeline, sheet.account.messages, sheet.activeLinkedQuote.id)
+                    }
+                    Icon {
+                        glyph: "close"
+                        Accessible.name: qsTr("Cancel reply")
+                        onClicked: sheet.clearLinkedQuote()
+                    }
+                }
+                RowLayout {
                     Layout.fillWidth: true
                     spacing: 2
                     Field {
                         id: composer
+                        onTextChanged: if (!sheet.loadingDraft && sheet.draftKey.length)
+                            preferences.saveConversationDraft(sheet.draftKey, text)
                         objectName: "accountMessageInput"
                         Layout.fillWidth: true
                         enabled: !sheet.ownsVoice && !sheet.outgoingFile

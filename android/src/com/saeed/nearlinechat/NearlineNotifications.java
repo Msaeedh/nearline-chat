@@ -14,6 +14,7 @@ import android.media.RingtoneManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.service.notification.StatusBarNotification;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -58,12 +59,25 @@ public final class NearlineNotifications {
                 == PackageManager.PERMISSION_GRANTED);
     }
 
-    public static void post(Context context, String kind, String room) {
+    public static void post(Context context, String kind, String room, String title, String preview, String key) {
         Context app = context.getApplicationContext();
-        MAIN.post(() -> postOnMain(app, kind, room));
+        MAIN.post(() -> postOnMain(app, kind, room, title, preview, key));
     }
 
-    private static void postOnMain(Context context, String kind, String room) {
+    public static void dismissMessage(Context context, String key) {
+        if (key == null || key.isEmpty()) return;
+        Context app = context.getApplicationContext();
+        MAIN.post(() -> {
+            NotificationManager manager = app.getSystemService(NotificationManager.class);
+            if (manager == null) return;
+            for (StatusBarNotification notification : manager.getActiveNotifications()) {
+                if (key.equals(notification.getTag())) manager.cancel(key, notification.getId());
+            }
+        });
+    }
+
+    private static void postOnMain(Context context, String kind, String room,
+                                   String title, String preview, String key) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null || !canNotify(context)) return;
 
@@ -110,13 +124,15 @@ public final class NearlineNotifications {
 
         Notification.Builder builder = new Notification.Builder(context, channelId)
             .setSmallIcon(icon)
-            .setContentTitle("Nearline Chat")
-            .setContentText(body)
+            .setContentTitle(title == null || title.isEmpty() ? "Nearline Chat" : title)
+            .setContentText(preview == null || preview.isEmpty() ? body : preview)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentIntent(open)
             .setAutoCancel(true)
             .setTimeoutAfter(call ? CALL_TIMEOUT : 7200000)
             .setCategory(call ? Notification.CATEGORY_CALL : Notification.CATEGORY_MESSAGE);
+        if (preview != null && !preview.isEmpty())
+            builder.setStyle(new Notification.BigTextStyle().bigText(preview));
         if (callToken != null && canUseFullScreen(context)) {
             Intent overlay = new Intent(context, NearlineCallActivity.class)
                 .putExtra(CALL_TOKEN, callToken)
@@ -126,8 +142,16 @@ public final class NearlineNotifications {
             builder.setFullScreenIntent(fullscreen, true);
         }
         try {
-            manager.notify(NOTICE_ID_BASE + (call ? NOTICE_SLOTS : nextNotice++ % NOTICE_SLOTS),
-                builder.build());
+            int slot = NOTICE_ID_BASE + (call ? NOTICE_SLOTS : nextNotice++ % NOTICE_SLOTS);
+            if (call) manager.notify(slot, builder.build());
+            else {
+                // Keep the same bounded number of notifications even when
+                // different linked message keys use the same rotating slot.
+                for (StatusBarNotification notification : manager.getActiveNotifications()) {
+                    if (notification.getId() == slot) manager.cancel(notification.getTag(), slot);
+                }
+                manager.notify(key == null || key.isEmpty() ? null : key, slot, builder.build());
+            }
         } catch (SecurityException ignored) {
             if (call) {
                 // Special access or notification permission can change mid-post.

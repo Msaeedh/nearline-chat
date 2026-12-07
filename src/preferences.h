@@ -6,6 +6,7 @@
 #include <QObject>
 #include <QtMinMax>
 #include <QSettings>
+#include <QRegularExpression>
 #include <QString>
 
 class Preferences final : public QObject {
@@ -23,6 +24,7 @@ class Preferences final : public QObject {
     Q_PROPERTY(bool compactMessages READ compactMessages WRITE setCompactMessages NOTIFY compactMessagesChanged FINAL)
     Q_PROPERTY(int chatFontSize READ chatFontSize WRITE setChatFontSize NOTIFY chatFontSizeChanged FINAL)
     Q_PROPERTY(bool profilePhotoShared READ profilePhotoShared NOTIFY profilePhotoSharedChanged FINAL)
+    Q_PROPERTY(QVariantMap conversationState READ conversationState NOTIFY conversationStateChanged FINAL)
     Q_PROPERTY(QStringList conversationPins READ conversationPins WRITE setConversationPins NOTIFY conversationPinsChanged FINAL)
 public:
     explicit Preferences(QObject *parent = nullptr) : QObject(parent) {
@@ -39,6 +41,18 @@ public:
         savedPhoto_ = NearlineProfilePhoto::load();
         if (settings_.value(QStringLiteral("appearance/language")).toString() == QStringLiteral("fa"))
             language_ = QStringLiteral("fa");
+    }
+
+    QVariantMap conversationState() const { return settings_.value(QStringLiteral("chat/conversationState")).toMap(); }
+    bool conversationMuted(const QString &key) const {
+        return conversationState().value(key).toMap().value(QStringLiteral("muted")).toBool();
+    }
+    Q_INVOKABLE void setConversationFlag(const QString &key, const QString &flag, bool on) {
+        if (flag != QStringLiteral("unread") && flag != QStringLiteral("muted")) return;
+        writeConversationField(key, flag, on ? QVariant(true) : QVariant());
+    }
+    Q_INVOKABLE void saveConversationDraft(const QString &key, const QString &text) {
+        writeConversationField(key, QStringLiteral("draft"), text.isEmpty() ? QVariant() : QVariant(text.left(32768)));
     }
 
     QStringList conversationPins() const { return settings_.value(QStringLiteral("chat/pins")).toStringList(); }
@@ -179,6 +193,7 @@ public:
     }
 
 signals:
+    void conversationStateChanged();
     void conversationPinsChanged();
     void languageChanged();
     void chatWallpaperChanged();
@@ -195,6 +210,22 @@ signals:
     void profilePhotoSharedChanged();
 
 private:
+    void writeConversationField(const QString &key, const QString &field, const QVariant &value) {
+        static const QRegularExpression allowed(QStringLiteral("^[A-Za-z0-9_:@-]{3,260}$"));
+        if (!allowed.match(key).hasMatch()) return;
+        auto state = conversationState();
+        auto row = state.value(key).toMap();
+        if (row.value(field) == value) return;
+        if (value.isValid()) row.insert(field, value);
+        else row.remove(field);
+        if (row.isEmpty()) state.remove(key);
+        else {
+            if (!state.contains(key) && state.size() >= 512) return;
+            state.insert(key, row);
+        }
+        settings_.setValue(QStringLiteral("chat/conversationState"), state);
+        emit conversationStateChanged();
+    }
     void setDraftPhoto(const QByteArray &photo) {
         if (draftPhoto_ == photo) return;
         draftPhoto_ = photo;
@@ -205,7 +236,8 @@ private:
     QByteArray draftPhoto_;
     static bool validTheme(const QString &theme) {
         return theme == QStringLiteral("light") || theme == QStringLiteral("dark")
-            || theme == QStringLiteral("hacker");
+            || theme == QStringLiteral("hacker") || theme == QStringLiteral("violet")
+            || theme == QStringLiteral("chrome") || theme == QStringLiteral("peach");
     }
     static bool validPalette(const QString &palette) {
         return palette == QStringLiteral("aurora") || palette == QStringLiteral("ember")

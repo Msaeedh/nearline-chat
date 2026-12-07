@@ -13,6 +13,14 @@ NLButton {
     property var displayedRows: []
     property var positions: new Map()
     property bool initialized: false
+    property string unreadBoundary: ""
+    property bool positioning: true
+    property bool waitingForInitialRows: false
+    property string pendingConversation: ""
+    property var visibleReadQueue: new Set()
+    signal readBatch(string targetConversation, var messageIds)
+    readonly property bool atLatest: history.atYEnd
+        || history.contentHeight + history.topMargin + history.bottomMargin <= history.height
     property var lastPosition: null
     property real viewportHeight: 0
 
@@ -21,7 +29,7 @@ NLButton {
     anchors.bottom: history.bottom
     anchors.bottomMargin: 10
     z: 3
-    visible: history.visible && displayedConversation.length > 0 && history.count > 0
+    visible: history.visible && displayedConversation.length > 0 && history.count > 0 && !atLatest
     objectName: "jumpToLatestMessage"
     Accessible.name: qsTr("Jump to latest message")
     text: "↓"
@@ -71,6 +79,19 @@ NLButton {
     function maintainEnd() {
         if (history.visible && !history.moving)
             jumpToLatest()
+    }
+
+    function reportViewed(id) {
+        if (positioning || !id || conversation !== displayedConversation) return
+        if (pendingConversation !== displayedConversation) visibleReadQueue.clear()
+        pendingConversation = displayedConversation
+        visibleReadQueue.add(id)
+        Qt.callLater(flushViewed)
+    }
+    function flushViewed() {
+        const ids = Array.from(visibleReadQueue)
+        visibleReadQueue.clear()
+        if (ids.length && pendingConversation === conversation) readBatch(pendingConversation, ids)
     }
 
     function scheduleUpdate() {
@@ -145,15 +166,29 @@ NLButton {
         const nextConversation = conversation
         const nextRows = nextConversation.length ? (rows || []) : []
         const previous = getPosition() || lastPosition
+        positioning = true
         if (displayedConversation !== nextConversation) {
             if (displayedConversation.length && previous)
                 positions.set(displayedConversation, previous)
+            waitingForInitialRows = nextConversation.length > 0
+            unreadBoundary = ""
             lastPosition = positions.get(nextConversation) || null
             displayedConversation = nextConversation
-        } else {
+        } else if (!waitingForInitialRows) {
             lastPosition = previous
+            if (unreadBoundary.length && !nextRows.some(row => row.messageId === unreadBoundary))
+                unreadBoundary = ""
+        }
+        if (waitingForInitialRows && nextRows.length) {
+            waitingForInitialRows = false
+            const firstUnread = nextRows.find(row => !!row.homeUnread)
+            if (firstUnread && firstUnread.messageId) {
+                unreadBoundary = firstUnread.messageId
+                lastPosition = {id: unreadBoundary, offset: 0}
+            }
         }
         displayedRows = nextRows
         restore(lastPosition)
+        positioning = false
     }
 }

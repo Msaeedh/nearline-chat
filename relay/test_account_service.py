@@ -86,6 +86,145 @@ class AccountHTTPTests(unittest.TestCase):
         return self.call("ack", {"id": mid, "from_account": sender["account_id"], "direction": direction,
                                  "read": read}, receiver, status=status)
 
+    def test_linked_reply_stays_in_conversation(self):
+        alice, bob, cara = (self.create(n) for n in ("Alice", "Bob", "Cara"))
+        self.send(alice, bob, "quoted", "Original")
+        self.assertTrue(self.sync(alice)["account_reply_supported"])
+        self.send(alice, cara, "wrong-chat", "Denied", reply_to="quoted", status=404)
+        self.send(cara, bob, "not-a-member", "Denied", reply_to="quoted", status=404)
+        self.send(bob, alice, "missing", "Denied", reply_to="missing-original", status=404)
+        self.send(bob, alice, "answer", "Reply", reply_to="quoted")
+        self.send(bob, alice, "answer", "Reply", reply_to="quoted")  # repeated send is idempotent
+        self.send(bob, alice, "answer", "Reply", status=409)  # cannot change the quote on retry
+        rows = [r for r in self.sync(alice)["messages"] if r["id"] == "answer"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["reply_to"], "quoted")
+        self.call("mutate", {"id": "quoted", "operation": "delete", "revision": 0}, alice)
+        self.send(bob, alice, "deleted-ref", "Denied", reply_to="quoted", status=404)
+        self.send(bob, alice, "answer", "Reply", reply_to="quoted")
+        self.assertEqual(self.sync(cara)["messages"], [])
+
+    def test_sender_only_revisioned_mutations_and_retention(self):
+        sender = self.create("Sender")
+        sender2 = self.pair(sender)
+        receiver = self.create("Receiver")
+        receiver2 = self.pair(receiver)
+        unrelated = self.create("Unrelated")
+        msg = "same-message-id"
+        original, revised = "Original body", "Corrected body"
+        action = {"id": msg, "operation": "edit", "revision": 0, "text": revised}
+
+        def poll(device):
+            return self.call("sync", {"mutations": True}, device)
+
+        self.send(sender, receiver, msg, original)
+        existing = self.sync(receiver)["messages"][0]
+        self.assertEqual(existing["body"], original)
+        self.ack(receiver, msg, sender, read=True)
+        self.call("mutate", action | {"from_account": sender["account_id"]}, receiver, status=404)
+        self.call("mutate", action, unrelated, status=404)
+        self.assertEqual(self.call("mutate", action, sender2)["revision"], 1)
+        self.call("mutate", action, sender, status=409)
+        update = poll(receiver)["mutations"][0]
+        self.assertEqual(update["text"], revised)
+        self.assertTrue(poll(receiver)["message_mutation_supported"])
+        legacy = self.sync(receiver2)
+        self.assertEqual(legacy["messages"][0]["body"], revised)
+        self.assertEqual(legacy["messages"][0]["created_at"], existing["created_at"])
+        self.assertEqual(legacy["messages"][0]["mutation_revision"], 1)
+        self.assertEqual(legacy["mutations"], [])
+        self.assertEqual(poll(unrelated)["mutations"], [])
+        ack = {"items": [{"id": msg, "from_account": sender["account_id"], "revision": 1}]}
+        self.call("mutation/ack", ack, unrelated)
+        self.assertEqual(poll(receiver)["mutations"], [update])
+        self.call("mutation/ack", ack, receiver)
+        self.assertEqual(poll(receiver)["mutations"], [])
+
+        delete = {"id": msg, "operation": "delete", "revision": 1}
+        self.call("mutate", delete, receiver, status=404)
+        dead = self.call("mutate", delete, sender)
+        self.assertTrue(dead["deleted"])
+        self.assertEqual(dead["revision"], 2)
+        self.assertEqual(dead["text"], "")
+        self.assertEqual(self.call("mutate", delete, sender2), dead)
+        self.call("mutate", action | {"revision": 2}, sender, status=409)
+        self.send(sender, receiver, msg, original)  # Idempotent retry cannot resurrect.
+        self.assertFalse(any(row["id"] == msg for row in self.sync(receiver2)["messages"]))
+        self.assertEqual(poll(receiver)["mutations"], [dead])
+        self.assertEqual(poll(receiver2)["mutations"], [dead])
+        self.assertEqual(poll(sender2)["mutations"], [dead])
+        self.stop_server()
+        self.start_server()
+        self.assertEqual(poll(receiver2)["mutations"], [dead])
+        self.now += RETENTION_SECONDS + 1
+        self.assertEqual(poll(receiver2)["mutations"], [])
+        self.call("mutate", delete, sender, status=404)
+
+    def test_nearby_pairing_consent_names_expiry_attempts_and_signout(self):
+        pc = self.create("سعید")
+        other = self.create("سعید")
+        existing_phone = self.pair(pc)
+        self.call("pair/nearby/start", {"name": "سعید"}, existing_phone, status=422)
+        self.call("pair/nearby/start", {"name": "different"}, pc, status=422)
+        body = {"device_type": "phone", "device_name": "سعید", "version": "1.5.0", "pin": "012345"}
+
+        def invite():
+            return self.call("pair/nearby/start", {"name": "سعید"}, pc)["invite"]
+
+        token = invite()
+        self.assertEqual(len(token), 43)
+        self.call("pair/nearby/approve", {"pin": "012345"}, pc, status=409)
+        self.call("pair/nearby/request", body | {"invite": token, "device_type": "pc"}, status=404)
+        self.call("pair/nearby/request", body | {"invite": token, "device_name": "different"}, status=404)
+        claim = self.call("pair/nearby/request", body | {"invite": token})
+        self.call("pair/nearby/request", body | {"invite": token}, status=404)
+        self.call("pair/nearby/claim", claim, status=409)
+        self.call("pair/nearby/approve", {"pin": "012345"}, other, status=410)
+        self.assertEqual(self.call("pair/pending", actor=pc)["requests"], [])
+        self.call("pair/approve", {"request_id": claim["request_id"]}, pc, status=404)
+        for _ in range(4):
+            self.call("pair/nearby/approve", {"pin": "012346"}, pc, status=422)
+        self.call("pair/nearby/approve", {"pin": "012346"}, pc, status=410)
+        self.call("pair/nearby/approve", {"pin": "012345"}, pc, status=410)
+        self.call("pair/nearby/claim", claim, status=404)
+
+        token = invite()
+        claim = self.call("pair/nearby/request", body | {"invite": token})
+        self.call("pair/nearby/cancel", {"invite": token}, actor=pc)
+        self.call("pair/nearby/claim", claim, status=404)
+        token = invite()
+        self.now += PAIR_SECONDS
+        self.call("pair/nearby/request", body | {"invite": token}, status=404)
+
+        claim = self.call("pair/nearby/request", body | {"invite": invite()})
+        self.call("pair/nearby/approve", {"pin": "012345"}, pc)
+        self.call("pair/nearby/claim", claim | {"claim_secret": secrets.token_urlsafe(32)}, status=404)
+        phone = self.call("pair/nearby/claim", claim)
+        self.call("pair/nearby/claim", claim, status=404)
+        self.assertEqual(phone["account_id"], pc["account_id"])
+        self.assertNotEqual(phone["device_id"], pc["device_id"])
+        self.assertNotEqual(phone["token"], pc["token"])
+        self.call("signout", actor=phone)
+        self.call("state", actor=phone, status=401)
+        self.assertEqual(len(self.call("state", actor=pc)["devices"]), 2)
+        self.call("state", actor=existing_phone)
+
+    def test_saved_messages_sync_single_copy_to_linked_devices(self):
+        pc = self.create("Saved")
+        phone = self.pair(pc)
+        self.assertEqual(self.send(pc, pc, "mynote", "Remember this")["status"], "delivered")
+        file_bytes = b"\x00Nearline saved file\xff"
+        self.assertEqual(self.send(pc, pc, "myfile", file_bytes, kind="file")["status"], "delivered")
+        for device in (pc, phone):
+            messages = self.sync(device)["messages"]
+            self.assertEqual(len(messages), 2)
+            self.assertTrue(all(m["direction"] == "outgoing" for m in messages))
+            self.assertEqual(next(m for m in messages if m["id"] == "mynote")["body"], "Remember this")
+            self.assertEqual(base64.b64decode(next(m for m in messages if m["id"] == "myfile")["body"]), file_bytes)
+            for message in messages:
+                self.ack(device, message["id"], pc, direction="outgoing")
+            self.assertEqual(self.sync(device)["messages"], [])
+
     def test_auth_pairing_scope_presence_and_revoke(self):
         self.create("Rejected", key="wrong", status=403)
         a = self.create("Ali", "phone")

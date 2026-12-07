@@ -17,10 +17,15 @@ Item {
     Connections {
         target: view.relay
         function onExternalSharesChanged() { view.sharedFileRevision++ }
+        function onRoomMessageMutationFinished(ok, roomWide) {
+            if (!ok && roomWide) view.sendNotice = qsTr("The Room could not change this message. Older messages may be outside the edit window.")
+        }
     }
     property bool showingPeople: false
     property bool selectingPeopleChats: false
     property var selectedPeopleChats: []
+    readonly property string roomStateKey: roomId.length ? "room:" + roomId : ""
+    property bool loadingDraft: false
     readonly property string roomPeerKey: "roomPeer:" + roomId + ":"
     readonly property var sortedRoomPeers: app.sortedChats(relay.peers, roomPeerKey)
     onShowingPeopleChanged: if (!showingPeople) {
@@ -71,13 +76,12 @@ Item {
                                              && !hasRoomFiles && !filePickerRoom.length
     readonly property bool hasRoomVoiceDraft: ownsRoomVoice
                                                && !!(attachments.voiceDraft && attachments.voiceDraft.kind)
-    property var roomDrafts: ({})
     property string visibleDraftId: ""
     readonly property var current: roomId ? hub.roomList.find(r => r.id === roomId) || null : null
     readonly property bool inRoom: current !== null
     readonly property string roomName: current ? (current.title || current.room) : ""
+    readonly property alias toastViewport: roomTimelineArea
     readonly property int onlinePeople: (relay.peers || []).filter(p => p.online).length
-    readonly property int onlineRooms: hub.roomList.filter(r => r.state === "online").length
     readonly property int unread: hub.roomList.reduce((total, room) => total + room.unread, 0)
     signal connectRequested(string page)
     signal roomRequested(string roomId)
@@ -86,16 +90,16 @@ Item {
     signal avatarRequested(var peer)
     signal inviteRequested(string roomId)
     signal leaveRequested(string roomId, string roomName, bool alreadyConfirmed)
-    signal profileRequested()
     onRoomIdChanged: {
         pendingRoomSend = ""
         roomCommitDeadline.stop()
         discardRoomVoice()
         discardRoomFiles()
         filePickerRoom = ""
-        if (input && visibleDraftId.length) roomDrafts[visibleDraftId] = input.text
+        loadingDraft = true
         visibleDraftId = roomId
-        if (input) input.text = roomDrafts[visibleDraftId] || ""
+        if (input) input.text = app.chatState(roomStateKey).draft || ""
+        loadingDraft = false
         showingPeople = false
         sendNotice = ""
     }
@@ -105,6 +109,58 @@ Item {
         discardRoomVoice()
         discardRoomFiles()
         filePickerRoom = ""
+    }
+    property string pendingMentionMessage: ""
+    property string pendingMentionRoom: ""
+    function showMention(entry) {
+        if (!entry.roomId || !entry.messageId || !app.switchRoom(entry.roomId)) return
+        showingPeople = false
+        pendingMentionMessage = entry.messageId
+        pendingMentionRoom = entry.roomId
+        mentionJump.restart()
+    }
+    Timer {
+        id: mentionJump
+        interval: 30
+        onTriggered: {
+            if (view.roomId !== view.pendingMentionRoom) return
+            view.app.jumpConversationMessage(timeline, roomHistoryScroll.displayedRows, view.pendingMentionMessage)
+            view.pendingMentionRoom = ""
+            view.pendingMentionMessage = ""
+        }
+    }
+    ConversationBrowser {
+        id: roomSearch
+        objectName: "roomConversationSearch"
+        app: view.app
+        rows: roomHistoryScroll.displayedRows
+        onChosen: row => view.app.jumpConversationMessage(timeline, roomHistoryScroll.displayedRows, row.messageId)
+    }
+    function sharedPin(row) {
+        return (relay.roomPins || []).some(pin => pin.message === row.messageId && pin.sender === row.activityAuthor)
+    }
+    RoomAdministration {
+        id: roomAdmin
+        app: view.app
+        relay: view.relay
+        roomName: view.current ? view.current.room : ""
+        roomAddress: view.current ? view.current.address : ""
+        roomTitle: view.current ? view.current.title : ""
+    }
+    ConversationBrowser {
+        id: roomPins
+        app: view.app
+        mode: "pins"
+        rows: roomHistoryScroll.displayedRows.filter(row => row.pinnedLocal || view.sharedPin(row))
+        onChosen: row => view.app.jumpConversationMessage(timeline, roomHistoryScroll.displayedRows, row.messageId)
+    }
+    ConversationBrowser {
+        id: roomMentions
+        objectName: "roomMentions"
+        app: view.app
+        mode: "mentions"
+        rows: view.hub.mentions
+        onChosen: row => view.showMention(row)
     }
     function discardRoomFiles() {
         fileDraftRoom = ""
@@ -130,6 +186,15 @@ Item {
         filePickerRoom = ""
         if (error) sendNotice = error
         else if (urls.length) stageRoomFiles(urls, destination, false)
+    }
+    function stageIncomingText(plain) {
+        if (!inRoom || !plain.length) return false
+        if (input.text.length) {
+            sendNotice = qsTr("This Room has a draft. Send or clear it first.")
+            return false
+        }
+        input.text = plain
+        return true
     }
     function stageRoomFiles(urls, destination, dropped) {
         if (!destination.length || destination !== roomId || !canAttachRoom) {
@@ -255,14 +320,28 @@ Item {
         roomCommitDeadline.stop()
         finishRoomSend(destination)
     }
+    property string replyDraftRoom: ""
+    property var replyDraftMessage: null
+    readonly property var activeReplyDraft: replyDraftRoom === roomId ? replyDraftMessage : null
+    function chooseReply(row) {
+        replyDraftRoom = roomId
+        replyDraftMessage = row
+        if (input.enabled) input.forceActiveFocus()
+    }
+    function clearReply() {
+        replyDraftRoom = ""
+        replyDraftMessage = null
+    }
     function finishRoomSend(destination) {
         if (!input.enabled || !inRoom || !visible || destination !== roomId || input.preeditText.length) return
         const value = input.text.trim()
         if (!value.length) return
-        if (!relay.sendRoomText(value)) {
+        const sent = activeReplyDraft ? relay.sendRoomReply(value, activeReplyDraft.messageId) : relay.sendRoomText(value)
+        if (!sent) {
             sendNotice = qsTr("Could not send. Check the room connection or shorten the message.")
             return
         }
+        clearReply()
         input.clear()
         sendNotice = ""
     }
@@ -382,6 +461,13 @@ Item {
             }
         }
 
+        Pill {
+            visible: !view.inRoom
+            objectName: "roomDirectoryMentionsButton"
+            text: view.hub.mentions.length ? qsTr("Mentions (%1)").arg(view.hub.mentions.length) : qsTr("Mentions")
+            onClicked: roomMentions.open()
+        }
+
         Quiet {
             text: view.inRoom ? view.stateLabel(view.current.state) + "  ·  " + view.onlinePeople + " other" + (view.onlinePeople === 1 ? "" : "s") + " online"
                 : view.hub.roomList.length + " joined" + (view.unread ? "  ·  " + view.unread + " unread" : "")
@@ -454,6 +540,7 @@ Item {
         }
 
         Item {
+            id: roomTimelineArea
             Layout.fillWidth: true
             Layout.fillHeight: true
 
@@ -488,6 +575,12 @@ Item {
                     Accessible.name: (modelData.title || modelData.room) + ", " + view.stateLabel(modelData.state)
                     Accessible.description: modelData.unread ? modelData.unread + qsTr(" unread messages. Open room.") : qsTr("Open room.")
                     onClicked: view.roomRequested(modelData.id)
+                    TapHandler { acceptedButtons: Qt.RightButton; onTapped: roomCardMenu.popup() }
+                    Menu {
+                        id: roomCardMenu
+                        MenuItem { text: qsTr("Mark as read"); onTriggered: view.app.markChatsRead(["room:" + roomCard.modelData.id]) }
+                        MenuItem { text: qsTr("Mark as unread"); onTriggered: view.app.flagUnread("room:" + roomCard.modelData.id) }
+                    }
                     hoverEnabled: true
                     background: Rectangle {
                         radius: 13
@@ -508,7 +601,12 @@ Item {
                             Layout.fillWidth: true
                             spacing: 2
                             Ink { text: roomCard.modelData.title || roomCard.modelData.room; Layout.fillWidth: true; font.weight: Font.DemiBold }
-                            Quiet { text: view.app.previewChat(roomCard.modelData) || (roomCard.modelData.deviceHosted ? qsTr("Local room") : qsTr("Internet room")); maximumLineCount: 1; elide: Text.ElideRight; Layout.fillWidth: true }
+                            Quiet { text: view.app.previewConversation(roomCard.modelData, "room:" + roomCard.modelData.id) || (roomCard.modelData.deviceHosted ? qsTr("Local room") : qsTr("Internet room")); maximumLineCount: 1; elide: Text.ElideRight; Layout.fillWidth: true }
+                        }
+                        Ink {
+                            visible: !!view.app.chatState("room:" + roomCard.modelData.id).unread
+                            text: "●"
+                            Accessible.name: qsTr("Marked unread")
                         }
                         Ink {
                             visible: roomCard.modelData.unread > 0
@@ -532,11 +630,14 @@ Item {
                 headerPositioning: ListView.OverlayHeader
                 header: Rectangle {
                     width: roomPeople.width
-                    height: 45
+                    height: view.selectingPeopleChats ? Math.max(45, peopleActions.childrenRect.height + 4) : 45
                     color: view.app.canvas
                     z: 2
-                    RowLayout {
-                        anchors.fill: parent
+                    Flow {
+                        id: peopleActions
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
                         spacing: 4
                         RoomIconAction {
                             glyph: view.selectingPeopleChats ? "close" : "menu"
@@ -550,7 +651,9 @@ Item {
                         Pill { visible: view.selectingPeopleChats; enabled: view.selectedPeopleChats.length > 0; text: qsTr("Unpin"); onClicked: view.savePeoplePins(false) }
                         Pill { visible: view.selectingPeopleChats; enabled: view.selectedPeopleChats.length === 1; text: "↑"; Accessible.name: qsTr("Move selected pin up"); onClicked: view.movePeoplePin(-1) }
                         Pill { visible: view.selectingPeopleChats; enabled: view.selectedPeopleChats.length === 1; text: "↓"; Accessible.name: qsTr("Move selected pin down"); onClicked: view.movePeoplePin(1) }
-                        Item { Layout.fillWidth: true }
+                        Pill { visible: view.selectingPeopleChats; text: qsTr("Select all"); onClicked: view.selectedPeopleChats = view.sortedRoomPeers.map(peer => view.roomPeerKey + peer.id) }
+                        Pill { visible: view.selectingPeopleChats; enabled: view.selectedPeopleChats.length > 0; text: qsTr("Mark as read"); onClicked: { view.app.markChatsRead(view.selectedPeopleChats); view.selectedPeopleChats = [] } }
+                        Pill { visible: view.selectingPeopleChats; enabled: view.selectedPeopleChats.length > 0; text: qsTr("Mark as unread"); onClicked: { for (const key of view.selectedPeopleChats) view.app.flagUnread(key); view.selectedPeopleChats = [] } }
                     }
                 }
                 delegate: RowLayout {
@@ -603,7 +706,7 @@ Item {
                                 spacing: 0
                                 Ink { text: personChat.text; font.weight: Font.DemiBold; Layout.fillWidth: true; color: personChat.chosen ? view.app.accentInk : view.app.ink }
                                 Quiet {
-                                    text: view.app.previewChat(person.modelData)
+                                    text: view.app.previewConversation(person.modelData, personChat.key)
                                         || (person.pendingSharedFile ? qsTr("Shared Files") : "")
                                     visible: text.length > 0
                                     maximumLineCount: 1
@@ -612,6 +715,7 @@ Item {
                                     color: personChat.chosen ? view.app.accentInk : view.app.hint
                                 }
                             }
+                            Ink { visible: !!view.app.chatState(personChat.key).unread; text: "●"; color: view.app.accent; Accessible.name: qsTr("Marked unread") }
                             Ink { visible: personChat.pinned; text: "◆"; color: personChat.chosen ? view.app.accentInk : view.app.accent }
                             Rectangle {
                                 Layout.preferredHeight: 19
@@ -649,9 +753,18 @@ Item {
                     id: message
                     required property var modelData
                     width: ListView.view.width
-                    height: bubble.implicitHeight
+                    height: bubble.implicitHeight + roomDivider.height
+                    UnreadDivider {
+                        id: roomDivider
+                        width: parent.width
+                        ink: view.app.accent
+                        visible: roomHistoryScroll.unreadBoundary.length > 0
+                            && roomHistoryScroll.unreadBoundary === message.modelData.messageId
+                    }
                     Rectangle {
                         id: bubble
+                        anchors.top: roomDivider.bottom
+                        height: implicitHeight
                         implicitHeight: contents.implicitHeight + 12
                         width: Math.min(message.width, Math.max(Math.min(message.width, 120), Math.min(message.width * .87, contents.implicitWidth + 22)))
                         anchors.left: message.modelData.outgoing ? undefined : parent.left
@@ -671,6 +784,7 @@ Item {
                             Quiet {
                                 text: (message.modelData.outgoing ? qsTr("You") : (message.modelData.senderName || qsTr("Room member")))
                                     + ((view.prefs.showMessageTime !== false && message.modelData.time) ? "  ·  " + message.modelData.time : "")
+                                    + (message.modelData.messageEdited ? "  ·  " + qsTr("Edited") : "")
                                     + (message.modelData.outgoing && view.app.formattedDelivery(message.modelData, false)
                                        ? "  ·  " + view.app.formattedDelivery(message.modelData, false) : "")
                                 Accessible.name: (message.modelData.outgoing ? qsTr("You") : (message.modelData.senderName || qsTr("Room member")))
@@ -678,6 +792,15 @@ Item {
                                        ? " · " + view.app.formattedDelivery(message.modelData, true) : "")
                                 Layout.fillWidth: true
                                 color: view.app.accent
+                            }
+                            ReplyQuote {
+                                visible: !!message.modelData.replyTo
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                Layout.preferredWidth: visible ? 122 : 0
+                                app: view.app
+                                message: visible ? roomHistoryScroll.displayedRows.find(row => row.messageId === message.modelData.replyTo) || null : null
+                                onNavigate: view.app.jumpConversationMessage(timeline, roomHistoryScroll.displayedRows, message.modelData.replyTo)
                             }
                             Ink {
                                 text: message.modelData.kind === "voice" || message.modelData.kind === "room-voice"
@@ -747,26 +870,27 @@ Item {
                         viewport: timeline
                         row: message
                         messageId: message.modelData.messageId || ""
-                        eligible: !message.modelData.outgoing
+                        leadingInset: roomDivider.height
+                        eligible: !message.modelData.outgoing && !!message.modelData.homeUnread && !roomHistoryScroll.positioning
                                   && view.app.active && !view.showingPeople
                                   && !options.opened && !confirmDelete.opened && view.app.messageViewingAllowed
-                        onViewed: {
-                            view.relay.markHomeRead(messageId, true)
-                            if (view.relay.messageActivitySupported) view.relay.markMessageSeen(messageId, true)
-                        }
+                        onViewed: roomHistoryScroll.reportViewed(messageId)
                     }
                 }
             }
             ChatHistoryScroll {
                 id: roomHistoryScroll
                 history: timeline
-                conversation: view.roomId
+                conversation: view.visible && view.inRoom && !view.showingPeople ? view.roomId : ""
                 rows: view.relay.roomMessages
                 base: view.app.raised
                 ink: view.app.accent
                 stroke: view.app.divider
                 focusColor: view.app.accent
                 onClicked: roomAutoscroll.stop()
+                onReadBatch: (targetConversation, ids) => {
+                    if (targetConversation === view.roomId) view.relay.markVisibleRead("@room", ids)
+                }
             }
             ChatAutoscroll {
                 id: roomAutoscroll
@@ -777,12 +901,6 @@ Item {
             }
         }
 
-        Pill {
-            visible: !view.inRoom
-            text: qsTr("My profile  ·  ") + view.onlineRooms + (view.onlineRooms === 1 ? " room online" : " rooms online")
-            Layout.fillWidth: true
-            onClicked: view.profileRequested()
-        }
         AttachmentUploadStatus {
             Layout.fillWidth: true
             upload: view.relay ? view.relay.attachmentUpload : null
@@ -838,6 +956,21 @@ Item {
             }
         }
         RowLayout {
+            visible: view.inRoom && !view.showingPeople && !!view.activeReplyDraft
+            Layout.fillWidth: true
+            ReplyQuote {
+                Layout.fillWidth: true
+                app: view.app
+                message: view.activeReplyDraft
+                onNavigate: view.app.jumpConversationMessage(timeline, roomHistoryScroll.displayedRows, view.activeReplyDraft.messageId)
+            }
+            RoomIconAction {
+                glyph: "close"
+                Accessible.name: qsTr("Cancel reply")
+                onClicked: view.clearReply()
+            }
+        }
+        RowLayout {
             objectName: "roomFileDraft"
             visible: view.inRoom && !view.showingPeople && view.hasRoomFiles
             Layout.fillWidth: true
@@ -889,6 +1022,8 @@ Item {
                     }
                     TextField {
                         id: input
+                        onTextChanged: if (!view.loadingDraft && view.roomStateKey.length && view.roomId === view.visibleDraftId)
+                            preferences.saveConversationDraft(view.roomStateKey, text)
                         objectName: "roomMessageInput"
                         Layout.fillWidth: true
                         implicitHeight: Math.max(42, font.pixelSize + topPadding + bottomPadding + 3)
@@ -1034,6 +1169,8 @@ Item {
         padding: 15
         background: Rectangle { radius: 15; color: view.app.sidebar; border.color: view.app.divider }
         onOpened: {
+            roomNotificationMode.currentIndex = Math.max(0,
+                ["all", "mentions", "muted"].indexOf(view.hub.notificationMode(view.roomId)))
             titleField.text = view.relay.roomTitle
             descField.text = view.relay.roomDescription
             voiceNotesOption.checked = !!view.relay.roomVoiceNotes
@@ -1071,6 +1208,54 @@ Item {
                 onClicked: if (view.relay.updateRoomOptions(titleField.text.trim(), descField.text.trim(),
                                                             voiceNotesOption.checked, groupCallsOption.checked))
                                options.close()
+            }
+            Pill {
+                text: qsTr("Room administration")
+                Layout.fillWidth: true
+                visible: view.relay.roomAdministration && (view.relay.roomOwner || view.relay.roomModerator)
+                onClicked: { options.close(); roomAdmin.open() }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 4
+                Pill {
+                    text: qsTr("Search chat")
+                    Layout.fillWidth: true
+                    onClicked: { options.close(); view.showingPeople = false; roomSearch.open() }
+                }
+                Pill {
+                    text: qsTr("Mentions")
+                    Layout.fillWidth: true
+                    onClicked: { options.close(); roomMentions.open() }
+                }
+                Pill {
+                    text: qsTr("Pinned messages")
+                    Layout.fillWidth: true
+                    onClicked: { options.close(); view.showingPeople = false; roomPins.open() }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Quiet { text: qsTr("Notifications"); Layout.fillWidth: true }
+                ComboBox {
+                    id: roomNotificationMode
+                    objectName: "roomNotificationMode"
+                    Accessible.name: qsTr("Room notification preference")
+                    model: [qsTr("All messages"), qsTr("Mentions only"), qsTr("Muted")]
+                    onActivated: index => view.hub.setNotificationMode(view.roomId, ["all", "mentions", "muted"][index])
+                }
+            }
+            Flow {
+                Layout.fillWidth: true
+                spacing: 4
+                Pill {
+                    text: qsTr("Mark as read")
+                    onClicked: { view.app.markChatsRead([view.roomStateKey]); options.close() }
+                }
+                Pill {
+                    text: qsTr("Mark as unread")
+                    onClicked: { view.app.flagUnread(view.roomStateKey); options.close(); view.directoryRequested() }
+                }
             }
             Pill {
                 text: qsTr("Received files")

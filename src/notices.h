@@ -41,12 +41,15 @@ public:
     Q_INVOKABLE void copyText(const QString &text);
 
     void post(const QString &kind, const QString &title, const QString &body,
-              const QString &roomId = {}, bool system = false);
+              const QString &roomId = {}, bool system = false,
+              const QString &messageKey = {}, bool fullPreview = false);
+    void dismissMessage(const QString &messageKey);
     void clearIncomingCallAlert();
 signals:
     void changed();
     void enabledChanged();
     void systemNotificationRequested(const QString &kind);
+    void systemPreviewRequested(const QString &title, const QString &body);
     void systemAlertsChanged();
     void androidDeliveryChanged();
 private:

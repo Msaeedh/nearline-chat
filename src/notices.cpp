@@ -12,17 +12,26 @@
 
 namespace {
 constexpr auto kActivity = "com/saeed/nearlinechat/NearlineActivity";
-void platformAlert(const QByteArray &method, const QString &kind = {}, const QString &roomId = {}) {
-    const auto invoke = [method, kind, roomId]() -> QVariant {
+void platformAlert(const QByteArray &method, const QString &kind = {}, const QString &roomId = {},
+                   const QString &title = {}, const QString &body = {}, const QString &key = {}) {
+    const auto invoke = [method, kind, roomId, title, body, key]() -> QVariant {
         const QJniObject context = QNativeInterface::QAndroidApplication::context();
         if (!context.isValid()) return {};
         const auto cls = "com/saeed/nearlinechat/NearlineNotifications";
         if (method == "post") {
             const auto payload = QJniObject::fromString(kind);
             const auto room = QJniObject::fromString(roomId);
+            const auto heading = QJniObject::fromString(title);
+            const auto summary = QJniObject::fromString(body);
+            const auto noticeKey = QJniObject::fromString(key);
             QJniObject::callStaticMethod<void>(cls, "post",
-                "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)V",
-                context.object<jobject>(), payload.object<jstring>(), room.object<jstring>());
+                "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+                context.object<jobject>(), payload.object<jstring>(), room.object<jstring>(),
+                heading.object<jstring>(), summary.object<jstring>(), noticeKey.object<jstring>());
+        } else if (method == "dismissMessage") {
+            const auto noticeKey = QJniObject::fromString(key);
+            QJniObject::callStaticMethod<void>(cls, "dismissMessage",
+                "(Landroid/content/Context;Ljava/lang/String;)V", context.object<jobject>(), noticeKey.object<jstring>());
         } else {
             QJniObject::callStaticMethod<void>(cls, method.constData(),
                 "(Landroid/content/Context;)V", context.object<jobject>());
@@ -199,7 +208,7 @@ QString Notices::takeOpenedCallRoom() {
 }
 
 void Notices::post(const QString &kind, const QString &title, const QString &body,
-                   const QString &roomId, bool system) {
+                   const QString &roomId, bool system, const QString &messageKey, bool fullPreview) {
     if (!enabled_) return;
     const auto now = QDateTime::currentDateTime();
     for (const auto &entry : entries_) {
@@ -212,16 +221,35 @@ void Notices::post(const QString &kind, const QString &title, const QString &bod
     entries_.prepend(QVariantMap{
         {"id", QUuid::createUuid().toString(QUuid::WithoutBraces)}, {"title", title.left(90)},
         {"body", body.left(200)}, {"kind", kind}, {"time", now.toString(QStringLiteral("HH:mm"))},
-        {"ts", now}, {"read", false}, {"roomId", roomId},
+        {"ts", now}, {"read", false}, {"roomId", roomId}, {"messageKey", messageKey},
     });
     while (entries_.size() > 80) entries_.removeLast();
     emit changed();
 #ifdef Q_OS_ANDROID
-    if (system && systemAlerts_) platformAlert("post", kind, roomId);
+    if (system && systemAlerts_) platformAlert("post", kind, roomId,
+        fullPreview ? title.left(90) : QString{}, fullPreview ? body.left(200) : QString{}, messageKey);
 #elif defined(Q_OS_WIN)
-    if (system) emit systemNotificationRequested(kind);
+    if (system && fullPreview) emit systemPreviewRequested(title.left(90), body.left(200));
+    else if (system) emit systemNotificationRequested(kind);
 #else
     Q_UNUSED(system);
+    Q_UNUSED(fullPreview);
+#endif
+}
+
+void Notices::dismissMessage(const QString &messageKey) {
+    if (messageKey.isEmpty()) return;
+    bool modified = false;
+    for (auto &entry : entries_) {
+        auto row = entry.toMap();
+        if (row.value("messageKey") != messageKey || row.value("read").toBool()) continue;
+        row.insert("read", true);
+        entry = row;
+        modified = true;
+    }
+    if (modified) emit changed();
+#ifdef Q_OS_ANDROID
+    platformAlert("dismissMessage", {}, {}, {}, {}, messageKey);
 #endif
 }
 

@@ -1,12 +1,14 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "ThemePresets.js" as Themes
 
 Item {
     id: wallpaper
     required property var preferences
     readonly property string theme: preferences.themeMode
     readonly property bool custom: String(preferences.chatWallpaper).length > 0
-    readonly property color base: theme === "light" ? "#f5f2e8" : theme === "hacker" ? "#020902" : "#131d18"
+    readonly property var preset: Themes.presets[theme] || null
+    readonly property color base: preset ? preset.wallpaper : theme === "light" ? "#f5f2e8" : theme === "hacker" ? "#020902" : "#131d18"
     readonly property alias defaultSource: defaultImage.source
     readonly property bool customReady: customImage.status === Image.Ready
     clip: true
@@ -32,6 +34,6 @@ Item {
         asynchronous: true
         cache: false
         // Keep text placed over the wallpaper legible (timestamps/empty state).
-        opacity: wallpaper.theme === "light" ? 0.09 : wallpaper.theme === "hacker" ? 0.22 : 0.18
+        opacity: wallpaper.theme === "light" || wallpaper.theme === "peach" ? 0.09 : wallpaper.theme === "hacker" ? 0.22 : 0.18
     }
 }

@@ -26,6 +26,7 @@ class PeerHub final : public QObject {
     Q_PROPERTY(QString selectedPeerId READ selectedPeerId NOTIFY selectedPeerChanged)
     Q_PROPERTY(QString selectedPeerName READ selectedPeerName NOTIFY selectedPeerChanged)
     Q_PROPERTY(bool selectedPeerSupportsInteractions READ selectedPeerSupportsInteractions NOTIFY selectedPeerChanged)
+    Q_PROPERTY(bool selectedPeerSupportsMutation READ selectedPeerSupportsMutation NOTIFY selectedPeerChanged)
     Q_PROPERTY(QVariantMap attachmentUpload READ attachmentUpload NOTIFY attachmentUploadChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY statusTextChanged)
 
@@ -42,6 +43,8 @@ public:
         // Deterministic regression: emulate a Wi-Fi stack dropping every
         // incoming discovery datagram while TCP on that link still works.
         bool dropLoopbackDiscovery = false;
+        // Test the desktop/mobile handshake with two loopback peers.
+        bool loopbackSimulatedPhone = false;
     };
 
     explicit PeerHub(QObject *parent = nullptr);
@@ -56,6 +59,7 @@ public:
     QString selectedPeerId() const { return selected_; }
     QString selectedPeerName() const;
     bool selectedPeerSupportsInteractions() const;
+    bool selectedPeerSupportsMutation() const;
     QString statusText() const;
     QVariantMap attachmentUpload() const { return uploads_.value(selected_).snapshot(); }
     quint16 discoveryPort() const { return discovery_.localPort(); }
@@ -74,7 +78,12 @@ public:
     bool completeStreamedPreparation(const QString &peerId, const QString &transferId, bool success);
     QVariantList queuedStreamedFiles() const;
     bool didReceiveStreamedFile(const QString &peerId, const QString &transferId) const;
+    QVariantMap failedStreamedFile(const QString &peerId, const QString &transferId, bool outgoing) const;
 
+
+    bool sendNearbyPairingInvite(const QString &peerId, const QString &service,
+                                 const QString &invite, const QString &expectedName);
+    QVariantMap nearbyPairingPeer(const QString &peerId) const;
 
     void setSharedProfilePhoto(QByteArray jpeg);
     Q_INVOKABLE void requestProfilePhoto(const QString &peerId);
@@ -82,8 +91,15 @@ public:
     Q_INVOKABLE qint64 nearbyLastSeenMilliseconds(const QString &id) const;
     Q_INVOKABLE qint64 nearbyOnlineMilliseconds(const QString &id) const;
     Q_INVOKABLE void selectPeer(const QString &id);
+    Q_INVOKABLE bool setMessagePinnedHere(const QString &id, bool pinned);
+    Q_INVOKABLE bool hideMessageHere(const QString &id);
+    Q_INVOKABLE bool editMessageForEveryone(const QString &id, const QString &text);
+    Q_INVOKABLE bool deleteMessageForEveryone(const QString &id);
+    Q_INVOKABLE bool sendReply(const QString &message, const QString &replyTo);
     Q_INVOKABLE bool send(const QString &message);
     Q_INVOKABLE void markHomeRead(const QString &messageId);
+    Q_INVOKABLE bool markChatRead(const QString &peerId);
+    Q_INVOKABLE bool markVisibleRead(const QString &peerId, const QStringList &ids);
     Q_INVOKABLE void notifyRead(const QString &messageId);
     Q_INVOKABLE bool react(const QString &messageId, const QString &emoji);
     Q_INVOKABLE bool sendPayload(const QVariantMap &payload);
@@ -103,11 +119,17 @@ signals:
     void selectedPeerChanged();
     void statusTextChanged();
     void incomingMessage(const QString &senderName, const QString &kind);
+    void incomingMessageDetail(const QString &peerId, const QString &senderName,
+                               const QString &kind, const QString &body);
     void peerPresenceChanged(const QString &name, bool online);
     void deliveryFailed(const QString &name);
+    void nearbyPairingInviteReceived(const QString &peerId, const QString &verifiedName,
+                                     const QString &service, const QString &invite);
+    void nearbyPairingInviteDelivered(const QString &peerId, bool delivered);
     void profilePhotoReady(const QString &peerId, const QUrl &photo);
 
 private:
+    bool markReadRows(const QString &peerId, const QStringList &ids, bool all);
     struct Peer {
         QString name;
         QString deviceType;
@@ -134,11 +156,13 @@ private:
         bool online = false;
         bool canAttach = false;
         bool largeFiles = false;
+        bool messageMutation = false;
         bool interactions = false;
         quint16 transferPort = 0;
         QByteArray avatarHash, advertisedCertificate;
         QByteArray trustedAvatarHash, cachedAvatar;
-        QString appVersion;
+        QString appVersion, verifiedPairingName, verifiedPairingType;
+        bool verifiedPairingSupport = false;
         qint64 lastSeenWallMs = 0;
         qint64 metadataSavedAt = -1;
         qint64 avatarRequestedAt = -1;
@@ -152,6 +176,7 @@ private:
         // history. An offline device is listed only if it has a conversation.
         bool listed() const { return online || retainedChat || !messages.isEmpty(); }
     };
+    QString pairingDeviceType() const;
     QJsonObject discoveryAnnouncement() const;
     QByteArray discoveryStamp() const;
     bool observePeer(const QJsonObject &announcement, const QHostAddress &sender,
@@ -180,6 +205,9 @@ private:
     void removeAttachmentBytes(const QVariant &entry);
     bool applyInteraction(const QString &peerId, const QString &targetId, const QString &targetOwner,
                           const QString &event, const QString &emoji, int revision);
+    bool mutateOutgoing(const QString &messageId, const QString &text, bool deleted);
+    bool applyMessageMutation(const QString &peerId, const QString &messageId,
+                              const QString &text, bool deleted, int revision);
     void acknowledgeInteraction(const QString &peerId, const QString &operationId);
     bool setInteractionRow(const QString &peerId, qsizetype position, const QVariantMap &row, bool notify);
     void updateDelivery(const QString &peerId, const QString &messageId, const QString &delivery);
@@ -206,6 +234,7 @@ private:
     QByteArray sharedAvatar_;
     QByteArray sharedAvatarHash_;
     QSet<QString> avatarRequests_;
+    QPointer<QTcpSocket> nearbyPairingFlight_;
     QSet<QString> avatarSubscribers_;
     QString selected_;
     QString notice_;

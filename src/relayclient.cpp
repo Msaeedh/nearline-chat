@@ -222,6 +222,11 @@ void RelayClient::disconnectRelay() {
     roomChatSupported_ = false;
     roomFilesSupported_ = false;
     roomOwner_ = false;
+    roomAdministration_ = roomModerator_ = roomMessageMutation_ = false;
+    roomAdminRequest_ = {};
+    managedInvites_.clear();
+    roomPins_.clear();
+    emit roomAdministrationChanged();
     roomVoiceNotes_ = false;
     roomGroupCalls_ = true;
     syncStarted_.invalidate();
@@ -287,6 +292,7 @@ QVariantList RelayClient::peers() const {
         if (!peer.roomMember && !peer.retainedChat && peer.messages.isEmpty()) continue;
         QVariantMap row{{"id", id}, {"name", peer.name}, {"online", peer.online}, {"photo", peer.avatar},
                         {"externalShares", peer.externalShares},
+                        {"roomMember", peer.roomMember}, {"roomModerator", peer.roomModerator}, {"roomCreator", peer.roomCreator},
                         {"lastSeenMs", peer.online ? qint64(0) : peer.lastSeenWallMs}, {"appVersion", peer.appVersion}};
         const auto summary = ConversationOverview::summary(peer.messages);
         for (auto it = summary.cbegin(); it != summary.cend(); ++it) row.insert(it.key(), it.value());
@@ -295,9 +301,16 @@ QVariantList RelayClient::peers() const {
     return result;
 }
 
+int RelayClient::unreadMessageCount() const {
+    int unread = ConversationOverview::summary(roomMessages_).value("unread").toInt();
+    for (const auto &peer : peers_)
+        unread += ConversationOverview::summary(peer.messages).value("unread").toInt();
+    return unread;
+}
+
 QVariantList RelayClient::messages() const {
     const auto it = peers_.constFind(selected_);
-    return it == peers_.cend() ? QVariantList{} : it->messages;
+    return it == peers_.cend() ? QVariantList{} : MessageViewFlags::visible(it->messages);
 }
 
 QString RelayClient::selectedPeerName() const {
@@ -373,11 +386,15 @@ bool RelayClient::updateRoomOptions(const QString &title, const QString &descrip
     return true;
 }
 
-bool RelayClient::sendRoomText(const QString &message) {
+bool RelayClient::sendRoomText(const QString &message) { return sendRoomReply(message, {}); }
+
+bool RelayClient::sendRoomReply(const QString &message, const QString &replyTo) {
+    if (!replyTo.isEmpty() && !isId(replyTo)) return false;
     const auto text = message.trimmed();
     if (!roomChatSupported_ || state_ != QStringLiteral("online") || !validText(text)
         || outbox_.size() >= kMaxOutbox) return false;
-    const QJsonObject row{{"kind", "room-text"}, {"text", text}, {"id", newId()}, {"to", "@room"}};
+    QJsonObject row{{"kind", "room-text"}, {"text", text}, {"id", newId()}, {"to", "@room"}};
+    if (!replyTo.isEmpty()) row["replyTo"] = replyTo;
     outbox_.push_back(row);
     recordRoomText(row, name_, true);
     expediteSync();
@@ -446,6 +463,8 @@ void RelayClient::recordRoomText(const QJsonObject &message, const QString &name
         {"time", QDateTime::currentDateTime().toString("HH:mm")}, {"receivedAt", QDateTime::currentMSecsSinceEpoch()}};
     if (!outgoing) row["homeUnread"] = true;
     if ((file || voice) && outgoing) row["canCancel"] = true;
+    const auto quote = message.value("replyTo").toString();
+    if (!voice && !file && isId(quote) && quote != id) row["replyTo"] = quote;
     if (voice || file) {
         row["name"] = fileName;
         row["data"] = message.value("data").toString();
@@ -458,11 +477,18 @@ void RelayClient::recordRoomText(const QJsonObject &message, const QString &name
     stored.remove("_newArchive");
     roomMessages_.last() = stored;
     emit roomMessagesChanged();
-    if (!outgoing) emit incomingMessage(name, voice ? QStringLiteral("voice") : file ? QStringLiteral("file") : QStringLiteral("text"));
+    if (!outgoing) emit incomingRoomMessage(name,
+        voice ? QStringLiteral("voice") : file ? QStringLiteral("file") : QStringLiteral("text"),
+        voice || file ? QString() : message.value("text").toString());
 }
 
-bool RelayClient::send(const QString &message) {
-    return enqueue(QJsonObject{{"kind", "text"}, {"text", message.trimmed()}});
+bool RelayClient::send(const QString &message) { return sendReply(message, {}); }
+
+bool RelayClient::sendReply(const QString &message, const QString &replyTo) {
+    if (!replyTo.isEmpty() && !isId(replyTo)) return false;
+    QJsonObject row{{"kind", "text"}, {"text", message.trimmed()}};
+    if (!replyTo.isEmpty()) row["replyTo"] = replyTo;
+    return enqueue(row);
 }
 bool RelayClient::sendPayload(const QVariantMap &payload) {
     const QString kind = payload.value("kind").toString();
@@ -732,6 +758,35 @@ void RelayClient::setPendingCancelable(const QString &peerId, const QString &id,
     }
 }
 
+bool RelayClient::setMessagePinnedHere(const QString &id, bool pinned, bool roomWide) {
+    return updateLocalMessageFlag(id, roomWide, false, pinned);
+}
+
+bool RelayClient::hideMessageHere(const QString &id, bool roomWide) {
+    return updateLocalMessageFlag(id, roomWide, true, false);
+}
+
+bool RelayClient::updateLocalMessageFlag(const QString &id, bool roomWide, bool hide, bool pinned) {
+    auto peer = peers_.find(selected_);
+    if (!isId(id) || (!roomWide && peer == peers_.end())) return false;
+    auto &rows = roomWide ? roomMessages_ : peer->messages;
+    for (qsizetype i = 0; i < rows.size(); ++i) {
+        auto row = rows.at(i).toMap();
+        if (row.value("messageId") != id || MessageViewFlags::hidden(row)) continue;
+        if (hide) MessageViewFlags::hide(row);
+        else row["pinnedLocal"] = pinned;
+        auto next = rows;
+        next[i] = row;
+        if (persistHistory_ && !history_.save(roomWide ? QStringLiteral("@room") : selected_,
+                roomWide ? room_ : peer->name, next)) return false;
+        rows = std::move(next);
+        if (roomWide) emit roomMessagesChanged();
+        else { emit messagesChanged(); emit peersChanged(); }
+        return true;
+    }
+    return false;
+}
+
 void RelayClient::markHomeRead(const QString &messageId, bool roomWide) {
     const auto peer = peers_.find(selected_);
     if (!isId(messageId) || (!roomWide && peer == peers_.end())) return;
@@ -740,12 +795,70 @@ void RelayClient::markHomeRead(const QString &messageId, bool roomWide) {
         auto row = entry.toMap();
         if (row.value("messageId") != messageId || row.value("outgoing").toBool()) continue;
         if (!row.remove("homeUnread")) return;
+        const auto prev = entry;
         entry = row;
-        history_.save(roomWide ? QStringLiteral("@room") : selected_, roomWide ? room_ : peer->name, rows);
+        if (persistHistory_ && !history_.save(roomWide ? QStringLiteral("@room") : selected_, roomWide ? room_ : peer->name, rows)) {
+            entry = prev;
+            return;
+        }
         if (roomWide) emit roomMessagesChanged();
         else emit peersChanged();
         return;
     }
+}
+
+bool RelayClient::markChatRead(const QString &peerId) { return markReadRows(peerId, {}, true); }
+
+bool RelayClient::markVisibleRead(const QString &peerId, const QStringList &ids) {
+    return markReadRows(peerId, ids, false);
+}
+
+bool RelayClient::markReadRows(const QString &peerId, const QStringList &ids, bool all) {
+    if (!all && ids.isEmpty()) return true;
+    const QSet<QString> selected(ids.cbegin(), ids.cend());
+    const bool roomWide = peerId == QStringLiteral("@room");
+    auto peer = peers_.find(peerId);
+    if (!roomWide && peer == peers_.end()) return false;
+    auto &rows = roomWide ? roomMessages_ : peer->messages;
+    auto next = rows;
+    QList<QJsonObject> receipts;
+    bool modified = false;
+    for (auto &entry : next) {
+        auto row = entry.toMap();
+        const auto id = row.value("messageId").toString();
+        if (!row.value("homeUnread").toBool() || row.value("outgoing").toBool()
+            || (!all && !selected.contains(id))) continue;
+        row.remove("homeUnread");
+        const auto author = row.value(roomWide ? "activityAuthor" : "peerId").toString();
+        if (messageActivitySupported_ && isId(id) && isId(author)
+            && !activitySeen_.contains(author + id))
+            receipts.append(QJsonObject{{"id", id}, {"author", author}, {"room", roomWide}, {"seen", true}});
+        entry = row;
+        modified = true;
+    }
+    if (!modified) return true;
+    if (persistHistory_ && !history_.save(peerId, roomWide ? room_ : peer->name, next)) return false;
+    rows = std::move(next);
+    // Keep this queue finite. Bound growth to the retained timeline on this
+    // relay; append after existing operations so prior actions are not lost.
+    for (const auto &receipt : receipts) {
+        if (activityPending_.size() >= 8192) break;
+        activitySeen_.insert(receipt.value("author").toString() + receipt.value("id").toString());
+        activityPending_.append(receipt);
+    }
+    if (!receipts.isEmpty()) refresh();
+    if (roomWide) emit roomMessagesChanged();
+    else {
+        if (selected_ == peerId) emit messagesChanged();
+        emit peersChanged();
+    }
+    return true;
+}
+
+void RelayClient::markAllChatsRead() {
+    const auto ids = peers_.keys();
+    markChatRead(QStringLiteral("@room"));
+    for (const auto &id : ids) markChatRead(id);
 }
 
 bool RelayClient::record(const QString &peerId, const QJsonObject &message, bool outgoing) {
@@ -775,6 +888,8 @@ bool RelayClient::record(const QString &peerId, const QJsonObject &message, bool
                                   {"time", QDateTime::currentDateTime().toString("HH:mm")},
                                   {"receivedAt", QDateTime::currentMSecsSinceEpoch()}};
     if (!outgoing) row["homeUnread"] = true;
+    const auto quote = message.value("replyTo").toString();
+    if (kind == QLatin1String("text") && isId(quote) && quote != id) row["replyTo"] = quote;
     if (outgoing && (kind == QStringLiteral("file") || kind == QStringLiteral("voice")))
         row["canCancel"] = true;
     if (durable) {
@@ -794,7 +909,10 @@ bool RelayClient::record(const QString &peerId, const QJsonObject &message, bool
     const auto senderName = it->name;
     emit peersChanged();
     if (selected_ == peerId) emit messagesChanged();
-    if (!outgoing) emit incomingMessage(senderName, kind);
+    if (!outgoing) {
+        emit incomingMessage(senderName, kind);
+        emit incomingMessageDetail(peerId, senderName, kind, text);
+    }
     return true;
 }
 
@@ -1014,6 +1132,81 @@ void RelayClient::receiveFilePart(const QString &sender, const QJsonObject &item
     }
 }
 
+bool RelayClient::mutateRoomMessage(const QString &id, bool roomWide, const QString &value, bool deleted) {
+    if (!roomMessageMutation_ || state_ != "online" || roomAdminBusy() || !isId(id)) return false;
+    const auto text = value.trimmed();
+    if (!deleted && !validText(text)) return false;
+    const auto peer = peers_.constFind(selected_);
+    if (!roomWide && peer == peers_.cend()) return false;
+    const auto &rows = roomWide ? roomMessages_ : peer->messages;
+    for (const auto &entry : rows) {
+        const auto row = entry.toMap();
+        if (row.value("messageId") != id || !row.value("outgoing").toBool() || MessageViewFlags::hidden(row)) continue;
+        const auto delivery = row.value("delivery").toString();
+        if (delivery != "sent" && delivery != "accepted" && delivery != "read") return false;
+        const auto kind = row.value("kind").toString();
+        if (!deleted && kind != "text" && kind != "room-text") return false;
+        roomAdminRequest_ = {{"message", id}, {"room", roomWide}, {"text", text}, {"action", deleted ? "delete" : "edit"},
+            {"id", QUuid::createUuid().toString(QUuid::WithoutBraces)}};
+        emit roomAdministrationChanged();
+        expediteSync();
+        return true;
+    }
+    return false;
+}
+
+void RelayClient::applyRoomEdits(const QJsonArray &edits) {
+    if (edits.size() > 48) return;
+    bool directChanged = false, roomChanged = false;
+    for (const auto &entry : edits) {
+        const auto update = entry.toObject();
+        const auto author = update.value("sender").toString(), id = update.value("message").toString();
+        const auto peerId = update.value("peer").toString(), text = update.value("text").toString();
+        const bool roomWide = update.value("room").toBool();
+        const bool deleted = update.value("deleted").toBool();
+        const auto revision = parseCursor(update.value("revision"));
+        if (!isId(author) || !isId(id) || revision <= 0 || !update.value("deleted").isBool()
+            || !update.value("room").isBool() || (!deleted && !validText(text))) continue;
+        auto peer = peers_.find(peerId);
+        if (!roomWide && (!isId(peerId) || peer == peers_.end() || (author != id_ && author != peerId))) continue;
+        auto &rows = roomWide ? roomMessages_ : peer->messages;
+        for (qsizetype i = 0; i < rows.size(); ++i) {
+            auto row = rows.at(i).toMap();
+            const auto rowAuthor = row.value("outgoing").toBool() ? id_
+                : row.value(roomWide ? "activityAuthor" : "peerId").toString();
+            if (row.value("messageId") != id || rowAuthor != author) continue;
+            if (row.value("messageDeleted").toBool() || row.value("_roomEditRevision").toLongLong() >= revision) break;
+            if (!deleted && row.value("kind") != "text" && row.value("kind") != "room-text") break;
+            if (deleted) MessageViewFlags::tombstone(row);
+            else { row["text"] = text; row["messageEdited"] = true; }
+            row["_roomEditRevision"] = revision;
+            auto next = rows;
+            next[i] = row;
+            if (persistHistory_ && !history_.save(roomWide ? QStringLiteral("@room") : peerId,
+                    roomWide ? room_ : peer->name, next)) break;
+            rows = std::move(next);
+            roomChanged |= roomWide;
+            directChanged |= !roomWide && selected_ == peerId;
+            break;
+        }
+    }
+    if (roomChanged) emit roomMessagesChanged();
+    if (directChanged) emit messagesChanged();
+}
+
+bool RelayClient::roomAdmin(const QString &action, const QVariantMap &fields) {
+    if (!roomAdministration_ || state_ != QStringLiteral("online") || roomAdminBusy()) return false;
+    const bool ownerOnly = action == "invite" || action == "revoke" || action == "grant" || action == "demote";
+    if (ownerOnly ? !roomOwner_ : (!roomOwner_ && !roomModerator_)) return false;
+    if (!ownerOnly && action != "kick" && action != "pin" && action != "unpin") return false;
+    roomAdminRequest_ = QJsonObject::fromVariantMap(fields);
+    roomAdminRequest_.insert("id", QUuid::createUuid().toString(QUuid::WithoutBraces));
+    roomAdminRequest_.insert("action", action);
+    emit roomAdministrationChanged();
+    expediteSync();
+    return true;
+}
+
 void RelayClient::startSync() {
     if (reply_ || endpoint_.isEmpty() || state_ == QStringLiteral("rejected")) return;
     if (!droppedOutboxId_.isEmpty()) {
@@ -1047,6 +1240,7 @@ void RelayClient::startSync() {
     if (!roomOwnerKey_.isEmpty()) content.insert("roomOwner", roomOwnerKey_);
     sentRoomOptions_ = roomOptions_;
     if (!sentRoomOptions_.isEmpty()) content.insert("roomOptions", sentRoomOptions_);
+    if (!roomAdminRequest_.isEmpty()) content.insert("roomAdmin", roomAdminRequest_);
     content.insert("photo", sharedAvatarEncoded_);
     content.insert("appVersion", QCoreApplication::applicationVersion());
     content.insert("presenceDetails", true);
@@ -1196,7 +1390,7 @@ void RelayClient::finishSync(QNetworkReply *reply) {
     failures_ = 0;
     if (roomOptions_ == sentRoomOptions_) roomOptions_ = {};
     applyState(QStringLiteral("online"));
-    if (readyOutboxIndex() >= 0 || !roomOptions_.isEmpty()) expediteSync();
+    if (readyOutboxIndex() >= 0 || !roomOptions_.isEmpty() || roomAdminBusy()) expediteSync();
     else poll_.start(regularPollMs());
 }
 
@@ -1219,6 +1413,32 @@ bool RelayClient::applyResponse(const QJsonObject &response, const QString &sent
         emit externalSharesChanged();
     }
     expireExternalShares();
+    const auto admin = response.value("roomAdministration").toBool();
+    const auto moderator = admin && response.value("roomModerator").toBool();
+    const auto mutation = admin && response.value("roomMessageMutation").toBool();
+    const auto managed = response.value("managedInvites").toArray().toVariantList();
+    const auto pins = response.value("roomPins").toArray().toVariantList();
+    const auto operation = response.value("roomAdminResult").toObject();
+    const bool waiting = roomAdminBusy();
+    const bool completed = waiting && (!admin || operation.value("id") == roomAdminRequest_.value("id"));
+    const auto requestAction = roomAdminRequest_.value("action").toString();
+    const auto requestGroup = roomAdminRequest_.value("room").toBool();
+    if (completed) roomAdminRequest_ = {};
+    if (roomAdministration_ != admin || roomModerator_ != moderator || roomMessageMutation_ != mutation || managedInvites_ != managed
+        || roomPins_ != pins || completed) {
+        roomAdministration_ = admin;
+        roomModerator_ = moderator;
+        roomMessageMutation_ = mutation;
+        managedInvites_ = managed.size() <= 24 ? managed : QVariantList{};
+        roomPins_ = pins.size() <= 24 ? pins : QVariantList{};
+        emit roomAdministrationChanged();
+    }
+    if (completed) {
+        const auto token = operation.value("token").toString();
+        if (requestAction == "edit" || requestAction == "delete")
+            emit roomMessageMutationFinished(admin && operation.value("ok").toBool(), requestGroup);
+        else emit roomAdminFinished(admin && operation.value("ok").toBool(), token);
+    }
     const auto chat = response.value("roomChat").toBool();
     const auto owner = !roomOwnerKey_.isEmpty() && response.value("roomOwner").toBool();
     const auto title = cleanLabel(response.value("roomTitle").toString(), 64);
@@ -1293,6 +1513,9 @@ bool RelayClient::applyResponse(const QJsonObject &response, const QString &sent
         }
         const auto version = DeviceVersion::validated(peer.value("appVersion"));
         item.appVersion = version;
+        item.roomModerator = peer.value("roomModerator").toBool();
+        item.roomCreator = peer.value("roomCreator").toBool();
+
         const auto ago = peer.value("lastSeenAgoMs").toInteger(-1);
         // Keep the last actually observed time for legacy relays. Modern
         // relays send a bounded duration, avoiding dependence on their clocks.
@@ -1365,6 +1588,7 @@ bool RelayClient::applyResponse(const QJsonObject &response, const QString &sent
             completeSend(id, false);
         }
     }
+    if (roomMessageMutation_) applyRoomEdits(response.value("roomEdits").toArray());
     applyMessageActivity(response);
     trimHistories();
     if (before != peers()) {

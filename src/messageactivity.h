@@ -13,6 +13,16 @@
 // its author and peers to whom it was actually offered can query or update it.
 class MessageActivity final {
 public:
+    QPair<QString, QString> messageScope(const QString &author, const QString &id) const {
+        const auto row = rows_.constFind(author + id);
+        return row != rows_.cend() ? qMakePair(row->recipient, row->kind) : QPair<QString, QString>{};
+    }
+
+    bool roomContains(const QString &author, const QString &id) const {
+        const auto row = rows_.constFind(author + id);
+        return row != rows_.cend() && row->recipient == QStringLiteral("@room");
+    }
+
     void trim(qint64 now, qint64 ttl) {
         for (auto it = rows_.begin(); it != rows_.end();)
             it = now - it->time >= ttl ? rows_.erase(it) : std::next(it);
@@ -28,6 +38,7 @@ public:
         }
         Row fresh;
         fresh.recipient = recipient;
+        fresh.kind = item.value("kind").toString();
         fresh.time = now;
         rows_.insert(key, fresh);
     }
@@ -94,7 +105,7 @@ public:
 
 private:
     struct Row {
-        QString recipient;
+        QString recipient, kind;
         qint64 time = 0, revision = 0;
         QSet<QString> delivered;
         QHash<QString, QString> seen;

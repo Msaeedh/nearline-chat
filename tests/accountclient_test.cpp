@@ -166,11 +166,25 @@ int main(int argc, char **argv) {
         }) || pcVoiceNotifications != 1 || phoneVoiceNotifications != 1 || senderNotifications != 0)
         return fail("Voice did not synchronize once to both recipients, or the sender was notified for its own message.");
 
-    if (!pc->markRead(peer) || !waitUntil([&] {
+    QString textId;
+    for (const auto &item : pc->messages())
+        if (item.toMap().value("text").toString() == text)
+            textId = item.toMap().value("id").toString();
+    const auto voiceId = find(*pc, voiceName, "incoming").value("id").toString();
+    QStringList dismissedOnPhone;
+    QObject::connect(phone.get(), &AccountClient::receivedMessageRead, &app,
+        [&](const QString &from, const QString &id) { if (from == peer) dismissedOnPhone.append(id); });
+    if (textId.isEmpty() || voiceId.isEmpty() || !pc->markVisibleRead(peer, {textId}) || !waitUntil([&] {
         for (const auto &item : phone->messages())
-            if (item.toMap().value("text").toString() == text && item.toMap().value("read").toBool()) return true;
+            if (item.toMap().value("id").toString() == textId && item.toMap().value("read").toBool())
+                return dismissedOnPhone == QStringList{textId};
         return false;
-    })) return fail("Read state set on the PC did not converge on the phone.");
+    }) || find(*phone, voiceName, "incoming").value("read").toBool())
+        return fail("Reading a visible message dismissed the wrong linked notice or marked unseen messages read.");
+    if (!pc->markRead(peer) || !waitUntil([&] {
+        return find(*phone, voiceName, "incoming").value("read").toBool()
+            && dismissedOnPhone == QStringList{textId, voiceId};
+    })) return fail("Explicit mark-chat-read did not converge for the remaining linked message.");
 
     const auto initialFile = QStringLiteral("آزمون پوشه.txt");
     if (!other->sendPayload(owner, payload(initialFile)) || !waitUntil([&] {
@@ -232,6 +246,102 @@ int main(int argc, char **argv) {
 
     if (!pc->revokeDevice(linkedId) || !waitUntil([&] { return !phone->authenticated(); }, 18000))
         return fail("Revoked device retained account access.");
+    auto nearbyPhone = setup("nearby-phone", "phone");
+    const auto accountName = QStringLiteral("مینا");
+    QString reportedPhoneName = QStringLiteral("Different");
+    const auto pcPeer = QVariantMap{{"id", "nearby-pc"}, {"name", accountName}, {"type", "desktop"},
+                                    {"address", "192.168.10.2"}, {"version", "1.5.0"}};
+    nearbyPhone->useNearbyPairing([&] { return accountName; }, [&](const QString &) { return pcPeer; },
+                                [](auto &&...) { return false; });
+    pc->useNearbyPairing([&] { return accountName; },
+        [&](const QString &id) {
+            return QVariantMap{{"id", id}, {"name", reportedPhoneName}, {"type", "mobile"},
+                               {"address", "192.168.10.3"}, {"version", "1.5.0"}};
+        },
+        [&](const QString &id, const QString &url, const QString &invitation, const QString &name) {
+            QTimer::singleShot(0, &app, [&, id, url, invitation, name] {
+                nearbyPhone->receiveNearbyPairing("nearby-pc", name, url, invitation);
+                pc->nearbyPairingDelivered(id, true);
+            });
+            return true;
+        });
+    if (pc->startNearbyPairing("nearby-phone"))
+        return fail("Mismatched Nearby display names were allowed to reach the HTTPS pairing step.");
+    reportedPhoneName = accountName;
+    if (!pc->startNearbyPairing("nearby-phone") || !waitUntil([&] {
+            return pc->nearbyPairingState() == "awaiting-code" && nearbyPhone->nearbyPairingState() == "invited";
+        }) || nearbyPhone->authenticated() || !nearbyPhone->nearbyPairingCode().isEmpty()
+        || !pc->nearbyPairingCode().isEmpty() || !nearbyPhone->serviceUrl().isEmpty())
+        return fail("Nearby invitation leaked a code or mutated the phone before its consent.");
+    if (!nearbyPhone->acceptNearbyPairing() || !waitUntil([&] {
+            return nearbyPhone->nearbyPairingState() == "display-code";
+        }) || !pc->nearbyPairingCode().isEmpty())
+        return fail("The six-digit code did not appear exclusively on the consenting phone.");
+    const auto pin = nearbyPhone->nearbyPairingCode();
+    const auto wrongPin = pin == "012345" ? QStringLiteral("012346") : QStringLiteral("012345");
+    if (pin.size() != 6 || !pc->verifyNearbyPairing(wrongPin)
+        || !waitUntil([&] { return !pc->busy(); }) || nearbyPhone->authenticated()
+        || !pc->verifyNearbyPairing(pin)
+        || !waitUntil([&] { return nearbyPhone->authenticated(); })
+        || nearbyPhone->accountId() != pc->accountId() || nearbyPhone->deviceId() == pc->deviceId())
+        return fail("Nearby pairing accepted an incorrect code or did not link the phone to the computer account.");
+    const auto savedFile = QStringLiteral("Notes for myself.txt");
+    const auto savedText = QStringLiteral("A note to myself");
+    if (!nearbyPhone->selectAccount(owner) || !pc->selectAccount(owner)
+        || !pc->sendText(owner, savedText) || !pc->sendPayload(owner, payload(savedFile))
+        || !waitUntil([&] {
+            return countText(*nearbyPhone, savedText) == 1
+                && bytesMatch(*nearbyPhone, find(*nearbyPhone, savedFile, "outgoing"), savedFile);
+        }) || countText(*pc, savedText) != 1)
+        return fail("Saved Messages did not sync one copy of notes and attachment bytes across linked devices.");
+    const auto originalText = QStringLiteral("Message before correction");
+    const auto editedText = QStringLiteral("Corrected account message");
+    const auto messageByText = [](AccountClient &client, const QString &value) {
+        for (const auto &item : client.messages()) {
+            const auto row = item.toMap();
+            if (row.value("text").toString() == value) return row;
+        }
+        return QVariantMap{};
+    };
+    if (!nearbyPhone->selectAccount(peer) || !pc->selectAccount(peer) || !other->selectAccount(owner)
+        || !waitUntil([&] { return other->messageMutationSupported(); })
+        || !other->sendText(owner, originalText) || !waitUntil([&] {
+            return countText(*pc, originalText) == 1 && countText(*nearbyPhone, originalText) == 1;
+        }))
+        return fail("Could not stage a linked-account message mutation fixture.");
+    auto originalRow = messageByText(*pc, originalText);
+    const auto mutationId = originalRow.value("id").toString();
+    if (mutationId.isEmpty() || !pc->setMessagePinnedHere(mutationId, true)
+        || !messageByText(*pc, originalText).value("pinnedLocal").toBool()
+        || messageByText(*nearbyPhone, originalText).value("pinnedLocal").toBool()
+        || pc->editMessageForEveryone(mutationId, editedText)
+        || !other->editMessageForEveryone(mutationId, editedText)
+        || !waitUntil([&] { return countText(*pc, editedText) == 1 && countText(*nearbyPhone, editedText) == 1; }))
+        return fail("Account message edit, permissions, or private pin failed.");
+    const auto replyText = QStringLiteral("Linked reply to the revised message");
+    if (!pc->accountReplySupported() || pc->sendReply(owner, replyText, mutationId)
+        || !pc->sendReply(peer, replyText, mutationId)
+        || !waitUntil([&] { return messageByText(*other, replyText).value("reply_to").toString() == mutationId; }))
+        return fail("Linked reply quoted the wrong conversation or lost its reference over HTTPS.");
+    const auto resultRow = messageByText(*pc, editedText);
+    if (!resultRow.value("pinnedLocal").toBool() || !resultRow.value("messageEdited").toBool()
+        || resultRow.value("created_at") != originalRow.value("created_at")
+        || !nearbyPhone->hideMessageHere(mutationId) || countText(*nearbyPhone, editedText) != 0
+        || countText(*pc, editedText) != 1)
+        return fail("An edit moved the message, removed its pin, or a local hide affected another device.");
+    nearbyPhone.reset();
+    nearbyPhone = setup("nearby-phone", "phone");
+    if (!nearbyPhone->selectAccount(peer) || countText(*nearbyPhone, editedText) != 0
+        || !other->deleteMessageForEveryone(mutationId)
+        || !waitUntil([&] { return countText(*pc, editedText) == 0 && countText(*other, editedText) == 0; }))
+        return fail("Local hide was not durable or delete did not synchronize.");
+    nearbyPhone->refresh();
+    if (countText(*nearbyPhone, editedText) != 0)
+        return fail("A deleted account message reappeared after reconnect.");
+    if (!nearbyPhone->signOutCurrentDevice()
+        || !waitUntil([&] { return !nearbyPhone->authenticated() && pc->devices().size() == 1; }, 18000)
+        || !pc->authenticated())
+        return fail("Phone sign-out did not revoke only that device.");
     fixture.kill();
     fixture.waitForFinished(3000);
     return 0;

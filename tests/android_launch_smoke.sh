@@ -57,6 +57,17 @@ done
 "$adb" -s "$device" install "$apk"
 "$adb" -s "$device" logcat -c
 package=com.saeed.nearlinechat
+# Test Android Package Manager resolution of the installed APK, not just
+# the source manifest. External shares must reach Nearline's Activity.
+for share in SEND SEND_MULTIPLE; do
+    targets="$(timeout 10 "$adb" -s "$device" shell cmd package query-activities --brief \
+        -a "android.intent.action.$share" -c android.intent.category.DEFAULT -t image/png -p "$package")"
+    if ! grep -Fq "$package.NearlineActivity" <<< "$targets" &&
+       ! grep -Fq "$package/.NearlineActivity" <<< "$targets"; then
+        printf 'Nearline is not registered for %s image/png:\n%s\n' "$share" "$targets" >&2
+        exit 1
+    fi
+done
 "$adb" -s "$device" shell am start -W -n "$package/$package.NearlineActivity"
 # ARM translation and first-run initialization can be slow on a busy runner.
 # Require the exact TLS marker, a live process, resumed Activity, and no crash;

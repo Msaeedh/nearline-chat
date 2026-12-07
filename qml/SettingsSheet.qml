@@ -23,13 +23,14 @@ Popup {
     property bool feedbackIsError: false
     readonly property bool wide: width >= 610
     readonly property bool phone: Qt.platform.os === "android" || Qt.platform.os === "ios"
-    readonly property bool light: prefs.themeMode === "light"
+    readonly property bool light: prefs.themeMode === "light" || prefs.themeMode === "peach"
     readonly property bool hacker: prefs.themeMode === "hacker"
-    readonly property color surface: hacker ? appWindow.sidebar : light ? "#f5f4ed" : "#101814"
-    readonly property color panel: hacker ? appWindow.raised : light ? "#ffffff" : "#18241f"
-    readonly property color line: hacker ? appWindow.divider : light ? "#cbd3c8" : "#34473e"
-    readonly property color titleInk: hacker ? appWindow.ink : light ? "#1d2b24" : "#f0f7f1"
-    readonly property color quietInk: hacker ? appWindow.hint : light ? "#4c5f54" : "#bacbc1"
+    readonly property var preset: appWindow.themePreset || null
+    readonly property color surface: preset ? preset.settings : hacker ? appWindow.sidebar : light ? "#f5f4ed" : "#101814"
+    readonly property color panel: preset ? preset.raised : hacker ? appWindow.raised : light ? "#ffffff" : "#18241f"
+    readonly property color line: preset ? preset.divider : hacker ? appWindow.divider : light ? "#cbd3c8" : "#34473e"
+    readonly property color titleInk: preset ? preset.ink : hacker ? appWindow.ink : light ? "#1d2b24" : "#f0f7f1"
+    readonly property color quietInk: preset ? preset.hint : hacker ? appWindow.hint : light ? "#4c5f54" : "#bacbc1"
     readonly property color red: light ? "#a62827" : "#ff9f9e"
     readonly property color highlight: appWindow.accent
     readonly property color highlightInk: appWindow.accentInk
@@ -624,6 +625,9 @@ Popup {
                             ThemeChoice { objectName: "lightThemeButton"; text: qsTr("Light"); mode: "light" }
                             ThemeChoice { objectName: "hackerThemeButton"; text: qsTr("Hacker"); mode: "hacker" }
                         }
+                        ThemeChoice { objectName: "violetThemeButton"; text: qsTr("Violet Signal"); mode: "violet" }
+                        ThemeChoice { objectName: "chromeThemeButton"; text: qsTr("Midnight Chrome"); mode: "chrome" }
+                        ThemeChoice { objectName: "peachThemeButton"; text: qsTr("Ink & Peach"); mode: "peach" }
                         CopyText { text: qsTr("Palette"); font.weight: Font.DemiBold }
                         RowLayout {
                             Layout.fillWidth: true
@@ -1235,6 +1239,15 @@ Popup {
                             onClicked: sheet.saveProfile()
                         }
                         Helper { visible: text.length > 0; text: sheet.profileFeedback }
+                        Action {
+                            text: qsTr("Backup and restore")
+                            objectName: "profileBackupButton"
+                            Layout.fillWidth: true
+                            onClicked: {
+                                sheet.close()
+                                sheet.appWindow.openAccountBackup()
+                            }
+                        }
                         Rule {}
                         Eyebrow { text: qsTr("AT A GLANCE") }
                         RowLayout {

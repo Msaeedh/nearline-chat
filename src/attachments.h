@@ -44,6 +44,9 @@ public:
     bool playbackSeekable() const;
 
     Q_INVOKABLE bool chooseChatFiles();
+    Q_INVOKABLE QVariantMap takeIncomingShare();
+    Q_INVOKABLE void discardIncomingShare(const QVariantList &files);
+    Q_INVOKABLE QUrl sharedPhotoPreview(const QUrl &file) const;
     Q_INVOKABLE QVariantMap prepareFile(const QUrl &url);
     Q_INVOKABLE QVariantMap prepareFileWithLimit(const QUrl &url, int limit);
     Q_INVOKABLE bool isLocalDropFile(const QUrl &url) const;

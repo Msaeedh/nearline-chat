@@ -1,5 +1,7 @@
 #include "deviceprotocol.h"
 #include "deviceversion.h"
+#include "transportsecurity.h"
+#include <openssl/rand.h>
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -99,6 +101,8 @@ QJsonObject checkedMessage(const QJsonObject &raw, const QString &sender) {
         const auto value = raw.value("text").toString();
         if (!validText(value, 2000, true) || value.toUtf8().size() > 3072) return {};
         message.insert("text", value);
+        const auto quote = raw.value("replyTo").toString();
+        if (validId(quote) && quote != id) message.insert("replyTo", quote);
     } else if (kind == QLatin1String("file") || kind == QLatin1String("voice")
                || kind == QLatin1String("room-voice") || kind == QLatin1String("room-file")
                || kind == QLatin1String("file-part")) {
@@ -136,6 +140,7 @@ DeviceProtocol::DeviceProtocol(QString room, QString token, Clock clock, QString
     : room_(std::move(room)), secretHash_(digest(token)), ownerHash_(owner.isEmpty() ? QByteArray{} : digest(owner)),
       clock_(std::move(clock)),
       seq_(QDateTime::currentMSecsSinceEpoch() * 1024) {
+    if (!NearlineSecurity::inviteFingerprint(token).isEmpty()) invitePrefix_ = token.left(token.size() - 43);
     elapsed_.start();
 }
 
@@ -159,12 +164,132 @@ DeviceProtocol::Response DeviceProtocol::handle(const QByteArray &path, const QJ
     const auto token = body.value("token").toString();
     if (!validId(identity) || !validCredential(key) || !validCredential(token))
         return fail(400, "Invalid request credentials");
-    const bool match = equalHash(digest(token), secretHash_);
-    if (!match || body.value("room").toString() != room_) return fail(403, "Invalid room or invite token");
+    if (body.value("room").toString() != room_) return fail(403, "Invalid room or invite token");
     const auto now = clock_ ? clock_() : elapsed_.elapsed();
     trim(now);
+    for (auto it = invites_.begin(); it != invites_.end();)
+        it = it->expires <= now ? invites_.erase(it) : std::next(it);
+    for (auto it = adminResults_.begin(); it != adminResults_.end();)
+        it = now - it->time >= messageTtl ? adminResults_.erase(it) : std::next(it);
+    for (auto it = roomEdits_.begin(); it != roomEdits_.end();)
+        it = now - it->time >= messageTtl ? roomEdits_.erase(it) : std::next(it);
     const auto proof = digest(key);
-    return path == "/v1/sync" ? sync(body, identity, proof, now) : voice(body, identity, proof, now);
+    const auto memberProof = identity.toLatin1() + proof;
+    const auto hash = digest(token);
+    const bool existing = equalHash(hash, secretHash_) || grants_.value(memberProof).contains(hash);
+    const auto managed = invites_.find(hash);
+    const bool joining = !existing && path == "/v1/sync" && managed != invites_.end()
+        && (!managed->once || !managed->used);
+    if (kicked_.contains(memberProof) || (!existing && !joining)) return fail(403, "Invalid room or invite token");
+    if (joining && (grants_.size() >= 256 || grants_.value(memberProof).size() >= 16))
+        return fail(503, "This room has reached its invitation limit");
+    auto result = path == "/v1/sync" ? sync(body, identity, proof, now) : voice(body, identity, proof, now);
+    if (joining && result.first == 200) {
+        grants_[memberProof].insert(hash);
+        auto used = invites_.find(hash);
+        if (used != invites_.end() && used->once) used->used = true;
+    }
+    return result;
+}
+
+QJsonObject DeviceProtocol::administer(const QJsonValue &value, const QString &identity,
+                                               const QByteArray &key, bool owner, qint64 now) {
+    const auto request = value.toObject();
+    const auto op = request.value("id").toString();
+    if (!validId(op)) return {};
+    const auto stamp = identity.toLatin1() + key + op.toLatin1();
+    const auto previous = adminResults_.constFind(stamp);
+    if (previous != adminResults_.cend()) return previous->result;
+    QJsonObject answer{{"id", op}, {"ok", false}};
+    if (adminResults_.size() >= 128) return answer;
+    const auto kind = request.value("action").toString();
+    const auto targetId = request.value("member").toString();
+    auto target = members_.find(targetId);
+    const bool targetVisible = validId(targetId) && targetId != identity
+        && target != members_.end() && !owners_.contains(targetId);
+    const bool moderator = equalHash(moderators_.value(identity), key);
+    if (kind == "edit" || kind == "delete") {
+        const auto message = request.value("message").toString();
+        const auto label = identity + message;
+        const auto prior = roomEdits_.constFind(label);
+        const auto scope = messageActivity_.messageScope(identity, message);
+        const auto text = request.value("text").toString().trimmed();
+        const auto deleting = kind == "delete";
+        if (validId(message) && !scope.first.isEmpty() && (prior != roomEdits_.cend() || roomEdits_.size() < 48)
+            && (prior == roomEdits_.cend() || !prior->data.value("deleted").toBool())
+            && request.value("room").isBool() && request.value("room").toBool() == (scope.first == "@room")
+            && (deleting || ((scope.second == "text" || scope.second == "room-text")
+                && validText(text, 2000, true) && text.toUtf8().size() <= 3072))) {
+            if (deleting) roomPins_.remove(label);
+            roomEdits_.insert(label, {now, scope.first, {{"sender", identity}, {"message", message},
+                {"deleted", deleting}, {"text", deleting ? QString{} : text}, {"revision", ++seq_}}});
+            for (auto it = queue_.begin(); it != queue_.end();) {
+                if (it->value.value("from") != identity
+                    || (it->value.value("id") != message && it->value.value("transfer") != message)) {
+                    ++it;
+                    continue;
+                }
+                if (deleting) {
+                    queueSize_ -= it->size;
+                    it = queue_.erase(it);
+                } else {
+                    it->value.insert("text", text);
+                    ++it;
+                }
+            }
+            answer.insert("ok", true);
+        }
+    } else if (kind == "invite" && owner && invites_.size() < 24 && request.value("once").isBool()) {
+        const auto minutes = uintValue(request.value("minutes"), 1440);
+        QByteArray entropy(32, Qt::Uninitialized);
+        if (minutes > 0 && RAND_bytes(reinterpret_cast<unsigned char *>(entropy.data()), 32) == 1) {
+            const auto token = invitePrefix_ + QString::fromLatin1(entropy.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
+            invites_.insert(digest(token), {QUuid::createUuid().toString(QUuid::WithoutBraces),
+                now + minutes * 60'000, request.value("once").toBool(), false});
+            answer.insert("token", token);
+            answer.insert("ok", true);
+        }
+    } else if (kind == "revoke" && owner) {
+        const auto label = request.value("invite").toString();
+        for (auto it = invites_.begin(); it != invites_.end(); ++it) {
+            if (it->id != label) continue;
+            invites_.erase(it);
+            answer.insert("ok", true);
+            break;
+        }
+    } else if (kind == "grant" && owner && targetVisible && moderators_.size() < 16) {
+        moderators_.insert(targetId, target->keyHash);
+        answer.insert("ok", true);
+    } else if (kind == "demote" && owner && moderators_.remove(targetId)) {
+        answer.insert("ok", true);
+    } else if (kind == "kick" && (owner || moderator) && targetVisible && kicked_.size() < 256) {
+        if (owner || !equalHash(moderators_.value(targetId), target->keyHash)) {
+            const auto proof = targetId.toLatin1() + target->keyHash;
+            kicked_.insert(proof);
+            grants_.remove(proof);
+            moderators_.remove(targetId);
+            members_.erase(target);
+            files_.remove(targetId);
+            for (auto it = queue_.begin(); it != queue_.end();) {
+                if (it->recipient != targetId) { ++it; continue; }
+                queueSize_ -= it->size;
+                it = queue_.erase(it);
+            }
+            trim(now);
+            answer.insert("ok", true);
+        }
+    } else if ((kind == "pin" || kind == "unpin") && (owner || moderator)) {
+        const auto sender = request.value("sender").toString(), message = request.value("message").toString();
+        if (validId(sender) && validId(message)) {
+            const auto label = sender + message;
+            if (kind == "pin" && roomPins_.size() < 24 && messageActivity_.roomContains(sender, message)) {
+                roomPins_.insert(label, {{"sender", sender}, {"message", message}});
+                answer.insert("ok", true);
+            } else if (kind == "unpin" && roomPins_.remove(label)) answer.insert("ok", true);
+        }
+    }
+    adminResults_.insert(stamp, {now, answer});
+    return answer;
 }
 
 DeviceProtocol::Response DeviceProtocol::sync(const QJsonObject &body, const QString &identity,
@@ -254,6 +379,11 @@ DeviceProtocol::Response DeviceProtocol::sync(const QJsonObject &body, const QSt
     member->fileChunks = body.value("fileChunks").toBool();
     member->photo = photo;
     member->appVersion = DeviceVersion::validated(body.value("appVersion"));
+    if (ownsRoom && owners_.size() < 32) owners_.insert(identity);
+    const auto admin = administer(body.value("roomAdmin"), identity, key, ownsRoom, now);
+    // Removing another participant may detach QHash storage.
+    member = members_.find(identity);
+
 
     QJsonArray accepted, rejected, pending, peers;
     for (auto &item : out) {
@@ -339,6 +469,9 @@ DeviceProtocol::Response DeviceProtocol::sync(const QJsonObject &body, const QSt
         QJsonObject entry{{"id", it.key()}, {"name", it->name}, {"online", now - it->seen < presenceTtl},
             {"fileChunks", it->fileChunks}, {"photo", it->photo}, {"lastSeenAgoMs", qMax<qint64>(0, now - it->seen)}};
         if (!it->appVersion.isEmpty()) entry.insert("appVersion", it->appVersion);
+        if (equalHash(moderators_.value(it.key()), it->keyHash)) entry.insert("roomModerator", true);
+        if (owners_.contains(it.key())) entry.insert("roomCreator", true);
+
         peers.append(entry);
     }
     const int ci = callFor(identity);
@@ -350,6 +483,29 @@ DeviceProtocol::Response DeviceProtocol::sync(const QJsonObject &body, const QSt
         {"cursorReset", reset}, {"accepted", accepted}, {"rejected", rejected}, {"voice", voiceInfo},
         {"roomChat", true}, {"roomFiles", true}, {"roomOwner", ownsRoom}, {"roomTitle", title_}, {"roomDescription", description_},
         {"roomVoiceNotes", voiceNotes_}, {"roomGroupCalls", groupCalls_}};
+    result.insert("roomAdministration", true);
+    result.insert("roomMessageMutation", true);
+    QJsonArray edits;
+    for (const auto &edit : std::as_const(roomEdits_)) {
+        const auto author = edit.data.value("sender").toString();
+        const bool group = edit.recipient == "@room";
+        if (!(group && chat.toBool()) && identity != author && identity != edit.recipient) continue;
+        auto update = edit.data;
+        update.insert("room", group);
+        update.insert("peer", group ? QString{} : (identity == author ? edit.recipient : author));
+        edits.append(update);
+    }
+    result.insert("roomEdits", edits);
+
+    result.insert("roomModerator", equalHash(moderators_.value(identity), key));
+    result.insert("roomAdminResult", admin);
+    QJsonArray ownerInvites, pins;
+    if (ownsRoom) for (const auto &invite : std::as_const(invites_))
+        ownerInvites.append(QJsonObject{{"id", invite.id}, {"remaining", (invite.expires - now) / 1000},
+            {"once", invite.once}, {"used", invite.used}});
+    for (const auto &pin : std::as_const(roomPins_)) pins.append(pin);
+    result.insert("roomPins", pins);
+    result.insert("managedInvites", ownerInvites);
     const auto activity = messageActivity_.sync(body, identity, member->name, chat.toBool());
     for (auto it = activity.constBegin(); it != activity.constEnd(); ++it) result.insert(it.key(), it.value());
     return {200, result};

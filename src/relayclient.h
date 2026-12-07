@@ -1,6 +1,7 @@
 #pragma once
 
 #include "chathistory.h"
+#include "messageviewflags.h"
 #include "uploadmeter.h"
 
 #include <QElapsedTimer>
@@ -28,6 +29,13 @@ class RelayClient final : public QObject {
     Q_PROPERTY(QString state READ state NOTIFY stateChanged)
     Q_PROPERTY(bool roomChatSupported READ roomChatSupported NOTIFY roomInfoChanged)
     Q_PROPERTY(bool roomOwner READ roomOwner NOTIFY roomInfoChanged)
+    Q_PROPERTY(bool roomAdministration READ roomAdministration NOTIFY roomAdministrationChanged)
+    Q_PROPERTY(bool roomMessageMutation READ roomMessageMutation NOTIFY roomAdministrationChanged)
+    Q_PROPERTY(bool roomModerator READ roomModerator NOTIFY roomAdministrationChanged)
+    Q_PROPERTY(QVariantList managedInvites READ managedInvites NOTIFY roomAdministrationChanged)
+    Q_PROPERTY(QVariantList roomPins READ roomPins NOTIFY roomAdministrationChanged)
+    Q_PROPERTY(bool roomAdminBusy READ roomAdminBusy NOTIFY roomAdministrationChanged)
+
     Q_PROPERTY(QString roomTitle READ roomTitle NOTIFY roomInfoChanged)
     Q_PROPERTY(QString roomDescription READ roomDescription NOTIFY roomInfoChanged)
     Q_PROPERTY(bool roomFilesSupported READ roomFilesSupported NOTIFY roomInfoChanged)
@@ -47,6 +55,7 @@ public:
     void setDisplayName(const QString &name);
     QVariantList peers() const;
     QVariantList messages() const;
+    int unreadMessageCount() const;
     QString selectedPeerId() const { return selected_; }
     QString selectedPeerName() const;
     QString statusText() const;
@@ -55,6 +64,16 @@ public:
     Q_INVOKABLE bool deviceHosted() const;
     bool roomChatSupported() const { return roomChatSupported_; }
     bool roomOwner() const { return roomOwner_; }
+    bool roomAdministration() const { return roomAdministration_; }
+    bool roomMessageMutation() const { return roomMessageMutation_; }
+    Q_INVOKABLE bool mutateRoomMessage(const QString &id, bool roomWide, const QString &text, bool deleted);
+
+    bool roomModerator() const { return roomModerator_; }
+    QVariantList managedInvites() const { return managedInvites_; }
+    QVariantList roomPins() const { return roomPins_; }
+    bool roomAdminBusy() const { return !roomAdminRequest_.isEmpty(); }
+    Q_INVOKABLE bool roomAdmin(const QString &action, const QVariantMap &fields);
+
     QString roomTitle() const { return roomTitle_; }
     QString roomDescription() const { return roomDescription_; }
     bool roomFilesSupported() const { return roomFilesSupported_; }
@@ -63,9 +82,10 @@ public:
     void setInteractive(bool interactive);
     Q_INVOKABLE bool sendRoomFiles(const QVariantList &payloads);
     Q_INVOKABLE bool sendRoomPayload(const QVariantMap &payload);
-    QVariantList roomMessages() const { return roomMessages_; }
+    QVariantList roomMessages() const { return MessageViewFlags::visible(roomMessages_); }
     void setRoomOwnerKey(const QString &key);
     Q_INVOKABLE bool sendRoomText(const QString &message);
+    Q_INVOKABLE bool sendRoomReply(const QString &message, const QString &replyTo);
     Q_INVOKABLE bool updateRoomOptions(const QString &title, const QString &description);
     Q_INVOKABLE bool updateRoomOptions(const QString &title, const QString &description,
                                        bool voiceNotes, bool groupCalls);
@@ -80,11 +100,14 @@ public:
     Q_INVOKABLE void disconnectRelay();
     Q_INVOKABLE void selectPeer(const QString &id);
     Q_INVOKABLE bool send(const QString &message);
+    Q_INVOKABLE bool sendReply(const QString &message, const QString &replyTo);
     Q_INVOKABLE bool sendPayload(const QVariantMap &payload);
     Q_INVOKABLE void refresh();
     Q_INVOKABLE bool deleteSelectedChat();
     Q_INVOKABLE bool clearSelectedChat();
     Q_INVOKABLE bool forgetReceivedFiles(const QString &peerId, const QStringList &ids);
+    Q_INVOKABLE bool setMessagePinnedHere(const QString &id, bool pinned, bool roomWide);
+    Q_INVOKABLE bool hideMessageHere(const QString &id, bool roomWide);
     Q_INVOKABLE bool clearRoomChat();
     Q_INVOKABLE bool cancelQueuedAttachment(const QString &messageId);
     bool externalSharingSupported() const { return externalSharingSupported_; }
@@ -98,6 +121,9 @@ public:
     Q_INVOKABLE bool withdrawExternalShare(const QString &peer);
     bool messageActivitySupported() const { return messageActivitySupported_; }
     Q_INVOKABLE void markHomeRead(const QString &messageId, bool roomWide);
+    Q_INVOKABLE bool markChatRead(const QString &peerId);
+    Q_INVOKABLE bool markVisibleRead(const QString &peerId, const QStringList &ids);
+    void markAllChatsRead();
     Q_INVOKABLE bool markMessageSeen(const QString &messageId, bool roomWide);
     Q_INVOKABLE bool setMessageReaction(const QString &messageId, const QString &emoji, bool roomWide);
 
@@ -112,17 +138,28 @@ signals:
     void stateChanged();
     void roomInfoChanged();
     void roomMessagesChanged();
+    void roomAdministrationChanged();
+    void roomAdminFinished(bool ok, const QString &invite);
+    void roomMessageMutationFinished(bool ok, bool roomWide);
+
     void externalSharesChanged();
     void incomingMessage(const QString &senderName, const QString &kind);
+    void incomingRoomMessage(const QString &senderName, const QString &kind, const QString &text);
+    void incomingMessageDetail(const QString &peerId, const QString &senderName,
+                               const QString &kind, const QString &body);
     void memberPresenceChanged(const QString &personName, bool online);
     void incomingCall(const QString &peerName);
     void groupCallStarted();
 
 private:
+    bool markReadRows(const QString &peerId, const QStringList &ids, bool all);
     struct Peer {
         QString name;
         bool online = false;
         bool roomMember = false;
+        bool roomModerator = false;
+        bool roomCreator = false;
+
         bool fileChunks = false;
         bool externalShares = false;
         QString avatarEncoded, appVersion;
@@ -140,6 +177,7 @@ private:
         QElapsedTimer age;
     };
 
+    void applyRoomEdits(const QJsonArray &edits);
     void savePeerMetadata(const QString &id, Peer &peer, bool force = false);
     bool removeSelectedChat(bool keepConversation);
     void cancelChatOutbox(const QString &recipient);
@@ -170,6 +208,7 @@ private:
     qsizetype readyOutboxIndex() const;
     void resetSendingAttachment();
     void completeSend(const QString &id, bool accepted);
+    bool updateLocalMessageFlag(const QString &id, bool roomWide, bool hide, bool pinned);
     void recordRoomText(const QJsonObject &message, const QString &name, bool outgoing);
     void applyState(const QString &state, const QString &notice = {});
     void clearPresence();
@@ -216,6 +255,10 @@ private:
     QStringList discardedRoomMessages_;
     qint64 roomDiscardBefore_ = 0;
     QJsonObject roomOptions_, sentRoomOptions_;
+    bool roomAdministration_ = false, roomModerator_ = false, roomMessageMutation_ = false;
+    QJsonObject roomAdminRequest_;
+    QVariantList managedInvites_, roomPins_;
+
     IncomingFile incomingFile_;
     int outgoingPart_ = 0;
     QString outgoingPartId_;

@@ -1,4 +1,5 @@
 #include "accountclient.h"
+#include "accountbackup.h"
 #include "attachments.h"
 #include "localtransfers.h"
 #include "devicehost.h"
@@ -231,6 +232,7 @@ int main(int argc, char **argv) {
     }
 #endif
     QQuickStyle::setStyle(QStringLiteral("Basic"));
+    AccountBackup accountBackup(capture || smoke ? QString() : AccountBackup::restoreOnStartup());
 
     PeerHub::DiscoveryOptions options;
     PeerHub::DiscoveryOptions companionOptions;
@@ -302,30 +304,51 @@ int main(int argc, char **argv) {
         QStringLiteral("pc"),
 #endif
         QCoreApplication::applicationVersion());
+    accountClient.useNearbyPairing([&mesh] { return mesh.displayName(); },
+        [&mesh](const QString &id) { return mesh.nearbyPairingPeer(id); },
+        [&mesh](const QString &id, const QString &url, const QString &invite, const QString &name) {
+            return mesh.sendNearbyPairingInvite(id, url, invite, name);
+        });
+    QObject::connect(&mesh, &PeerHub::nearbyPairingInviteReceived, &accountClient, &AccountClient::receiveNearbyPairing);
+    QObject::connect(&mesh, &PeerHub::nearbyPairingInviteDelivered, &accountClient, &AccountClient::nearbyPairingDelivered);
 
     voice.setRelay(rooms.active());
     QObject::connect(&rooms, &RoomHub::activeChanged, &voice, [&] { voice.setRelay(rooms.active()); });
     const auto notifyMessage = [&](const QString &roomId, const QString &roomName,
-                                   const QString &sender, const QString &payloadKind) {
+                                   const QString &sender, const QString &payloadKind, const QString &body = {},
+                                   const QString &messageKey = {}, bool fullPreview = false) {
         const auto kind = payloadKind == QStringLiteral("text") ? QStringLiteral("message") : payloadKind;
         const auto title = kind == QStringLiteral("voice") ? QObject::tr("Voice note from %1").arg(sender)
             : kind == QStringLiteral("file") ? QObject::tr("File from %1").arg(sender)
             : kind == QStringLiteral("shared-request") ? QObject::tr("%1 requested a shared file").arg(sender)
             : kind == QStringLiteral("shared-offer") ? QObject::tr("%1 offered a shared file").arg(sender)
             : QObject::tr("Message from %1").arg(sender);
-        notices.post(kind.startsWith(QStringLiteral("shared-")) ? QStringLiteral("file") : kind, title, roomName, roomId, true);
+        const auto preview = body.trimmed().isEmpty() ? roomName : body;
+        notices.post(kind.startsWith(QStringLiteral("shared-")) ? QStringLiteral("file") : kind,
+                     title, preview, roomId, true, messageKey, fullPreview);
+    };
+    const auto linkedNoticeKey = [&](const QString &sender, const QString &id) {
+        return QStringLiteral("account:") + accountClient.accountId() + ':' + sender + ':' + id;
     };
     QObject::connect(&accountClient, &AccountClient::receivedMessage, &notices, [&](const QVariantMap &msg) {
+        const auto from = msg.value(QStringLiteral("from_account")).toString();
+        if (preferences.conversationMuted(QStringLiteral("account:") + from)) return;
         const auto sender = msg.value(QStringLiteral("from_name")).toString();
+        const auto kind = msg.value(QStringLiteral("kind")).toString();
         notifyMessage({}, QObject::tr("Linked account"), sender.isEmpty() ? QObject::tr("a contact") : sender,
-                      msg.value(QStringLiteral("kind")).toString());
+                      kind, msg.value(kind == QStringLiteral("text") ? "text" : "filename").toString(),
+                      linkedNoticeKey(from, msg.value("id").toString()), true);
     });
+    QObject::connect(&accountClient, &AccountClient::receivedMessageRead, &notices,
+                     [&](const QString &from, const QString &id) { notices.dismissMessage(linkedNoticeKey(from, id)); });
     QObject::connect(&accountClient, &AccountClient::deliveryFailed, &notices, [&](const QString &, const QString &) {
         notices.post(QStringLiteral("connection"), QObject::tr("Delivery timed out"),
                      QObject::tr("Open the linked conversation to retry."), {}, true);
     });
-    QObject::connect(&mesh, &PeerHub::incomingMessage, &notices, [&](const auto &name, const auto &kind) {
-        notifyMessage({}, QObject::tr("Nearby"), name, kind);
+    QObject::connect(&mesh, &PeerHub::incomingMessageDetail, &notices,
+                     [&](const auto &peer, const auto &name, const auto &kind, const auto &body) {
+        if (!preferences.conversationMuted(QStringLiteral("peer:") + peer))
+            notifyMessage({}, QObject::tr("Nearby"), name, kind, body, {}, true);
     });
     QObject::connect(&mesh, &PeerHub::peerPresenceChanged, &notices, [&](const auto &name, bool online) {
         notices.post(QStringLiteral("room"), online ? QObject::tr("%1 is nearby").arg(name) :
@@ -335,7 +358,17 @@ int main(int argc, char **argv) {
         notices.post(QStringLiteral("connection"), QObject::tr("Message not delivered"),
             QObject::tr("Check the connection to %1.").arg(name), {}, true);
     });
-    QObject::connect(&rooms, &RoomHub::incomingMessage, &notices, notifyMessage);
+    QObject::connect(&rooms, &RoomHub::incomingMessage, &notices,
+                     [&](const auto &roomId, const auto &title, const auto &name, const auto &kind) {
+        if (kind.startsWith(QStringLiteral("shared-"))) notifyMessage(roomId, title, name, kind);
+    });
+    QObject::connect(&rooms, &RoomHub::incomingMessageDetail, &notices,
+                     [&](const auto &roomId, const auto &title, const auto &peer, const auto &name,
+                         const auto &kind, const auto &body) {
+        if (peer != QStringLiteral("@room")
+            && preferences.conversationMuted(QStringLiteral("roomPeer:") + roomId + ':' + peer)) return;
+        notifyMessage(roomId, title, name, kind, body, {}, true);
+    });
     QSet<QString> offlineRooms;
     QObject::connect(&rooms, &RoomHub::connectionChanged, &notices, [&](const auto &id, const auto &room, const auto &state) {
         if (state == QStringLiteral("offline")) {
@@ -425,6 +458,7 @@ int main(int argc, char **argv) {
     engine.rootContext()->setContextProperty(QStringLiteral("notices"), &notices);
     engine.rootContext()->setContextProperty(QStringLiteral("attachments"), &attachments);
     engine.rootContext()->setContextProperty(QStringLiteral("accountClient"), &accountClient);
+    engine.rootContext()->setContextProperty(QStringLiteral("accountBackup"), &accountBackup);
     engine.rootContext()->setContextProperty(QStringLiteral("preferences"), &preferences);
     engine.rootContext()->setContextProperty(QStringLiteral("deviceHost"), &deviceHost);
 #ifdef Q_OS_WIN
@@ -525,6 +559,10 @@ int main(int argc, char **argv) {
                 : kind == QStringLiteral("connection") ? QObject::tr("Check your Nearline connection")
                 : QObject::tr("New Nearline activity");
             tray.showMessage(QObject::tr("Nearline"), hint);
+        });
+        QObject::connect(&notices, &Notices::systemPreviewRequested, &tray,
+                         [&](const QString &title, const QString &body) {
+            if (tray.isVisible() && !window->isActive()) tray.showMessage(title, body);
         });
         updateTray();
     }
@@ -654,10 +692,21 @@ int main(int argc, char **argv) {
             } else if (step == 6) {
                 if (preferences.chatWallpaper().isEmpty() || !click("resetChatBackground")
                     || !preferences.chatWallpaper().isEmpty() || !click("selectEnglish")) return fail();
-            } else {
+            } else if (step == 7) {
                 if (window->property("rtl").toBool() || window->title() != QStringLiteral("Nearline Chat")
-                    || Preferences().language() != QStringLiteral("en")) return fail();
-                app.exit(0);
+                    || Preferences().language() != QStringLiteral("en") || !click("violetThemeButton")) return fail();
+            } else {
+                const QStringList modes{QStringLiteral("violet"), QStringLiteral("chrome"), QStringLiteral("peach")};
+                const QStringList canvases{QStringLiteral("#151221"), QStringLiteral("#101a2b"), QStringLiteral("#fcf4e8")};
+                const char *buttons[] = {"chromeThemeButton", "peachThemeButton"};
+                const int theme = step - 8;
+                auto *wallpaper = visibleControl("settingsWallpaperSwatch");
+                if (Preferences().themeMode() != modes.at(theme)
+                    || window->property("canvas").value<QColor>() != QColor(canvases.at(theme))
+                    || !wallpaper || !wallpaper->property("defaultSource").toUrl().path().endsWith(
+                        QStringLiteral("/") + modes.at(theme) + QStringLiteral(".png"))) return fail();
+                if (theme == 2) app.exit(0);
+                else if (!click(buttons[theme])) return fail();
             }
             ++step;
         });
@@ -1194,6 +1243,25 @@ int main(int argc, char **argv) {
             auto *toolbar = control("mainAppToolbar");
             auto *profileHeader = control("chatHeaderProfile");
             auto *profileSheet = window->findChild<QObject *>(QStringLiteral("peerProfileSheet"));
+            if (step == 3 && mesh.messages().size() >= 2 && photoItem && photoItem->isVisible()
+                && photoItem->property("imageReady").toBool() && toolbar && !toolbar->isVisible()) {
+                auto *profile = control("editNameButton");
+                if (!profile || profile->isVisible()) {
+                    qCritical("Chat layout: the compact chat exposes the desktop profile shortcut");
+                    app.exit(37); return;
+                }
+            }
+            if (step == 4) {
+                auto *profile = control("editNameButton");
+                if (!toolbar || !toolbar->isVisible() || !nav->isVisible() || !profile || !profile->isVisible()
+                    || !profileHeader || !profileHeader->isVisible()
+                    || frame(toolbar).bottom() >= frame(profileHeader).top()) {
+                    qCritical("Chat layout: the desktop shell did not keep its toolbar and profile beside the chat");
+                    app.exit(37); return;
+                }
+                app.exit(capture && !window->grabWindow().save(path) ? 39 : 0);
+                return;
+            }
             if (mesh.messages().size() < 2 || !photoItem || !photoItem->isVisible()
                 || !photoItem->property("imageReady").toBool()) return;
             if (!photoReadySince.isValid()) photoReadySince.start();
@@ -1241,7 +1309,10 @@ int main(int argc, char **argv) {
                 qCritical("Chat layout: the contact header did not open the peer profile");
                 app.exit(38); return;
             }
-            app.exit(!capture || shot.save(path) ? 0 : 39);
+            if (capture) { app.exit(shot.save(path) ? 0 : 39); return; }
+            if (!QMetaObject::invokeMethod(profileSheet, "close")) { app.exit(38); return; }
+            window->resize(1160, 760);
+            ++step;
         });
         scenario.start();
         QTimer::singleShot(7000, &app, [&] {
