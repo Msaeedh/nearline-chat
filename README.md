@@ -34,16 +34,17 @@ The 1.0 release candidate adds a room Invite layout that keeps the complete QR c
 
 ## Downloads and release history
 
-**Latest stable release: v1.5.0.** The Windows ZIP is portable. The Android APK uses debug signing, so a differently signed version may need to be uninstalled before upgrading.
+**Latest stable release: v1.5.1.** The Windows ZIP is portable. The Android APK uses debug signing, so a differently signed version may need to be uninstalled before upgrading.
 
-- [Download Windows x64 ZIP](https://github.com/Msaeedh/nearline-chat/releases/download/v1.5.0/NearlineChat-v1.5.0-windows-x64.zip)
-- [Download Android ARM64 APK](https://github.com/Msaeedh/nearline-chat/releases/download/v1.5.0/NearlineChat-v1.5.0-android-arm64-preview.apk)
-- [Release notes and checksums](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.5.0) · [Passing Windows and Android build](https://github.com/Msaeedh/nearline-chat/actions/runs/47836395223)
+- [Download Windows x64 ZIP](https://github.com/Msaeedh/nearline-chat/releases/download/v1.5.1/NearlineChat-v1.5.1-windows-x64.zip)
+- [Download Android ARM64 APK](https://github.com/Msaeedh/nearline-chat/releases/download/v1.5.1/NearlineChat-v1.5.1-android-arm64-preview.apk)
+- [Release notes and checksums](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.5.1) · [Passing Windows and Android build](https://github.com/Msaeedh/nearline-chat/actions/runs/47918103393)
 
 [Browse older releases](https://github.com/Msaeedh/nearline-chat/releases). Each release page contains version-specific notes and its download checksums.
 
 | Version | Changes |
 | --- | --- |
+| [**v1.5.1**](docs/releases/v1.5.1.md) | Android Share handoff, stable Nearby avatars and alerts, bulk message deletion, and server-free local device transfers. |
 | [**v1.5.0**](docs/releases/v1.5.0.md) | Unread navigation, chat and Room controls, Android sharing, paired devices, account backup, and three new themes. |
 | [**v1.4.0**](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.4.0) | Swipeable Nearby and Rooms, chat pins and unread badges, received-file management, one-tap voice send, and optional linked accounts with recipient-controlled file routing. |
 | [**v1.3.0**](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.3.0) | Compact chat and navigation, up to 10 Android attachments, offline file and voice queues, Persian RTL, chat backgrounds, and mandatory TLS. |
@@ -304,14 +305,15 @@ If CMake can’t locate Qt, set `CMAKE_PREFIX_PATH` to the Qt installation for y
 
 ### دانلود و تاریخچهٔ نسخه‌ها
 
-**آخرین انتشار پایدار گیت‌هاب: v1.5.0**
+**آخرین انتشار پایدار گیت‌هاب: v1.5.1**
 
-- [دانلود ZIP ویندوز x64](https://github.com/Msaeedh/nearline-chat/releases/download/v1.5.0/NearlineChat-v1.5.0-windows-x64.zip)
-- [دانلود APK اندروید ARM64](https://github.com/Msaeedh/nearline-chat/releases/download/v1.5.0/NearlineChat-v1.5.0-android-arm64-preview.apk)
-- [یادداشت انتشار و هش‌های SHA-256](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.5.0) · [پایپ‌لاین موفق ویندوز و اندروید](https://github.com/Msaeedh/nearline-chat/actions/runs/47836395223) · [همهٔ انتشارها](https://github.com/Msaeedh/nearline-chat/releases)
+- [دانلود ZIP ویندوز x64](https://github.com/Msaeedh/nearline-chat/releases/download/v1.5.1/NearlineChat-v1.5.1-windows-x64.zip)
+- [دانلود APK اندروید ARM64](https://github.com/Msaeedh/nearline-chat/releases/download/v1.5.1/NearlineChat-v1.5.1-android-arm64-preview.apk)
+- [یادداشت انتشار و هش‌های SHA-256](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.5.1) · [پایپ‌لاین موفق ویندوز و اندروید](https://github.com/Msaeedh/nearline-chat/actions/runs/47918103393) · [همهٔ انتشارها](https://github.com/Msaeedh/nearline-chat/releases)
 
 | نسخه | تغییرات |
 | --- | --- |
+| [v1.5.1](docs/releases/v1.5.1.md) | رفع اشکال اشتراک‌گذاری اندروید، پایداری عکس و اعلان‌های Nearby، حذف گروهی پیام و انتقال فایل محلی بدون سرور. |
 | [v1.5.0](docs/releases/v1.5.0.md) | پیمایش پیام‌های خوانده‌نشده، امکانات چت و Room، اشتراک‌گذاری اندروید، پیوند دستگاه، پشتیبان حساب و سه پوستهٔ جدید. |
 | [v1.4.0](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.4.0) | نمای جداگانهٔ Nearby و Rooms، پین و نشان پیام خوانده‌نشده، مدیریت فایل دریافتی، ارسال ویس با یک دکمه و حساب چنددستگاهی با انتخاب مقصد توسط گیرنده. |
 | [v1.3.0](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.3.0) | چت جمع‌وجور، منوی کناری، انتخاب تا ۱۰ فایل در اندروید، صف آفلاین فایل و ویس، فارسی راست‌به‌چپ، پس‌زمینهٔ چت و TLS اجباری. |
