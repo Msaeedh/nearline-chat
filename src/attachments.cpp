@@ -37,6 +37,19 @@
 
 namespace {
 constexpr int kVoiceSeconds = 30;
+#ifdef Q_OS_ANDROID
+QString incomingShareCacheRoot() {
+    // Qt 6.8 returns a typed context wrapper; object-returning Java methods
+    // are called on QJniObject, not on the typed Context façade.
+    const QJniObject context = QNativeInterface::QAndroidApplication::context();
+    if (!context.isValid()) return {};
+    const auto directory = context.callObjectMethod("getCacheDir", "()Ljava/io/File;");
+    if (!directory.isValid()) return {};
+    const auto path = directory.callObjectMethod("getAbsolutePath", "()Ljava/lang/String;").toString();
+    if (path.isEmpty() || !QDir::isAbsolutePath(path)) return {};
+    return QFileInfo(QDir(path).filePath(QStringLiteral("incoming-share"))).canonicalFilePath();
+}
+#endif
 QString filePath(const QUrl &url) {
     if (url.isLocalFile()) return url.toLocalFile();
 #ifdef Q_OS_ANDROID
@@ -213,11 +226,7 @@ QVariantMap Attachments::takeIncomingShare() {
     }
     const auto array = document.array();
     QVariantList files;
-    const auto context = QNativeInterface::QAndroidApplication::context();
-    const auto directory = context.callObjectMethod("getCacheDir", "()Ljava/io/File;");
-    const auto parent = directory.callObjectMethod("getAbsolutePath", "()Ljava/lang/String;").toString();
-    const auto root = QDir(parent).filePath(QStringLiteral("incoming-share"));
-    const auto base = QFileInfo(root).canonicalFilePath();
+    const auto base = incomingShareCacheRoot();
     for (const auto &entry : array) {
         const auto row = entry.toObject();
         const QFileInfo file(row.value("path").toString());
@@ -239,10 +248,7 @@ QVariantMap Attachments::takeIncomingShare() {
 
 void Attachments::discardIncomingShare(const QVariantList &files) {
 #ifdef Q_OS_ANDROID
-    const auto context = QNativeInterface::QAndroidApplication::context();
-    const auto directory = context.callObjectMethod("getCacheDir", "()Ljava/io/File;");
-    const auto cache = directory.callObjectMethod("getAbsolutePath", "()Ljava/lang/String;").toString();
-    const auto root = QFileInfo(QDir(cache).filePath(QStringLiteral("incoming-share"))).canonicalFilePath();
+    const auto root = incomingShareCacheRoot();
     if (root.isEmpty()) return;
     for (const auto &entry : files) {
         const auto url = entry.toMap().value("url").toUrl();
