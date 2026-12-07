@@ -39,8 +39,17 @@ cleanup() {
         timeout 10 "$adb" -s "$device" logcat -d -t 350 |
           grep -Ei 'nearline|linker|FATAL EXCEPTION|qt.*qml' | tail -70 || true
     fi
-    kill "$emu" 2>/dev/null || true
-    rm -rf -- "$state_dir"
+    # The emulator can still write AVD files while shutting down. Reap it
+    # before removing its state, and preserve the original smoke-test result.
+    timeout 6 "$adb" -s "$device" emu kill >/dev/null 2>&1 || kill "$emu" 2>/dev/null || true
+    for _ in {1..20}; do
+        kill -0 "$emu" 2>/dev/null || break
+        sleep 0.5
+    done
+    kill -KILL "$emu" 2>/dev/null || true
+    wait "$emu" 2>/dev/null || true
+    rm -rf -- "$state_dir" || echo '::warning::Could not fully remove temporary Android emulator state.' >&2
+    exit "$rc"
 }
 trap cleanup EXIT
 for attempt in $(seq 1 72); do
