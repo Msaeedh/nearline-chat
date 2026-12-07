@@ -45,6 +45,26 @@ const auto kPrivateFile = QFileDevice::ReadOwner | QFileDevice::WriteOwner;
 QString dataRoot() { return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation); }
 QString localRoot() { return QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation); }
 QString at(const QString &directory, const QString &relative) { return QDir(directory).filePath(relative); }
+QString normalPath(const QString &path) {
+    return path.isEmpty() ? QString() : QDir::cleanPath(QDir::fromNativeSeparators(path));
+}
+constexpr auto pathCase =
+#ifdef Q_OS_WIN
+    Qt::CaseInsensitive;
+#else
+    Qt::CaseSensitive;
+#endif
+bool samePath(const QString &left, const QString &right) {
+    return normalPath(left).compare(normalPath(right), pathCase) == 0;
+}
+bool underPath(const QString &path, const QString &root) {
+    const auto directory = normalPath(root);
+    return !directory.isEmpty() && normalPath(path).startsWith(
+        directory.endsWith(u'/') ? directory : directory + u'/', pathCase);
+}
+bool indirection(const QFileInfo &info) {
+    return info.isSymLink() || info.isJunction();
+}
 QString t(const char *msg) { return QCoreApplication::translate("AccountBackup", msg); }
 bool regex(const QString &s, const char *pattern) {
     return QRegularExpression(QRegularExpression::anchoredPattern(QString::fromLatin1(pattern))).match(s).hasMatch();
@@ -77,7 +97,7 @@ QJsonObject selectFields(const QJsonObject &o, std::initializer_list<const char 
     return result;
 }
 bool writablePrivateDir(const QString &path) {
-    if (!QDir().mkpath(path) || QFileInfo(path).isSymLink()) return false;
+    if (!QDir().mkpath(path) || indirection(QFileInfo(path))) return false;
 #ifndef Q_OS_WIN
     if (!QFile::setPermissions(path, kPrivateFile | QFileDevice::ExeOwner)) return false;
 #endif
@@ -87,10 +107,10 @@ bool safeFile(const QString &root, const QString &path) {
     if (root.isEmpty() || path.isEmpty()) return false;
     const auto canonicalRoot = QFileInfo(root).canonicalFilePath();
     if (canonicalRoot.isEmpty()) return false;
-    const auto cleanPath = QDir::cleanPath(path);
+    const auto cleanPath = normalPath(path);
     const auto f = QFileInfo(cleanPath);
-    return f.isFile() && !f.isSymLink() && f.canonicalFilePath() == cleanPath
-        && cleanPath.startsWith(canonicalRoot + u'/');
+    return f.isFile() && !indirection(f) && samePath(f.canonicalFilePath(), cleanPath)
+        && underPath(f.canonicalFilePath(), canonicalRoot);
 }
 QByteArray readBounded(const QString &file, qint64 max) {
     QFile f(file);
@@ -356,13 +376,13 @@ bool gather(Entries &entries) {
     const auto base = dataRoot(), local = localRoot();
     const auto history = at(base, QStringLiteral("history-v1"));
     if (base.isEmpty() || local.isEmpty()) return false;
-    if (QFileInfo(history).isSymLink()) return false;
+    if (indirection(QFileInfo(history))) return false;
     for (const auto &scope : QDir(history).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks)) {
         if (++scanned > kMaxDirectoryScan) return false;
-        if (!hashId(scope.fileName())) continue;
+        if (indirection(scope) || !hashId(scope.fileName())) continue;
         for (const auto &chat : QDir(scope.absoluteFilePath()).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks)) {
             if (++scanned > kMaxDirectoryScan) return false;
-            if (!uuid(chat.fileName()) && chat.fileName() != QStringLiteral("@room")) continue;
+            if (indirection(chat) || (!uuid(chat.fileName()) && chat.fileName() != QStringLiteral("@room"))) continue;
             const auto directory = QStringLiteral("history-v1/") + scope.fileName() + u'/' + chat.fileName();
             const auto index = at(chat.absoluteFilePath(), QStringLiteral("chat.json"));
             if (safeFile(base, index)) {
@@ -396,7 +416,7 @@ bool gather(Entries &entries) {
                            portableAccountPath(service, id), missing)) return false;
     }
     const auto previouslyRestored = at(base, QStringLiteral("linked-account/recovered"));
-    if (!QFileInfo(previouslyRestored).isSymLink()) {
+    if (!indirection(QFileInfo(previouslyRestored))) {
         for (const auto &entry : QDir(previouslyRestored).entryInfoList(QDir::Dirs|QDir::NoDotAndDotDot|QDir::NoSymLinks)) {
             const auto path = QStringLiteral("linked-account/recovered/") + entry.fileName();
             if (++scanned > kMaxDirectoryScan) return false;
@@ -590,10 +610,10 @@ QString writeArchive(const QUrl &to, const QByteArray &password) {
     if (to.isLocalFile()) {
         const auto folder = QFileInfo(QFileInfo(path).absolutePath()).canonicalFilePath();
         const auto root = QFileInfo(base).canonicalFilePath(), local = QFileInfo(localRoot()).canonicalFilePath();
-        if (folder.isEmpty() || folder == root || folder.startsWith(root + u'/')
-            || (!local.isEmpty() && (folder == local || folder.startsWith(local + u'/'))))
+        if (folder.isEmpty() || samePath(folder, root) || underPath(folder, root)
+            || (!local.isEmpty() && (samePath(folder, local) || underPath(folder, local))))
             return t("Save the backup outside Nearline’s private data folder.");
-        if (QFileInfo::exists(path) || QFileInfo(path).isSymLink())
+        if (QFileInfo::exists(path) || indirection(QFileInfo(path)))
             return t("A file already exists there. Choose a new backup name.");
     }
     Entries entries;
@@ -605,11 +625,11 @@ QString writeArchive(const QUrl &to, const QByteArray &password) {
     if (!out.open() || !encryptTo(out, entries, password) || !out.flush())
         return t("The backup could not be completed. Check free space and the 1.5 GiB backup limit.");
     if (to.isLocalFile()) {
-        const auto tmp = out.fileName();
-        out.close();
-        // QFile::rename refuses an existing destination, including another
-        // process racing to create it after the file dialog confirmation.
-        if (!QFile::rename(tmp, path)) return t("Could not save the backup without overwriting an existing file.");
+        // QTemporaryFile retains its native handle across close(). Rename
+        // through its owner so Qt can release that handle on Windows before
+        // publishing. QTemporaryFile::rename does not overwrite or copy.
+        if (!out.rename(path)) return t("Could not save the backup without overwriting an existing file.");
+        out.setAutoRemove(false);
     } else {
 #ifdef Q_OS_ANDROID
         QFile destination(path);
@@ -653,7 +673,7 @@ bool isWithin(const QString &root, const QString &relative) {
     for (const auto &part : relative.split(u'/')) {
         p = at(p, part);
         const QFileInfo f(p);
-        if (f.isSymLink() || (f.exists() && QDir::cleanPath(f.canonicalFilePath()) != QDir::cleanPath(f.absoluteFilePath())))
+        if (indirection(f) || (f.exists() && !samePath(f.canonicalFilePath(), f.absoluteFilePath())))
             return false;
     }
     return true;
@@ -697,7 +717,7 @@ void AccountBackup::cancelPreview() {
 void AccountBackup::cancelPendingRestore() {
     if (busy() || !pending()) return;
     const auto path = at(dataRoot(), kPending);
-    if (QFileInfo(path).isSymLink() || !QDir(path).removeRecursively())
+    if (indirection(QFileInfo(path)) || !QDir(path).removeRecursively())
         status_ = t("Could not remove the pending restore.");
     else status_ = t("Pending restore canceled. Your backup file was kept.");
     emit changed();
@@ -807,7 +827,7 @@ bool AccountBackup::confirmRestore() {
 QString AccountBackup::restoreOnStartup() {
     const auto base = dataRoot(), local = localRoot(), stage = at(base, kPending);
     if (base.isEmpty() || local.isEmpty() || !QFileInfo(stage).isDir()) return {};
-    if (!cleanInstall() || QFileInfo(stage).isSymLink())
+    if (!cleanInstall() || indirection(QFileInfo(stage)))
         return t("Backup restore was not applied because Nearline already has local data.");
     const auto meta = cleanManifest(readJson(at(stage, kSettings), kMaxSettingBytes));
     if (meta.isEmpty()) return t("Backup restore was not applied because its staging data is invalid.");

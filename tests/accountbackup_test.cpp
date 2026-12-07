@@ -32,6 +32,10 @@ bool write(const QString &name, const QByteArray &data) {
     QFile file(name);
     return file.open(QIODevice::WriteOnly | QIODevice::NewOnly) && file.write(data) == data.size();
 }
+int fail(int step, const char *phase, const QString &status = {}) {
+    qCritical().noquote() << "Account backup phase" << step << phase << ":" << status;
+    return step;
+}
 QByteArray read(const QString &name) {
     QFile file(name);
     return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
@@ -41,7 +45,7 @@ QByteArray read(const QString &name) {
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     QTemporaryDir temp;
-    if (!temp.isValid()) return 1;
+    if (!temp.isValid()) return fail(1, "fixture temp directory");
 #ifdef Q_OS_WIN
     QStandardPaths::setTestModeEnabled(true);
 #else
@@ -80,13 +84,13 @@ int main(int argc, char **argv) {
     history.archive(peer, file);
     if (file.value("archivePath").toString().isEmpty() || !history.save(peer, "Fixture peer", {file})) {
         qWarning() << "Cannot prepare test chat." << original;
-        return 2;
+        return fail(2, "fixture chat journal");
     }
     (void)history.memberIdentity();
     const auto profilePath = QDir(originalLocal).filePath("profile-photo.png");
     QImage icon(64, 64, QImage::Format_ARGB32);
     icon.fill(Qt::darkBlue);
-    if (!QDir().mkpath(originalLocal) || !icon.save(profilePath, "PNG")) return 3;
+    if (!QDir().mkpath(originalLocal) || !icon.save(profilePath, "PNG")) return fail(3, "fixture avatar");
     const auto linked = QDir(original).filePath("linked-account");
     const auto linkedKey = QString::fromLatin1(QCryptographicHash::hash(
         "https://accounts.example|fixture-account|source-device", QCryptographicHash::Sha256).toHex());
@@ -94,53 +98,55 @@ int main(int argc, char **argv) {
             R"({"service":"https://accounts.example","account_id":"fixture-account","device_id":"source-device","token":"linked-device-secret"})")
         || !write(QDir(linked).filePath("inbox/" + linkedKey + "/messages.json"),
             R"({"contacts":[],"messages":[{"id":"deleted-message","direction":"incoming","kind":"file","text":"old removed text","filename":"old.pdf","deleted_remote":true,"mutation_revision":2},{"id":"kept-message","direction":"outgoing","kind":"text","text":"kept","reply_to":"original-message","hidden_local":true,"pinned_local":true,"mutation_revision":1}]})"))
-        return 4;
+        return fail(4, "fixture linked archive");
 
     AccountBackup backup;
     backup.exportBackup(url, password);
-    if (!await(backup) || !backup.status().startsWith("Encrypted backup saved")) return 5;
+    if (!await(backup) || !backup.status().startsWith("Encrypted backup saved")) return fail(5, "export encrypted file", backup.status());
     const auto originalCiphertext = read(url.toLocalFile());
     if (!originalCiphertext.startsWith(QByteArray("NLBK\x01", 5))
-        || originalCiphertext.contains("Fixture profile") || originalCiphertext.contains(body)) return 6;
+        || originalCiphertext.contains("Fixture profile") || originalCiphertext.contains(body)) return fail(6, "validate encrypted artifact");
     backup.exportBackup(url, password);
-    if (!await(backup) || read(url.toLocalFile()) != originalCiphertext || !backup.status().contains("already exists")) return 7;
+    if (!await(backup) || read(url.toLocalFile()) != originalCiphertext || !backup.status().contains("already exists")) return fail(7, "reject overwrite", backup.status());
     backup.previewBackup(url, password);
     if (!await(backup) || !backup.previewReady() || !backup.summary().contains(name)
-        || backup.confirmRestore() || !backup.status().contains("already has Nearline data") || backup.pending()) return 8;
+        || backup.confirmRestore() || !backup.status().contains("already has Nearline data") || backup.pending()) return fail(8, "preview and reject replacing a live profile", backup.status());
     backup.cancelPreview();
 
     app.setApplicationName(QStringLiteral("Destination-") + suffix);
     const auto restored = root(), restoredLocal = localRoot();
     backup.previewBackup(url, "Wrong fixture passphrase 999");
-    if (!await(backup) || backup.previewReady()) return 9;
+    if (!await(backup) || backup.previewReady()) return fail(9, "reject wrong password", backup.status());
     auto damaged = originalCiphertext;
     damaged[damaged.size() - 3] ^= char(0x20);
     const auto badPath = temp.filePath("tampered.nearlinebackup");
-    if (!write(badPath, damaged)) return 10;
+    if (!write(badPath, damaged)) return fail(10, "write deliberately damaged fixture");
     backup.previewBackup(QUrl::fromLocalFile(badPath), password);
-    if (!await(backup) || backup.previewReady()) return 11;
+    if (!await(backup) || backup.previewReady()) return fail(11, "reject tampered archive", backup.status());
     backup.previewBackup(url, password);
     if (!await(backup) || !backup.previewReady() || !backup.confirmRestore() || !backup.pending()
-        || !QSettings().value("discovery/displayName").toString().isEmpty()) return 12;
-    if (!AccountBackup::restoreOnStartup().startsWith("Nearline backup restored") || backup.pending()) return 13;
+        || !QSettings().value("discovery/displayName").toString().isEmpty()) return fail(12, "preview a fresh profile and queue restart restore", backup.status());
+    const auto restoration = AccountBackup::restoreOnStartup();
+    if (!restoration.startsWith("Nearline backup restored") || backup.pending())
+        return fail(13, "apply pending restore on startup", restoration);
     QSettings output;
     if (output.value("discovery/displayName").toString() != name || output.value("appearance/language").toString() != "fa"
         || output.contains("localFiles/shares") || output.contains("rooms/v1/joined")
-        || QFile::exists(QDir(restored).filePath("linked-account/install.json"))) return 14;
+        || QFile::exists(QDir(restored).filePath("linked-account/install.json"))) return fail(14, "restore profile and omit secrets");
     const auto room = output.value("backup/roomDirectory").toList().value(0).toMap();
-    if (room.value("room") != QVariant("test-room") || room.contains("key") || backup.roomsToRejoin().size() != 1) return 15;
+    if (room.value("room") != QVariant("test-room") || room.contains("key") || backup.roomsToRejoin().size() != 1) return fail(15, "restore Room directory without keys");
     auto rows = ChatHistory(scope).load(peer);
     if (rows.size() != 1 || rows.first().toMap().value("name").toString() != QStringLiteral("گزارش.pdf")
-        || read(rows.first().toMap().value("archivePath").toString()) != body) return 16;
-    if (QImage(QDir(restoredLocal).filePath("profile-photo.png")).pixelColor(0, 0) != icon.pixelColor(0, 0)) return 17;
+        || read(rows.first().toMap().value("archivePath").toString()) != body) return fail(16, "restore chat metadata and attachment bytes");
+    if (QImage(QDir(restoredLocal).filePath("profile-photo.png")).pixelColor(0, 0) != icon.pixelColor(0, 0)) return fail(17, "restore avatar");
 
     const auto state = output.value("chat/conversationState").toMap().value("nearby:fixture").toMap();
     if (state.value("draft").toString() != "Unsent fixture text" || !state.value("unread").toBool()
-        || !state.value("muted").toBool() || state.contains("secret")) return 18;
+        || !state.value("muted").toBool() || state.contains("secret")) return fail(18, "restore allowed flags and draft");
     const auto linkedOut = QDir(restored).filePath("linked-account");
     const auto target = QDir(linkedOut).filePath("inbox/rebound-fixture");
     AccountBackup::adoptAccountJournal(linkedOut, "https://other.example", "fixture-account", target);
-    if (QFileInfo::exists(target)) return 19;
+    if (QFileInfo::exists(target)) return fail(19, "reject adoption by the wrong service");
     AccountBackup::adoptAccountJournal(linkedOut, "https://accounts.example", "fixture-account", target);
     const auto journal = QJsonDocument::fromJson(read(QDir(target).filePath("messages.json"))).object();
     const auto messages = journal.value("messages").toArray();
@@ -149,7 +155,7 @@ int main(int argc, char **argv) {
         || deleted.contains("text") || deleted.contains("filename") || !deleted.value("attachment_removed").toBool()
         || deleted.value("mutation_revision").toInt() != 2 || !kept.value("hidden_local").toBool()
         || !kept.value("pinned_local").toBool() || kept.value("mutation_revision").toInt() != 1
-        || kept.value("reply_to").toString() != QStringLiteral("original-message")) return 20;
+        || kept.value("reply_to").toString() != QStringLiteral("original-message")) return fail(20, "adopt journal flags and tombstones");
 
     // Delete only the unique fixture paths generated from this test's app names.
     const QSet<QString> fixtureRoots{original, originalLocal, restored, restoredLocal};
