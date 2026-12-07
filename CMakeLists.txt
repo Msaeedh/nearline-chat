@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(NearlineChat VERSION 1.5.0 LANGUAGES CXX)
+project(NearlineChat VERSION 1.5.1 LANGUAGES CXX)
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network Multimedia QuickDialogs2)
 qt_standard_project_setup(REQUIRES 6.8)
@@ -82,6 +82,10 @@ qt_finalize_executable(NearlineChat)
 
 include(CTest)
 if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
+    add_executable(NearlineIncomingShareCacheTest tests/incomingsharecache_test.cpp)
+    target_include_directories(NearlineIncomingShareCacheTest PRIVATE src)
+    target_link_libraries(NearlineIncomingShareCacheTest PRIVATE Qt6::Core)
+    add_test(NAME nearline-android-share-cache-layout COMMAND NearlineIncomingShareCacheTest)
     add_executable(NearlineAccountBackupTest tests/accountbackup_test.cpp)
     target_link_libraries(NearlineAccountBackupTest PRIVATE nearline-network)
     if(MSVC)
@@ -149,7 +153,7 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
         target_compile_options(NearlineReactionPickerTest PRIVATE /utf-8)
     endif()
     qt_add_resources(NearlineReactionPickerTest nearline_reaction_test_qml PREFIX "/nearline" FILES
-        tests/ReactionPickerFixture.qml qml/MessageInteractions.qml qml/MessageMenuTrigger.qml qml/ReactionPicker.qml qml/VoiceNoteControls.qml qml/NLButton.qml qml/ChatIconButton.qml)
+        tests/ReactionPickerFixture.qml qml/ConversationBrowser.qml qml/MessageInteractions.qml qml/MessageMenuTrigger.qml qml/MessageSelectionBar.qml qml/ReactionPicker.qml qml/VoiceNoteControls.qml qml/NLButton.qml qml/ChatIconButton.qml)
     add_test(NAME nearline-qml-reaction-picker COMMAND NearlineReactionPickerTest)
     set_tests_properties(nearline-qml-reaction-picker PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 15)

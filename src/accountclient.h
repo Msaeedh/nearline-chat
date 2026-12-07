@@ -113,6 +113,7 @@ signals:
     void receivedMessage(const QVariantMap &message);
     void receivedMessageRead(const QString &fromAccount, const QString &messageId);
     void deliveryFailed(const QString &messageId, const QString &reason);
+    void messageDeleteFinished(const QString &id, bool ok);
 
 private:
     struct Response {
@@ -123,7 +124,8 @@ private:
     using Callback = std::function<void(const Response &)>;
     void post(const QString &operation, const QJsonObject &payload, bool authorized, Callback done);
     bool action(const QString &operation, const QJsonObject &payload, bool authorized,
-                std::function<void(const QJsonObject &)> success, const QString &successNotice = {});
+                std::function<void(const QJsonObject &)> success, const QString &successNotice = {},
+                std::function<void()> failure = {});
     bool reject(const QString &message);
     void applyCredential(const QJsonObject &response);
     void pollClaim();

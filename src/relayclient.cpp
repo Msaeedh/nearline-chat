@@ -1423,6 +1423,7 @@ bool RelayClient::applyResponse(const QJsonObject &response, const QString &sent
     const bool completed = waiting && (!admin || operation.value("id") == roomAdminRequest_.value("id"));
     const auto requestAction = roomAdminRequest_.value("action").toString();
     const auto requestGroup = roomAdminRequest_.value("room").toBool();
+    const auto requestMessage = roomAdminRequest_.value("message").toString();
     if (completed) roomAdminRequest_ = {};
     if (roomAdministration_ != admin || roomModerator_ != moderator || roomMessageMutation_ != mutation || managedInvites_ != managed
         || roomPins_ != pins || completed) {
@@ -1435,9 +1436,11 @@ bool RelayClient::applyResponse(const QJsonObject &response, const QString &sent
     }
     if (completed) {
         const auto token = operation.value("token").toString();
-        if (requestAction == "edit" || requestAction == "delete")
-            emit roomMessageMutationFinished(admin && operation.value("ok").toBool(), requestGroup);
-        else emit roomAdminFinished(admin && operation.value("ok").toBool(), token);
+        const bool ok = admin && operation.value("ok").toBool();
+        if (requestAction == "edit" || requestAction == "delete") {
+            emit roomMessageMutationFinished(ok, requestGroup);
+            if (requestAction == "delete") emit messageDeleteFinished(requestMessage, ok, requestGroup);
+        } else emit roomAdminFinished(ok, token);
     }
     const auto chat = response.value("roomChat").toBool();
     const auto owner = !roomOwnerKey_.isEmpty() && response.value("roomOwner").toBool();

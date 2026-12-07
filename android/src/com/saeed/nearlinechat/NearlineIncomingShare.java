@@ -10,13 +10,15 @@ import android.provider.OpenableColumns;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -27,11 +29,49 @@ public final class NearlineIncomingShare {
     private static final long CACHE_LIMIT = 256L * 1024 * 1024;
     private static final long MAX_AGE = 24L * 60 * 60 * 1000;
     private static final AtomicBoolean pruneOnFirstImport = new AtomicBoolean(true);
-    private static final AtomicBoolean copying = new AtomicBoolean();
-    private static final AtomicReference<String> result = new AtomicReference<>();
+    private static final int MAX_PENDING = 4;
+    private static final Object lock = new Object();
+    private static final ArrayDeque<String> results = new ArrayDeque<>();
+    private static final ExecutorService worker = Executors.newSingleThreadExecutor(
+        work -> new Thread(work, "nearline-share-import"));
+    // Includes accepted imports still copying as well as unread results.
+    private static int pending;
+    private static boolean overflow;
 
     public static String take() {
-        return result.getAndSet(null);
+        synchronized (lock) {
+            final String next = results.pollFirst();
+            if (next != null) {
+                --pending;
+                return next;
+            }
+            if (pending == 0 && overflow) {
+                overflow = false;
+                return "busy";
+            }
+            return null;
+        }
+    }
+
+    private static boolean reserve() {
+        synchronized (lock) {
+            if (pending >= MAX_PENDING || overflow) {
+                overflow = true;
+                return false;
+            }
+            ++pending;
+            return true;
+        }
+    }
+
+    private static void publish(String outcome) {
+        synchronized (lock) {
+            results.addLast(outcome);
+        }
+    }
+
+    private static void publishLater(String outcome) {
+        worker.execute(() -> publish(outcome));
     }
 
     private static boolean allowed(Context app, Uri uri) {
@@ -48,8 +88,11 @@ public final class NearlineIncomingShare {
         // Never restage on Activity recreation. The OS keeps its read grant
         // while this activity owns the incoming share; the worker copies it now.
         intent.setAction(null);
-        if (!copying.compareAndSet(false, true)) return;
-        if (result.get() != null) { copying.set(false); return; }
+        if (!reserve()) {
+            intent.setClipData(null);
+            intent.removeExtra(Intent.EXTRA_STREAM);
+            return;
+        }
         final ArrayList<Uri> uris = new ArrayList<>();
         final HashSet<Uri> dedupe = new HashSet<>();
         final String type = intent.getType();
@@ -60,8 +103,8 @@ public final class NearlineIncomingShare {
                 for (int i = 0; i < clip.getItemCount(); ++i) {
                     final Uri uri = clip.getItemAt(i).getUri();
                     if (uri == null && !multi && clip.getItemCount() == 1 && "text/plain".equals(type)) continue;
-                    if (!allowed(app, uri) || !dedupe.add(uri)) throw new IllegalArgumentException();
-                    uris.add(uri);
+                    if (!allowed(app, uri)) throw new IllegalArgumentException();
+                    if (dedupe.add(uri)) uris.add(uri);
                 }
             }
             if (uris.isEmpty()) {
@@ -69,9 +112,9 @@ public final class NearlineIncomingShare {
                     final ArrayList<?> list = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
                     if (list == null || list.size() > 10) throw new IllegalArgumentException();
                     for (Object entry : list) {
-                        if (!(entry instanceof Uri) || !allowed(app, (Uri) entry) || !dedupe.add((Uri) entry))
+                        if (!(entry instanceof Uri) || !allowed(app, (Uri) entry))
                             throw new IllegalArgumentException();
-                        uris.add((Uri) entry);
+                        if (dedupe.add((Uri) entry)) uris.add((Uri) entry);
                     }
                 } else {
                     final Object stream = intent.getParcelableExtra(Intent.EXTRA_STREAM);
@@ -83,8 +126,7 @@ public final class NearlineIncomingShare {
                         final String plain = value.toString().trim();
                         if (plain.isEmpty() || plain.getBytes(StandardCharsets.UTF_8).length > 3072)
                             throw new IllegalArgumentException();
-                        result.set("{\"text\":" + JSONObject.quote(plain) + "}");
-                        copying.set(false);
+                        publishLater("{\"text\":" + JSONObject.quote(plain) + "}");
                         return;
                     }
                     if (!(stream instanceof Uri) || !allowed(app, (Uri) stream)) throw new IllegalArgumentException();
@@ -93,14 +135,13 @@ public final class NearlineIncomingShare {
             }
             if (uris.isEmpty() || (!multi && uris.size() != 1)) throw new IllegalArgumentException();
         } catch (RuntimeException badIntent) {
-            result.set("unsupported");
-            copying.set(false);
+            publishLater("unsupported");
             return;
         } finally {
             intent.setClipData(null);
             intent.removeExtra(Intent.EXTRA_STREAM);
         }
-        new Thread(() -> copy(app, uris, type), "nearline-share-import").start();
+        worker.execute(() -> publish(copy(app, uris, type)));
     }
 
     private static String displayName(Context app, Uri uri) {
@@ -111,14 +152,51 @@ public final class NearlineIncomingShare {
         } catch (RuntimeException ignored) {
             // File content may still be readable when optional metadata is not.
         }
-        if (name == null) return "Attachment";
-        name = name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_").trim();
-        if (name.length() > 150) name = name.substring(0, 150);
-        if (name.isEmpty() || name.equals(".") || name.equals("..")) return "Attachment";
-        return name;
+        return cacheName(name);
     }
 
-    private static void copy(Context app, ArrayList<Uri> uris, String intentType) {
+    static String cacheName(String filename) {
+        if (filename == null) return "Attachment";
+        String name = filename.replaceAll("[\\p{Cntrl}\\p{Zl}\\p{Zp}\\\\/:*?\"<>|]", "_")
+            .replaceAll("[\\p{Cf}&&[^\u200c\u200d]]", "_")
+            .replaceAll("^[\\p{Zs}]+|[\\p{Zs}.]+$", "");
+        if (name.isEmpty() || name.equals(".")) return "Attachment";
+
+        // Limit UTF-8 bytes as well as Java characters (e.g. Persian names or
+        // emoji can otherwise hit Android's 255-byte filesystem name limit).
+        final int dot = name.lastIndexOf('.');
+        final String suffix = dot > 0 && name.substring(dot).matches("\\.[a-zA-Z0-9]{1,10}")
+            ? name.substring(dot) : "";
+        final String stem = name.substring(0, name.length() - suffix.length());
+        final StringBuilder clipped = new StringBuilder();
+        int bytes = suffix.length();
+        for (int i = 0; i < stem.length();) {
+            final int point = stem.codePointAt(i);
+            final int chars = Character.charCount(point);
+            final int width = point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
+            if (clipped.length() + suffix.length() + chars > 150 || bytes + width > 240) break;
+            clipped.appendCodePoint(point);
+            i += chars;
+            bytes += width;
+        }
+        name = (clipped + suffix).replaceAll("[\\p{Zs}.]+$", "");
+        return name.isEmpty() ? "Attachment" : name;
+    }
+
+    private static String copy(Context app, ArrayList<Uri> uris, String intentType) {
+        final ArrayList<File> made = new ArrayList<>();
+        final ArrayList<File> holders = new ArrayList<>();
+        try {
+            return copyFiles(app, uris, intentType, made, holders);
+        } catch (Exception unreadable) {
+            for (File file : made) file.delete();
+            for (File folder : holders) folder.delete();
+            return unreadable instanceof IllegalArgumentException ? "limit" : "unavailable";
+        }
+    }
+
+    private static String copyFiles(Context app, ArrayList<Uri> uris, String intentType,
+                                    ArrayList<File> made, ArrayList<File> holders) throws Exception {
         final File root = new File(app.getCacheDir(), "incoming-share");
         final File[] dirs = root.listFiles();
         long occupied = 0;
@@ -136,47 +214,42 @@ public final class NearlineIncomingShare {
                 }
             }
         }
-        final ArrayList<File> made = new ArrayList<>();
-        final ArrayList<File> holders = new ArrayList<>();
-        try {
-            if (!root.isDirectory() && !root.mkdirs()) throw new IllegalStateException();
-            final JSONArray staged = new JSONArray();
-            for (Uri uri : uris) {
-                final File holder = new File(root, UUID.randomUUID().toString());
-                if (!holder.mkdir()) throw new IllegalStateException();
-                holders.add(holder);
-                final File copy = new File(holder, displayName(app, uri));
-                made.add(copy);
-                long count = 0;
-                try (InputStream input = app.getContentResolver().openInputStream(uri);
-                        FileOutputStream output = new FileOutputStream(copy)) {
-                    if (input == null) throw new IllegalStateException();
-                    final byte[] buffer = new byte[64 * 1024];
-                    int read;
-                    while ((read = input.read(buffer)) != -1) {
-                        if (read == 0) throw new IllegalStateException();
-                        if (count + read > FILE_LIMIT || occupied + read > CACHE_LIMIT)
-                            throw new IllegalArgumentException();
-                        output.write(buffer, 0, read);
-                        count += read;
-                        occupied += read;
-                    }
-                    if (count == 0) throw new IllegalArgumentException();
+        if (!root.isDirectory() && !root.mkdirs()) throw new IllegalStateException();
+        final JSONArray staged = new JSONArray();
+        for (Uri uri : uris) {
+            final File holder = new File(root, UUID.randomUUID().toString());
+            if (!holder.mkdir()) throw new IllegalStateException();
+            holders.add(holder);
+            final File copy = new File(holder, displayName(app, uri));
+            made.add(copy);
+            long count = 0;
+            try (InputStream input = app.getContentResolver().openInputStream(uri);
+                    FileOutputStream output = new FileOutputStream(copy)) {
+                if (input == null) throw new IllegalStateException();
+                final byte[] buffer = new byte[64 * 1024];
+                int read;
+                while ((read = input.read(buffer)) != -1) {
+                    if (read == 0) throw new IllegalStateException();
+                    if (count + read > FILE_LIMIT || occupied + read > CACHE_LIMIT)
+                        throw new IllegalArgumentException();
+                    output.write(buffer, 0, read);
+                    count += read;
+                    occupied += read;
                 }
-                String type = app.getContentResolver().getType(uri);
-                if (type == null) type = intentType;
-                final boolean image = type != null && type.toLowerCase(Locale.ROOT).startsWith("image/");
-                staged.put(new JSONObject().put("path", copy.getAbsolutePath())
-                    .put("name", copy.getName()).put("size", count).put("image", image));
+                if (count == 0) throw new IllegalArgumentException();
             }
-            result.set(staged.toString());
-        } catch (Exception unreadable) {
-            for (File file : made) file.delete();
-            for (File folder : holders) folder.delete();
-            result.set(unreadable instanceof IllegalArgumentException ? "limit" : "unavailable");
-        } finally {
-            copying.set(false);
+            String type = intentType;
+            try {
+                final String providerType = app.getContentResolver().getType(uri);
+                if (providerType != null) type = providerType;
+            } catch (RuntimeException ignored) {
+                // Optional MIME metadata must not discard an otherwise readable file.
+            }
+            final boolean image = type != null && type.toLowerCase(Locale.ROOT).startsWith("image/");
+            staged.put(new JSONObject().put("path", copy.getAbsolutePath())
+                .put("name", copy.getName()).put("size", count).put("image", image));
         }
+        return staged.toString();
     }
 
     private NearlineIncomingShare() {}

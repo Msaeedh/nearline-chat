@@ -81,6 +81,7 @@ Item {
     readonly property bool inRoom: current !== null
     readonly property string roomName: current ? (current.title || current.room) : ""
     readonly property alias toastViewport: roomTimelineArea
+    readonly property alias messageSelection: roomSelection
     readonly property int onlinePeople: (relay.peers || []).filter(p => p.online).length
     readonly property int unread: hub.roomList.reduce((total, room) => total + room.unread, 0)
     signal connectRequested(string page)
@@ -539,6 +540,22 @@ Item {
             }
         }
 
+        MessageSelectionBar {
+            id: roomSelection
+            Layout.fillWidth: true
+            app: view.app
+            conversation: view.visible && view.inRoom && !view.showingPeople ? view.roomId : ""
+            rows: view.relay.roomMessages
+            deleteHere: id => view.relay.hideMessageHere(id, true)
+            deleteEveryone: view.relay.roomMessageMutation ? id => view.relay.mutateRoomMessage(id, true, "", true) : null
+            asynchronous: true
+            Connections {
+                target: view.relay
+                function onMessageDeleteFinished(id, ok, roomWide) {
+                    if (roomWide) roomSelection.complete(id, ok)
+                }
+            }
+        }
         Item {
             id: roomTimelineArea
             Layout.fillWidth: true
@@ -774,6 +791,7 @@ Item {
                         border.color: view.app.divider
                         ColumnLayout {
                             id: contents
+                            enabled: !roomSelection.active
                             anchors.left: parent.left
                             anchors.right: parent.right
                             anchors.top: parent.top
@@ -861,6 +879,8 @@ Item {
                     }
                     MessageMenuTrigger {
                         id: roomMessageMenu
+                        z: 2
+                        selection: roomSelection
                         focusColor: view.app.accent
                         anchors.fill: bubble
                         messageId: message.modelData.messageId || ""

@@ -266,17 +266,18 @@ void AccountClient::post(const QString &operation, const QJsonObject &payload, b
 }
 
 bool AccountClient::action(const QString &operation, const QJsonObject &payload, bool authorized,
-                           std::function<void(const QJsonObject &)> success, const QString &successNotice) {
+                           std::function<void(const QJsonObject &)> success, const QString &successNotice, std::function<void()> failure) {
     if (busy_) return false;
     if (service_.isEmpty()) return reject(tr("Configure an HTTPS account server first."));
     if (authorized && !authenticated()) return reject(tr("Sign in to your account first."));
     busy_ = true;
     status_.clear();
     emit changed();
-    post(operation, payload, authorized, [this, success = std::move(success), successNotice](const Response &r) {
+    post(operation, payload, authorized, [this, success = std::move(success), successNotice, failure = std::move(failure)](const Response &r) {
         busy_ = false;
         status_ = r.ok() ? successNotice : errorText(r);
         if (r.ok()) success(r.data);
+        else if (failure) failure();
     });
     return true;
 }
@@ -955,7 +956,11 @@ bool AccountClient::sendMessageMutation(const QString &id, bool deleting, const 
         return reject(tr("Wait for this message to reach the account server."));
     return action(QStringLiteral("mutate"), {{"id", id}, {"operation", deleting ? "delete" : "edit"},
         {"revision", row.value("mutation_revision").toInteger()}, {"text", text}}, true,
-        [this](const QJsonObject &event) { applyMessageMutation(event); });
+        [this, id, deleting](const QJsonObject &event) {
+            const bool ok = event.value("id").toString() == id && event.value("deleted").toBool() == deleting
+                && applyMessageMutation(event);
+            if (deleting) emit messageDeleteFinished(id, ok);
+        }, {}, [this, id, deleting] { if (deleting) emit messageDeleteFinished(id, false); });
 }
 
 bool AccountClient::applyMessageMutation(const QJsonObject &event) {

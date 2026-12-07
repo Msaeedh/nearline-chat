@@ -210,21 +210,25 @@ QString Notices::takeOpenedCallRoom() {
 void Notices::post(const QString &kind, const QString &title, const QString &body,
                    const QString &roomId, bool system, const QString &messageKey, bool fullPreview) {
     if (!enabled_) return;
-    const auto now = QDateTime::currentDateTime();
-    for (const auto &entry : entries_) {
-        const auto row = entry.toMap();
-        if (row.value("kind") == kind && row.value("title") == title &&
-            row.value("body") == body && row.value("roomId") == roomId &&
-            row.value("ts").toDateTime().msecsTo(now) < 2800 && kind != QStringLiteral("message") &&
-            kind != QStringLiteral("file") && kind != QStringLiteral("voice")) return;
+    // A routine chat message belongs to the conversation and can still
+    // generate its system notification. Reserve Alerts for actionable events.
+    if (kind != QStringLiteral("message")) {
+        const auto now = QDateTime::currentDateTime();
+        for (const auto &entry : entries_) {
+            const auto row = entry.toMap();
+            if (row.value("kind") == kind && row.value("title") == title &&
+                row.value("body") == body && row.value("roomId") == roomId &&
+                row.value("ts").toDateTime().msecsTo(now) < 2800 && kind != QStringLiteral("file") &&
+                kind != QStringLiteral("voice") && kind != QStringLiteral("nearby")) return;
+        }
+        entries_.prepend(QVariantMap{
+            {"id", QUuid::createUuid().toString(QUuid::WithoutBraces)}, {"title", title.left(90)},
+            {"body", body.left(200)}, {"kind", kind}, {"time", now.toString(QStringLiteral("HH:mm"))},
+            {"ts", now}, {"read", false}, {"roomId", roomId}, {"messageKey", messageKey},
+        });
+        while (entries_.size() > 80) entries_.removeLast();
+        emit changed();
     }
-    entries_.prepend(QVariantMap{
-        {"id", QUuid::createUuid().toString(QUuid::WithoutBraces)}, {"title", title.left(90)},
-        {"body", body.left(200)}, {"kind", kind}, {"time", now.toString(QStringLiteral("HH:mm"))},
-        {"ts", now}, {"read", false}, {"roomId", roomId}, {"messageKey", messageKey},
-    });
-    while (entries_.size() > 80) entries_.removeLast();
-    emit changed();
 #ifdef Q_OS_ANDROID
     if (system && systemAlerts_) platformAlert("post", kind, roomId,
         fullPreview ? title.left(90) : QString{}, fullPreview ? body.left(200) : QString{}, messageKey);
@@ -235,6 +239,34 @@ void Notices::post(const QString &kind, const QString &title, const QString &bod
     Q_UNUSED(system);
     Q_UNUSED(fullPreview);
 #endif
+}
+
+void Notices::noteNearbyPresence(const QString &peerId, const QString &name, bool online, int graceMs) {
+    if (peerId.isEmpty()) return;
+    if (online) {
+        if (auto existing = nearbyPresence_.find(peerId); existing != nearbyPresence_.end()) {
+            if (auto *pending = existing.value()) {
+                pending->stop();
+                pending->deleteLater();
+                existing.value() = nullptr;
+            }
+            return;
+        }
+        nearbyPresence_.insert(peerId, nullptr);
+        post(QStringLiteral("nearby"), tr("%1 is nearby").arg(name), tr("Nearby"));
+    } else {
+        const auto existing = nearbyPresence_.find(peerId);
+        if (existing == nearbyPresence_.end() || existing.value()) return;
+        auto *pending = new QTimer(this);
+        existing.value() = pending;
+        pending->setSingleShot(true);
+        connect(pending, &QTimer::timeout, this, [this, peerId, name, pending] {
+            nearbyPresence_.remove(peerId);
+            pending->deleteLater();
+            post(QStringLiteral("nearby"), tr("%1 is no longer nearby").arg(name), tr("Nearby"));
+        });
+        pending->start(graceMs);
+    }
 }
 
 void Notices::dismissMessage(const QString &messageKey) {

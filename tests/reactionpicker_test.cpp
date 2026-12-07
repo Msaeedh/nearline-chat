@@ -201,5 +201,56 @@ int main(int argc, char **argv) {
     CHECK(openMenu("messageMenuTarget_voice"));
     window->setProperty("conversation", "room:another");
     CHECK(await([&] { return !opened(); }) && count() == 3);
+    // Right-click enters selection; ordinary clicks add rows. Mixed ownership
+    // must not expose bulk Delete for everyone or delete without confirmation.
+    const QVariantMap ownA{{"messageId", "a"}, {"outgoing", true}, {"delivery", "sent"}, {"text", "Mine"}};
+    const QVariantMap ownB{{"messageId", "b"}, {"outgoing", true}, {"delivery", "read"}, {"text", "Also mine"}};
+    const QVariantMap theirs{{"messageId", "c"}, {"outgoing", false}, {"text", "From another user"}};
+    auto *selection = window->findChild<QObject *>(QStringLiteral("chatMessageSelection"));
+    CHECK(selection);
+    const auto selected = [&] { return selection->property("ids").toList().size(); };
+    window->setProperty("rows", QVariantList{ownA, ownB, theirs});
+    CHECK(await([&] { return control("messageMenuTarget_a"); }));
+    CHECK(openMenu("messageMenuTarget_a"));
+    CHECK(click("messageMenuSelect") && await([&] { return !opened() && selected() == 1; }));
+    settleLayout();
+    touchTap(window, center(control("messageMenuTarget_c")), touchscreen);
+    CHECK(await([&] { return selected() == 2; }));
+    CHECK(click("deleteSelectedMessages") && await([&] { return control("bulkDeleteForMe"); }));
+    CHECK(!control("bulkDeleteForEveryone") && window->property("deletedLocally").toList().isEmpty());
+    CHECK(click("bulkDeleteForMe"));
+    CHECK(await([&] {
+        return selected() == 0 && !selection->property("confirming").toBool();
+    }));
+    CHECK(window->property("deletedLocally").toStringList() == QStringList({"a", "c"}));
+    CHECK(window->property("rows").toList() == QVariantList({ownB}));
+
+    // Linked/Room transport may take one request at a time. Never start B
+    // before acknowledgement of A, and keep the failed row selected.
+    window->setProperty("rows", QVariantList{ownA, ownB});
+    window->setProperty("relayDeletes", true);
+    CHECK(await([&] { return control("messageMenuTarget_a"); }));
+    CHECK(openMenu("messageMenuTarget_a"));
+    CHECK(click("messageMenuSelect") && await([&] { return !opened() && selected() == 1; }));
+    CHECK(click("messageMenuTarget_b") && await([&] { return selected() == 2; }));
+    CHECK(click("deleteSelectedMessages") && await([&] { return control("bulkDeleteForEveryone"); }));
+    CHECK(click("bulkDeleteForEveryone"));
+    CHECK(window->property("submittedDeletes").toStringList() == QStringList({"a"}));
+    CHECK(QMetaObject::invokeMethod(window, "finishDelete", Q_ARG(QVariant, QString("a")), Q_ARG(QVariant, true)));
+    CHECK(await([&] { return window->property("submittedDeletes").toStringList() == QStringList({"a", "b"}); }));
+    CHECK(QMetaObject::invokeMethod(window, "finishDelete", Q_ARG(QVariant, QString("b")), Q_ARG(QVariant, false)));
+    CHECK(await([&] { return selected() == 1 && !selection->property("notice").toString().isEmpty(); }));
+    window->setProperty("conversation", "room:different");
+    CHECK(await([&] { return selected() == 0 && !selection->property("confirming").toBool(); }));
+    auto *search = window->findChild<QObject *>(QStringLiteral("selectionTestSearch"));
+    CHECK(search && QMetaObject::invokeMethod(search, "open"));
+    CHECK(await([&] { return control("conversationSearchTypes"); }));
+    auto *combo = control("conversationSearchTypes");
+    auto *comboSurface = combo->property("background").value<QObject *>();
+    CHECK(comboSurface && comboSurface->property("color") == window->property("raised"));
+    CHECK(click("conversationSearchTypes") && await([&] { return control("conversationSearchType_2"); }));
+    CHECK(click("conversationSearchType_2"));
+    CHECK(await([&] { return combo->property("currentIndex").toInt() == 2; }));
+    CHECK(QMetaObject::invokeMethod(search, "close"));
     return 0;
 }

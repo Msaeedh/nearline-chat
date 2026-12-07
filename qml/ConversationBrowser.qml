@@ -97,6 +97,74 @@ Popup {
                 Layout.fillWidth: true
                 Accessible.name: qsTr("Attachment type")
                 model: [qsTr("All types"), qsTr("Photos"), qsTr("Files"), qsTr("Voice notes")]
+                objectName: "conversationSearchTypes"
+                hoverEnabled: true
+                leftPadding: mirrored ? 28 : 10
+                rightPadding: mirrored ? 10 : 28
+                topPadding: 8
+                bottomPadding: 8
+                contentItem: Text {
+                    text: files.displayText
+                    font: files.font
+                    color: browser.app.ink
+                    textFormat: Text.PlainText
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                }
+                indicator: Text {
+                    x: files.mirrored ? 10 : files.width - width - 10
+                    y: (files.height - height) / 2
+                    text: files.popup.visible ? "▴" : "▾"
+                    color: browser.app.ink
+                }
+                background: Rectangle {
+                    implicitHeight: 40
+                    radius: 8
+                    color: files.down ? browser.app.tone : browser.app.raised
+                    border.width: files.visualFocus ? 2 : 1
+                    border.color: files.visualFocus || files.popup.visible ? browser.app.accent : browser.app.divider
+                }
+                popup: Popup {
+                    y: files.height + 2
+                    width: files.width
+                    padding: 3
+                    implicitHeight: popupRows.contentHeight + 2 * padding
+                    background: Rectangle { radius: 8; color: browser.app.sidebar; border.color: browser.app.divider }
+                    contentItem: ListView {
+                        id: popupRows
+                        clip: true
+                        model: files.popup.visible ? files.delegateModel : null
+                        currentIndex: files.highlightedIndex
+                        boundsBehavior: Flickable.StopAtBounds
+                    }
+                }
+                delegate: ItemDelegate {
+                    id: typeOption
+                    required property int index
+                    required property string modelData
+                    objectName: "conversationSearchType_" + index
+                    width: files.width - 6
+                    implicitHeight: 42
+                    leftPadding: 8
+                    rightPadding: 8
+                    text: modelData
+                    font: files.font
+                    highlighted: files.highlightedIndex === index
+                    hoverEnabled: true
+                    background: Rectangle {
+                        radius: 5
+                        color: typeOption.highlighted || typeOption.hovered ? browser.app.tone : browser.app.sidebar
+                        border.color: typeOption.index === files.currentIndex ? browser.app.accent : "transparent"
+                    }
+                    contentItem: Text {
+                        text: typeOption.text
+                        color: browser.app.ink
+                        font: typeOption.font
+                        verticalAlignment: Text.AlignVCenter
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                    }
+                }
             }
         }
         Label {

@@ -25,11 +25,12 @@
         android:roundIcon="@mipmap/nearline_launcher"
         android:allowBackup="false"
         android:hardwareAccelerated="true">
+        <!-- Keep one Qt Activity across Sharesheet, launcher, and notification entry. -->
         <activity
             android:name="com.saeed.nearlinechat.NearlineActivity"
             android:configChanges="orientation|uiMode|screenLayout|screenSize|smallestScreenSize|layoutDirection|locale|fontScale|keyboard|keyboardHidden|navigation|density"
             android:exported="true"
-            android:launchMode="singleTop"
+            android:launchMode="singleTask"
             android:theme="@style/NearlineTheme"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>

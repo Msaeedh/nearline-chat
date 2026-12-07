@@ -121,7 +121,7 @@ signals:
     void incomingMessage(const QString &senderName, const QString &kind);
     void incomingMessageDetail(const QString &peerId, const QString &senderName,
                                const QString &kind, const QString &body);
-    void peerPresenceChanged(const QString &name, bool online);
+    void peerPresenceChanged(const QString &id, const QString &name, bool online);
     void deliveryFailed(const QString &name);
     void nearbyPairingInviteReceived(const QString &peerId, const QString &verifiedName,
                                      const QString &service, const QString &invite);
@@ -160,7 +160,7 @@ private:
         bool interactions = false;
         quint16 transferPort = 0;
         QByteArray avatarHash, advertisedCertificate;
-        QByteArray trustedAvatarHash, cachedAvatar;
+        QByteArray trustedAvatarHash, cachedAvatar, cachedAvatarHash;
         QString appVersion, verifiedPairingName, verifiedPairingType;
         bool verifiedPairingSupport = false;
         qint64 lastSeenWallMs = 0;

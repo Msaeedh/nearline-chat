@@ -18,6 +18,7 @@ Popup {
     property var replyToMessage: null
     property var setPinned: null
     property var deleteHere: null
+    property var messageSelection: null
     property var setSharedPin: null
     property var isSharedPin: null
     property var editForEveryone: null
@@ -170,6 +171,17 @@ Popup {
             text: qsTr("See who has seen it")
             Layout.fillWidth: true
             onClicked: picker.page = "seen"
+        }
+        Choice {
+            objectName: "messageMenuSelect"
+            visible: picker.page === "actions" && !!picker.target && !!picker.messageSelection
+                     && picker.messageSelection.eligibleIds.has(picker.targetId)
+            text: qsTr("Select message")
+            Layout.fillWidth: true
+            onClicked: {
+                picker.messageSelection.toggle(picker.targetId)
+                picker.close()
+            }
         }
         Choice {
             objectName: "messageMenuManage"

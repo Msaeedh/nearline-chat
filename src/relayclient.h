@@ -141,6 +141,7 @@ signals:
     void roomAdministrationChanged();
     void roomAdminFinished(bool ok, const QString &invite);
     void roomMessageMutationFinished(bool ok, bool roomWide);
+    void messageDeleteFinished(const QString &id, bool ok, bool roomWide);
 
     void externalSharesChanged();
     void incomingMessage(const QString &senderName, const QString &kind);

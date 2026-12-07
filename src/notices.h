@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QHash>
 #include <QObject>
 #include <QSettings>
 #include <QString>
@@ -43,6 +44,9 @@ public:
     void post(const QString &kind, const QString &title, const QString &body,
               const QString &roomId = {}, bool system = false,
               const QString &messageKey = {}, bool fullPreview = false);
+    // Hold only the notification on transient disconnect; delivery still sees
+    // raw presence immediately. A zero/short delay is useful in tests.
+    void noteNearbyPresence(const QString &peerId, const QString &name, bool online, int graceMs = 20'000);
     void dismissMessage(const QString &messageKey);
     void clearIncomingCallAlert();
 signals:
@@ -55,6 +59,7 @@ signals:
 private:
     void startAndroidDeliveryIfAllowed();
     void updateAndroidDelivery();
+    QHash<QString, QTimer *> nearbyPresence_;
     QSettings settings_;
     QTimer deliveryTimer_;
     QVariantList entries_;

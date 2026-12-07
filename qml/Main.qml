@@ -31,6 +31,28 @@ ApplicationWindow {
     property bool selectingHomeChats: false
     property var selectedHomeChats: []
     readonly property var sortedNearby: sortedChats(lanMesh.peers, "peer:")
+    readonly property var nearbyById: {
+        const byId = Object.create(null)
+        for (const peer of sortedNearby) byId[peer.id] = peer
+        return byId
+    }
+    ListModel { id: nearbyRows }
+    onSortedNearbyChanged: Qt.callLater(updateNearbyRows)
+    function updateNearbyRows() {
+        // Only change the model for membership or ordering. Replacing the
+        // array model on every heartbeat recreates delegates and reloads avatars.
+        const wanted = new Set(sortedNearby.map(peer => peer.id))
+        for (let i = nearbyRows.count - 1; i >= 0; --i) {
+            if (!wanted.has(nearbyRows.get(i).nearbyPeerId)) nearbyRows.remove(i)
+        }
+        for (let i = 0; i < sortedNearby.length; ++i) {
+            const id = sortedNearby[i].id
+            let current = i
+            while (current < nearbyRows.count && nearbyRows.get(current).nearbyPeerId !== id) ++current
+            if (current === nearbyRows.count) nearbyRows.insert(i, {nearbyPeerId: id})
+            else if (current !== i) nearbyRows.move(current, i, 1)
+        }
+    }
     readonly property var sortedRooms: sortedChats(rooms.roomList, "room:")
     function sortedChats(rows, kind) {
         const pins = preferences.conversationPins
@@ -237,6 +259,7 @@ ApplicationWindow {
         && !helpAbout.opened && !nameSheet.opened && !leaveRoomSheet.opened && !deleteChatSheet.opened
         && !conversationFiles.opened && !incomingShare.opened && !savePayload && !accountSheet.opened
         && !roomQrScanner.opened && !mainNavigation.opened
+        && !directSelection.confirming && !(roomWorkspace.messageSelection && roomWorkspace.messageSelection.confirming)
     readonly property bool directFileDropTarget: !handheld && selected && !roomWorkspaceVisible
         && messageViewingAllowed && !messageReaction.opened && !saveFileDialog.visible && !filePickFor
     readonly property bool canSendText: selected && (!internetMode || relayReady)
@@ -257,6 +280,7 @@ ApplicationWindow {
         if (attachmentOwner && attachmentOwner !== conversationKey) clearAttachment()
     }
     Component.onCompleted: {
+        updateNearbyRows()
         if (needsProfile) {
             lanMesh.active = false
             openName(true)
@@ -841,7 +865,8 @@ ApplicationWindow {
             anchors.fill: parent
             source: avatar.photo
             visible: !avatar.roundPhoto
-            cache: false
+            cache: true
+            retainWhileLoading: true
             fillMode: Image.PreserveAspectFit
             onStatusChanged: circularAvatar.requestPaint()
         }
@@ -1329,7 +1354,7 @@ ApplicationWindow {
                                                     id: peopleList
                                                     objectName: "peerList"
                                                     anchors.fill: parent
-                                                    model: win.sortedNearby
+                                                    model: nearbyRows
                                                     clip: true
                                                     spacing: 1
                                                     readonly property bool canPull: !win.lanPaused && !win.selectingHomeChats
@@ -1368,7 +1393,9 @@ ApplicationWindow {
                                                     ScrollBar.vertical: ScrollBar {}
                                                     delegate: Button {
                                                         id: peerRow
-                                                        required property var modelData
+                                                        required property string nearbyPeerId
+                                                        readonly property var modelData: win.nearbyById[nearbyPeerId]
+                                                            || ({ id: nearbyPeerId, name: "" })
                                                         readonly property bool active: !win.internetMode && modelData.id === win.activePeerId
                                                         objectName: "peerRow_" + modelData.id
                                                         width: peopleList.width
@@ -1836,6 +1863,26 @@ ApplicationWindow {
                                 Rectangle { width: parent.width; height: 1; anchors.bottom: parent.bottom; color: win.divider }
                             }
 
+                            MessageSelectionBar {
+                                id: directSelection
+                                Layout.fillWidth: true
+                                app: win
+                                conversation: directConversationPane.visible && win.selected ? win.conversationKey : ""
+                                rows: win.messageData.map(row => Object.assign({}, row, {
+                                    selectionBlocked: row.streamed && ["preparing", "queued", "sending", "failed", "canceled"].includes(row.delivery)
+                                }))
+                                deleteHere: id => win.internetMode ? win.relay.hideMessageHere(id, false) : lanMesh.hideMessageHere(id)
+                                deleteEveryone: win.internetMode
+                                    ? (win.relay.roomMessageMutation ? id => win.relay.mutateRoomMessage(id, false, "", true) : null)
+                                    : (lanMesh.selectedPeerSupportsMutation ? id => lanMesh.deleteMessageForEveryone(id) : null)
+                                asynchronous: win.internetMode
+                                Connections {
+                                    target: win.relay
+                                    function onMessageDeleteFinished(id, ok, roomWide) {
+                                        if (!roomWide) directSelection.complete(id, ok)
+                                    }
+                                }
+                            }
                             Item {
                                 id: directTimelineArea
                                 Layout.fillWidth: true
@@ -1897,6 +1944,7 @@ ApplicationWindow {
 
                                         ColumnLayout {
                                             id: messageBody
+                                            enabled: !directSelection.active
                                             anchors.top: directDivider.bottom
                                             x: messageRow.outbound !== win.rtl ? parent.width - width - 4 : 0
                                             width: messageRow.media ? Math.min(parent.width * 0.86, 360) :
@@ -2062,6 +2110,8 @@ ApplicationWindow {
                                         }
                                         MessageMenuTrigger {
                                             id: directMessageMenu
+                                            z: 2
+                                            selection: directSelection
                                             focusColor: win.accent
                                             anchors.fill: messageBody
                                             enabled: !messageRow.streamUnfinished
@@ -2612,7 +2662,7 @@ ApplicationWindow {
                         onClicked: { nameSheet.close(); accountSheet.openNearbyPairing() }
                     }
                     Action {
-                        text: accountClient.authenticated ? qsTr("Manage devices") : qsTr("Set up linked devices")
+                        text: accountClient.authenticated ? qsTr("Manage devices") : qsTr("My Devices")
                         onClicked: { nameSheet.close(); accountSheet.openMyDevices() }
                     }
                 }
@@ -2667,6 +2717,7 @@ ApplicationWindow {
                              : !win.roomWorkspaceVisible && win.conversationKey.length ? "direct:" + win.conversationKey : ""
         messages: roomWide ? (win.relay.roomMessages || []) : win.messageData
         peerName: roomWide ? "" : win.mesh.selectedPeerName
+        messageSelection: roomWide ? roomWorkspace.messageSelection : directSelection
         copyText: text => notices.copyText(text)
         replyToMessage: row => roomWide ? roomWorkspace.chooseReply(row) : win.chooseDirectReply(row)
         saveAttachment: payload => win.saveAttachment(payload)
@@ -3373,8 +3424,10 @@ ApplicationWindow {
     Timer {
         interval: 350
         repeat: true
-        running: Qt.platform.os === "android" && !win.needsProfile && !incomingShare.opened
-                 && Qt.application.state === Qt.ApplicationActive
+        // visible covers the popup's opening and closing transitions. Do not
+        // consume the next Intent while a preview is opening or being cleaned up.
+        running: Qt.platform.os === "android" && !win.needsProfile && !nameSheet.visible
+                 && !incomingShare.visible && Qt.application.state === Qt.ApplicationActive
         onTriggered: {
             const data = attachments.takeIncomingShare()
             if (data.files || data.error || data.text) incomingShare.present(data)

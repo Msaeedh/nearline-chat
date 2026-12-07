@@ -98,7 +98,10 @@ Popup {
     readonly property bool canSend: inChat && !account.busy && !pickingFile &&
         (outgoingFile || haveVoice || (ownsVoice && attachments.recording) || composer.text.trim().length > 0)
 
-    function openMyDevices() { page = account.authenticated ? 1 : 0; open() }
+    readonly property var localDeviceMatches: (lanMesh.peers || []).filter(peer =>
+        peer.online && peer.canPairNearby && peer.verifiedPairingName === lanMesh.displayName)
+    function openLocalDevices() { page = 4; open() }
+    function openMyDevices() { if (account.authenticated) { page = 1; open() } else openLocalDevices() }
     function openContacts() { page = account.authenticated ? 2 : 0; open() }
     function openNearbyPairing() {
         openMyDevices()
@@ -300,7 +303,7 @@ Popup {
     }
 
     onAboutToShow: {
-        if (!account.authenticated) page = 0
+        if (!account.authenticated && page !== 4) page = 0
         serviceInput.text = account.serviceUrl || ""
         profileInput.text = account.name || ""
         notice = ""
@@ -663,6 +666,7 @@ Popup {
         messages: (sheet.account.messages || []).map(row => Object.assign({}, row, {
             outgoing: row.direction === "outgoing", delivery: row.status === "seen" ? "read" : row.status
         }))
+        messageSelection: linkedSelection
         reactionAvailable: false
         blockedReason: ""
         submitReaction: () => false
@@ -749,7 +753,7 @@ Popup {
             Layout.fillWidth: true
             spacing: 4
             Repeater {
-                model: [qsTr("Account"), qsTr("My devices"), qsTr("Contacts")]
+                model: [qsTr("Online sync"), qsTr("My devices"), qsTr("Contacts")]
                 delegate: Action {
                     required property int index
                     required property string modelData
@@ -782,10 +786,14 @@ Popup {
                 ColumnLayout {
                     width: accountPage.availableWidth
                     spacing: 7
-                    Title { Layout.fillWidth: true; text: qsTr("Account server") }
+                    Title { Layout.fillWidth: true; text: qsTr("Optional online sync") }
                     Muted {
                         Layout.fillWidth: true
-                        text: qsTr("Accounts link your devices across networks through an HTTPS Nearline service you trust. Nearby and Rooms work without an account. No hosted account service is bundled.")
+                        text: qsTr("Use a trusted HTTPS service only if you want to sync linked chats across networks. Nearby chats, local Rooms, and local file transfer do not need an account.")
+                    }
+                    Action {
+                        text: qsTr("Send to a nearby device instead")
+                        onClicked: sheet.openLocalDevices()
                     }
                     Field {
                         id: serviceInput
@@ -951,6 +959,11 @@ Popup {
                     width: devicesPage.availableWidth
                     spacing: 7
                     Title { Layout.fillWidth: true; text: qsTr("Linked devices") }
+                    Action {
+                        Layout.fillWidth: true
+                        text: qsTr("Send to a nearby device instead")
+                        onClicked: sheet.openLocalDevices()
+                    }
                     Muted {
                         Layout.fillWidth: true
                         text: qsTr("Set where you receive files from other people. They send to you, not to a device. If the preferred computer is offline the service tries an available linked phone.")
@@ -1205,6 +1218,20 @@ Popup {
                     Layout.fillWidth: true
                     text: qsTr("Save notes, links, or files to this account. To send a file only to a particular device, choose that device under My devices.")
                 }
+                MessageSelectionBar {
+                    id: linkedSelection
+                    Layout.fillWidth: true
+                    app: sheet.app
+                    conversation: sheet.opened && sheet.inChat ? sheet.draftKey : ""
+                    rows: accountMessageMenu.messages
+                    deleteHere: id => sheet.account.hideMessageHere(id)
+                    deleteEveryone: sheet.account.messageMutationSupported ? id => sheet.account.deleteMessageForEveryone(id) : null
+                    asynchronous: true
+                    Connections {
+                        target: sheet.account
+                        function onMessageDeleteFinished(id, ok) { linkedSelection.complete(id, ok) }
+                    }
+                }
                 Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
@@ -1251,7 +1278,7 @@ Popup {
                             leadingInset: linkedDivider.height
                             eligible: sheet.opened && sheet.inChat && sheet.app.active && !message.outgoing
                                 && !message.modelData.read && !linkedFiles.opened && !contactDetails.opened
-                                && !confirmAccess.opened && !linkedHistoryScroll.positioning
+                                && !confirmAccess.opened && !linkedSelection.confirming && !linkedHistoryScroll.positioning
                             onViewed: linkedHistoryScroll.reportViewed(message.modelData.id)
                         }
                         readonly property bool outgoing: modelData.direction ? modelData.direction === "outgoing" : modelData.from_account === sheet.account.accountId
@@ -1270,11 +1297,13 @@ Popup {
                                 anchors.fill: parent
                                 z: 2
                                 messageId: message.modelData.id
+                                selection: linkedSelection
                                 focusColor: sheet.app.accent
                                 onMenuRequested: (id, pos) => accountMessageMenu.openFor(id, pos)
                             }
                             ColumnLayout {
                                 id: rows
+                                enabled: !linkedSelection.active
                                 anchors.fill: parent
                                 anchors.margins: 5
                                 spacing: 1
@@ -1428,6 +1457,53 @@ Popup {
                         enabled: sheet.canSend && !sheet.autoSendVoice
                         Accessible.name: qsTr("Send")
                         onClicked: sheet.submit()
+                    }
+                }
+            }
+            ScrollView {
+                id: localDevicesPage
+                objectName: "accountLocalDevices"
+                clip: true
+                contentWidth: availableWidth
+                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                ColumnLayout {
+                    width: localDevicesPage.availableWidth
+                    spacing: 8
+                    Title { Layout.fillWidth: true; text: qsTr("Send to my nearby devices") }
+                    Muted {
+                        Layout.fillWidth: true
+                        text: qsTr("On the same Wi-Fi, open Nearline on both devices and use the same profile name. Choose a device you recognize, then attach a file in its Nearby chat. No account or server is needed.")
+                    }
+                    Muted {
+                        Layout.fillWidth: true
+                        text: qsTr("A matching name does not prove ownership. This opens a local chat; it does not merge accounts or sync history.")
+                    }
+                    Muted {
+                        Layout.fillWidth: true
+                        visible: !sheet.localDeviceMatches.length
+                        text: qsTr("No securely reachable device with your name was found.")
+                    }
+                    Repeater {
+                        model: sheet.localDeviceMatches
+                        delegate: Action {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            text: [modelData.verifiedPairingName,
+                                modelData.deviceType === "mobile" ? qsTr("Phone") : qsTr("Computer"),
+                                modelData.lanAddress, modelData.appVersion].filter(Boolean).join(" · ")
+                            onClicked: {
+                                if (!sheet.app.chooseNetwork(false)) return
+                                sheet.close()
+                                sheet.app.homeTab = 0
+                                sheet.app.enterPeer(modelData.id)
+                            }
+                        }
+                    }
+                    Action {
+                        Layout.fillWidth: true
+                        objectName: "accountLocalDevicesSyncSetup"
+                        text: qsTr("Online sync setup")
+                        onClicked: sheet.page = sheet.account.authenticated ? 1 : 0
                     }
                 }
             }

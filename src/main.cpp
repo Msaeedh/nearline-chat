@@ -31,6 +31,7 @@
 #include <QInputMethodEvent>
 #include <QMetaEnum>
 #include <QMimeData>
+#include <QPointer>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
@@ -350,10 +351,8 @@ int main(int argc, char **argv) {
         if (!preferences.conversationMuted(QStringLiteral("peer:") + peer))
             notifyMessage({}, QObject::tr("Nearby"), name, kind, body, {}, true);
     });
-    QObject::connect(&mesh, &PeerHub::peerPresenceChanged, &notices, [&](const auto &name, bool online) {
-        notices.post(QStringLiteral("room"), online ? QObject::tr("%1 is nearby").arg(name) :
-            QObject::tr("%1 is no longer nearby").arg(name), QObject::tr("Nearby"));
-    });
+    QObject::connect(&mesh, &PeerHub::peerPresenceChanged, &notices,
+                     [&](const auto &id, const auto &name, bool online) { notices.noteNearbyPresence(id, name, online); });
     QObject::connect(&mesh, &PeerHub::deliveryFailed, &notices, [&](const auto &name) {
         notices.post(QStringLiteral("connection"), QObject::tr("Message not delivered"),
             QObject::tr("Check the connection to %1.").arg(name), {}, true);
@@ -1161,10 +1160,18 @@ int main(int argc, char **argv) {
                 if (!devices->isVisible() || !QMetaObject::invokeMethod(devices, "clicked")) {
                     app.exit(56); return;
                 }
-            } else {
+            } else if (step == 3) {
                 if (!sheet->property("opened").toBool()) return;
-                auto *fieldItem = field("accountServiceUrlInput");
-                app.exit(fieldItem && fieldItem->isVisible() && !window->grabWindow().isNull() ? 0 : 57);
+                auto *syncSetup = field("accountLocalDevicesSyncSetup");
+                auto *endpoint = field("accountServiceUrlInput");
+                if (!syncSetup || !syncSetup->isVisible() || !endpoint || endpoint->isVisible()
+                    || accountClient.authenticated() || !QMetaObject::invokeMethod(syncSetup, "clicked")) {
+                    qCritical("My Devices must offer a local route without prompting for an account");
+                    app.exit(57); return;
+                }
+            } else {
+                auto *endpoint = field("accountServiceUrlInput");
+                app.exit(endpoint && endpoint->isVisible() && !window->grabWindow().isNull() ? 0 : 57);
             }
             ++step;
         });
@@ -1198,6 +1205,15 @@ int main(int argc, char **argv) {
         scenario.setInterval(120);
         int step = 0;
         QElapsedTimer photoReadySince;
+        QPointer<QQuickItem> nearbyRow;
+        const auto findVisual = [&](auto &&self, QQuickItem *parent, const QString &name) -> QQuickItem * {
+            if (parent->objectName() == name) return parent;
+            for (auto *child : parent->childItems()) if (auto *item = self(self, child, name)) return item;
+            return nullptr;
+        };
+        const auto findNearbyRow = [&](const QString &peer) {
+            return findVisual(findVisual, window->contentItem(), QStringLiteral("peerRow_") + peer);
+        };
         QObject::connect(&scenario, &QTimer::timeout, &app, [&] {
             if (step == 0) {
                 if (setup->property("visible").toBool()) return;
@@ -1224,11 +1240,26 @@ int main(int argc, char **argv) {
                 const auto peer = firstOnlinePeer(mesh);
                 const auto other = firstOnlinePeer(*previewPeer);
                 if (peer.isEmpty() || other.isEmpty()) return;
+                nearbyRow = findNearbyRow(peer);
+                if (!nearbyRow) return;
+                // Trigger the same model property notification as a metadata
+                // refresh. It must not recreate a row whose identity is stable.
+                emit mesh.peersChanged();
+                step = 21;
+                return;
+            }
+            if (step == 21) {
+                const auto peer = firstOnlinePeer(mesh);
+                const auto other = firstOnlinePeer(*previewPeer);
+                if (!nearbyRow || findNearbyRow(peer) != nearbyRow.data()) {
+                    qCritical("Chat layout: a Nearby refresh recreated an unchanged avatar row");
+                    app.exit(37); return;
+                }
                 mesh.selectPeer(peer);
                 previewPeer->selectPeer(other);
                 previewPeer->send(QStringLiteral("A short first message"));
                 previewPeer->send(QStringLiteral("And another one"));
-                ++step;
+                step = 3;
                 return;
             }
             const auto control = [&](const char *name) { return window->findChild<QQuickItem *>(QString::fromLatin1(name)); };

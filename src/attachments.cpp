@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #ifdef Q_OS_ANDROID
+#include "incomingsharecache.h"
 #include <QJniObject>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -217,7 +218,11 @@ QVariantMap Attachments::takeIncomingShare() {
     if (value == QStringLiteral("unsupported"))
         return {{"error", tr("Share text, a link, or up to 10 files.")}};
     if (value == QStringLiteral("limit"))
-        return {{"error", tr("This share is empty or too large. Try a smaller batch.")}};
+        return {{"error", tr("The share is empty or exceeds the import limit. Try fewer or smaller files.")}};
+    if (value == QStringLiteral("unavailable"))
+        return {{"error", tr("Nearline could not read the shared file. Share it again from the original app, or attach it from Downloads.")}};
+    if (value == QStringLiteral("busy"))
+        return {{"error", tr("Some shares were not imported because too many were pending. Share them again after closing this preview.")}};
     const auto document = QJsonDocument::fromJson(value.toUtf8());
     if (document.isObject()) {
         const auto plain = document.object().value("text").toString().trimmed();
@@ -227,17 +232,21 @@ QVariantMap Attachments::takeIncomingShare() {
     const auto array = document.array();
     QVariantList files;
     const auto base = incomingShareCacheRoot();
+    QVariantList cleanup;
     for (const auto &entry : array) {
         const auto row = entry.toObject();
         const QFileInfo file(row.value("path").toString());
-        if (base.isEmpty() || !file.isFile() || file.isSymLink()
-            || QFileInfo(file.absolutePath()).canonicalPath() != base
-            || file.size() <= 0 || !NearlineAttachment::validName(file.fileName())) break;
-        files.push_back(QVariantMap{{"url", QUrl::fromLocalFile(file.absoluteFilePath())},
-             {"name", file.fileName()}, {"size", file.size()}, {"image", row.value("image").toBool()}});
+        if (!NearlineIncomingShareCache::contains(base, file)) continue;
+        const auto url = QUrl::fromLocalFile(file.absoluteFilePath());
+        cleanup.push_back(QVariantMap{{"url", url}});
+        const auto size = file.size();
+        if (size <= 0 || size != row.value("size").toInteger()
+            || !NearlineAttachment::validName(file.fileName())) continue;
+        files.push_back(QVariantMap{{"url", url}, {"name", file.fileName()},
+             {"size", size}, {"image", row.value("image").toBool()}});
     }
     if (files.isEmpty() || files.size() != array.size() || files.size() > 10) {
-        discardIncomingShare(files);
+        discardIncomingShare(cleanup);
         return {{"error", tr("The shared files could not be opened.")}};
     }
     return {{"files", files}};
@@ -254,7 +263,7 @@ void Attachments::discardIncomingShare(const QVariantList &files) {
         const auto url = entry.toMap().value("url").toUrl();
         if (!url.isLocalFile()) continue;
         const QFileInfo file(url.toLocalFile()), folder(file.absolutePath());
-        if (!file.isFile() || file.isSymLink() || folder.isSymLink() || folder.canonicalPath() != root) continue;
+        if (!NearlineIncomingShareCache::contains(root, file)) continue;
         if (QFile::remove(file.absoluteFilePath())) QDir(root).rmdir(folder.fileName());
     }
 #else

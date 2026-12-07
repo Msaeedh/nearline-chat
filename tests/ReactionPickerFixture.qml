@@ -28,6 +28,12 @@ ApplicationWindow {
     function formattedDuration(seconds) {
         return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0")
     }
+    property var deletedLocally: []
+    property var submittedDeletes: []
+    property bool relayDeletes: false
+    function finishDelete(id, ok) {
+        selection.complete(id, ok)
+    }
     property var rows: [{messageId: "a", outgoing: false, text: "Hello"}]
 
     ListView {
@@ -35,6 +41,7 @@ ApplicationWindow {
         objectName: "mockTimeline"
         anchors.fill: parent
         anchors.margins: 12
+        anchors.topMargin: selection.visible ? selection.height + 16 : 12
         clip: true
         model: win.rows
         delegate: Rectangle {
@@ -72,10 +79,37 @@ ApplicationWindow {
                 anchors.fill: parent
                 focusColor: win.accent
                 messageId: message.modelData.messageId
+                selection: selection
                 onMenuRequested: (id, position) => picker.openFor(id, position)
             }
             Component.onCompleted: ++win.delegateGeneration
         }
+    }
+
+    MessageSelectionBar {
+        id: selection
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: implicitHeight
+        app: win
+        conversation: win.conversation
+        rows: win.rows
+        asynchronous: win.relayDeletes
+        deleteHere: id => {
+            win.deletedLocally = win.deletedLocally.concat([id])
+            win.rows = win.rows.filter(row => row.messageId !== id)
+            return true
+        }
+        deleteEveryone: id => {
+            win.submittedDeletes = win.submittedDeletes.concat([id])
+            return true
+        }
+    }
+
+    ConversationBrowser {
+        app: win
+        objectName: "selectionTestSearch"
+        rows: win.rows
     }
 
     ReactionPicker {
@@ -83,6 +117,7 @@ ApplicationWindow {
         app: win
         contextKey: win.conversation
         messages: win.rows
+        messageSelection: selection
         blockedReason: win.reason
         copyText: text => win.copiedText = text
         saveAttachment: payload => win.savedName = payload.name

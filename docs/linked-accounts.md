@@ -2,7 +2,11 @@
 
 A linked account lets multiple phones and PCs use the same profile and account conversations across networks. Ordinary Nearby chats and Rooms still work without it. It does not merge old conversations just because two installations have the same name or photo.
 
-## Set up the service
+## Send files on the same Wi-Fi, without a server
+
+Open **My Devices** and choose **Send to a nearby device instead** if you are signed in. Open Nearline on both devices with the same profile name, then verify the device details and choose it to open the existing Nearby conversation. Attach the file from that chat. A matching name is a discovery filter, not proof of ownership. This shortcut does not pair accounts, merge histories, or sync across networks.
+
+## Set up optional online sync
 
 Nearline does not provide a hosted account service. Use a server you control or trust, with a publicly trusted HTTPS certificate (or an organizational CA already trusted by every device). The account service is separate from the Room relay; it can share the same public HTTPS hostname without sharing private data or credentials. A Room invite is not an account enrollment key.
 
@@ -27,6 +31,8 @@ Nearline does not provide a hosted account service. Use a server you control or 
 The linked-account connection uses HTTPS. The trusted administrator can access server-stored account content; linked chats are not end-to-end encrypted. Do not share the database, client credentials or pairing codes. The account service accepts up to **4 MiB** per voice note or file, and retains server messages for up to **7 days**. Capacity and retention limits apply independently of Nearby's local transfer limit. Legacy Nearby, device-hosted Rooms, and the Internet Room relay retain their separate identities and security rules.
 
 ## راهنمای فارسی
+
+برای انتقال فایل روی وای‌فای مشترک، از **My Devices** دستگاه نزدیک را انتخاب کنید و فایل را در چت Nearby بفرستید. این روش به حساب و سرور نیاز ندارد و چت‌ها را همگام نمی‌کند.
 
 با **Linked chats** می‌توانید چند گوشی و کامپیوتر را به یک حساب وصل کنید. این قابلیت به نشانی HTTPS یک سرور مورداعتماد نیاز دارد؛ خود برنامه سرور عمومی ارائه نمی‌دهد. برای نصب روی سرور خودتان از سرویس اختیاری و نمونهٔ Caddy بالا استفاده کنید. **Nearby** و **Room**‌های قبلی همچنان جدا کار می‌کنند و با تشابه اسم یا عکس با حساب جدید ادغام نمی‌شوند.
 

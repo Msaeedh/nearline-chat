@@ -219,6 +219,7 @@ PeerHub::PeerHub(DiscoveryOptions options, QObject *parent)
             peer.appVersion = DeviceVersion::validated(QJsonValue::fromVariant(stored.value("version")));
             peer.deviceType = validDeviceType(QJsonValue::fromVariant(stored.value("type")));
             peer.cachedAvatar = SharedAvatar::decode(stored.value("photo").toString());
+            peer.cachedAvatarHash = photoDigest(peer.cachedAvatar);
         }
     }
     // Nearby discovery and direct payloads are confined to the observed
@@ -272,8 +273,11 @@ void PeerHub::setActive(bool active) {
         }
         for (auto it = peers_.begin(); it != peers_.end(); ++it) {
             auto &peer = it.value();
-            if (peer.online) savePeerMetadata(it.key(), peer, true);
-            peer.online = false;
+            if (peer.online) {
+                savePeerMetadata(it.key(), peer, true);
+                peer.online = false;
+                emit peerPresenceChanged(it.key(), peer.name, false);
+            }
             peer.sources.clear();
             peer.routes.clear();
             peer.discoveryRoutes.clear();
@@ -953,7 +957,7 @@ bool PeerHub::observePeer(const QJsonObject &json, const QHostAddress &sender,
         found->seen = clock_.elapsed();
         if (becameOnline) found->onlineSince = found->seen;
     }
-    if (becameOnline) emit peerPresenceChanged(name, true);
+    if (becameOnline) emit peerPresenceChanged(candidate, name, true);
     if (changed) {
         emit peersChanged();
         emit statusTextChanged();
@@ -1056,7 +1060,7 @@ void PeerHub::probePeer(const QString &peerId, const QHostAddress &address, quin
                 const bool metadataChanged = observeAuthenticatedMetadata(peerId, *peer, metadata);
                 if (becameOnline) {
                     peer->onlineSince = peer->seen;
-                    emit peerPresenceChanged(name, true);
+                    emit peerPresenceChanged(peerId, name, true);
                 }
                 if (addressChanged || becameOnline || metadataChanged || previousStatus != peerStatus(*peer)) {
                     emit peersChanged();
@@ -1136,7 +1140,7 @@ void PeerHub::expirePeers() {
             peer.probeFailures = 0;
             peer.routeOffset = peer.probeRouteOffset = 0;
             changed = true;
-            emit peerPresenceChanged(peer.name, false);
+            emit peerPresenceChanged(it.key(), peer.name, false);
         } else if (!peer.online && peer.recoveryUntil >= 0 && now >= peer.recoveryUntil) {
             // Do not retain a stale address or carry it across networks.
             // A newly observed route can still be learned from discovery.
@@ -1559,7 +1563,10 @@ bool PeerHub::observeAuthenticatedMetadata(const QString &id, Peer &peer, const 
             peer.avatarRequestedAt = -1;
             // Do not discard the old photo unless the authenticated peer
             // explicitly removed it, or a verified replacement arrives.
-            if (hash.isEmpty()) peer.cachedAvatar.clear();
+            if (hash.isEmpty()) {
+                peer.cachedAvatar.clear();
+                peer.cachedAvatarHash.clear();
+            }
             changed = true;
         }
     }
@@ -1574,8 +1581,8 @@ void PeerHub::refreshPeerPhotos() {
         if (avatarRequests_.size() >= 3) break;
         const auto expected = it->trustedAvatarKnown ? it->trustedAvatarHash : it->avatarHash;
         if (!it->online || !routeReady(*it) || avatarRequests_.contains(it.key())
-                || expected == photoDigest(it->cachedAvatar)
-                || (it->avatarRequestedAt >= 0 && now - it->avatarRequestedAt < 12'000)) continue;
+                || expected == it->cachedAvatarHash
+                || (it->avatarRequestedAt >= 0 && now - it->avatarRequestedAt < 30'000)) continue;
         it->avatarRequestedAt = now;
         avatarRequests_.insert(it.key());
         fetchProfilePhoto(it.key(), 6, true);
@@ -1586,7 +1593,7 @@ void PeerHub::requestProfilePhoto(const QString &peerId) {
     auto peer = peers_.find(peerId);
     if (peer == peers_.end()) { emit profilePhotoReady(peerId, {}); return; }
     const auto expected = peer->trustedAvatarKnown ? peer->trustedAvatarHash : peer->avatarHash;
-    if (!active_ || !peer->online || expected == photoDigest(peer->cachedAvatar)
+    if (!active_ || !peer->online || expected == peer->cachedAvatarHash
         || !localAddress(peer->address)) {
         emit profilePhotoReady(peerId, SharedAvatar::url(peer->cachedAvatar));
         return;
@@ -1668,6 +1675,7 @@ void PeerHub::fetchProfilePhoto(const QString &peerId, int waitBudget, bool retr
             || (!jpeg.isEmpty() && digest != expected)) { finish({}); return; }
         if (current->cachedAvatar != jpeg) {
             current->cachedAvatar = jpeg;
+            current->cachedAvatarHash = digest;
             savePeerMetadata(peerId, *current, true);
             emit peersChanged();
         }
@@ -1891,7 +1899,7 @@ void PeerHub::receiveConnections() {
                 observeAuthenticatedMetadata(peerId, *live, {});
                 if (changed) {
                     live->onlineSince = live->seen;
-                    emit peerPresenceChanged(live->name, true);
+                    emit peerPresenceChanged(peerId, live->name, true);
                     emit peersChanged();
                     emit statusTextChanged();
                 }
