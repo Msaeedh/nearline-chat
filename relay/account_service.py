@@ -28,6 +28,8 @@ MAX_ACCOUNT_ITEMS = 512
 MAX_GLOBAL_ITEMS = 16_384
 MAX_ACCOUNTS = 512
 MAX_DEVICES = 12
+MAX_TASK_ROWS = 1024
+MAX_TASK_TITLE = 256
 PRESENCE_SECONDS = 30
 PAIR_SECONDS = 180
 NEARBY_PAIR_ATTEMPTS = 5
@@ -60,6 +62,14 @@ CREATE TABLE IF NOT EXISTS devices(
 CREATE TABLE IF NOT EXISTS device_lan_identity(
  device TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
  fingerprint TEXT NOT NULL
+);
+-- Account-private rows; deleted rows are retained so stale clients cannot
+-- accidentally recreate them using an old create request.
+CREATE TABLE IF NOT EXISTS private_tasks(
+ account TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+ id TEXT NOT NULL, revision INTEGER NOT NULL,
+ title TEXT NOT NULL, due_utc_ms INTEGER, done INTEGER NOT NULL, deleted INTEGER NOT NULL,
+ PRIMARY KEY (account, id)
 );
 CREATE TABLE IF NOT EXISTS pairing(
  code BLOB PRIMARY KEY, issuer TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
@@ -255,7 +265,7 @@ class AccountService:
                       "pair/claim", "pair/nearby/start", "pair/nearby/request", "pair/nearby/approve",
                       "pair/nearby/claim", "pair/nearby/cancel", "signout", "state", "profile", "route", "revoke", "lookup",
                       "send", "sync", "ack", "retry", "heartbeat", "cancel", "mutate", "mutation/ack",
-                      "device/lan-identity"}:
+                      "device/lan-identity", "tasks/list", "tasks/put"}:
             raise AccountError(404, "Account endpoint not found")
         now = int(self.clock())
         try:
@@ -281,6 +291,10 @@ class AccountService:
                     return self._state(db, actor["account"], now, private=True)
                 if op == "device/lan-identity":
                     return self._bind_lan_identity(db, body, actor, now)
+                if op == "tasks/list":
+                    return self._tasks(db, actor["account"])
+                if op == "tasks/put":
+                    return self._put_task(db, body, actor["account"])
                 if op == "lookup":
                     aid = body.get("account_id")
                     if not _match(aid, IDENTIFIER_RE):
@@ -536,6 +550,62 @@ class AccountService:
                        (actor["id"], fingerprint))
             db.execute("UPDATE accounts SET revision=revision+1 WHERE id=?", (actor["account"],))
         return self._state(db, actor["account"], now, private=True)
+
+    @staticmethod
+    def _task_row(row):
+        return {"id": row["id"], "revision": row["revision"], "title": row["title"],
+                "due_utc_ms": row["due_utc_ms"], "done": bool(row["done"]),
+                "deleted": bool(row["deleted"])}
+
+    def _tasks(self, db, aid):
+        rows = db.execute("SELECT * FROM private_tasks WHERE account=? ORDER BY id", (aid,))
+        return {"tasks": [self._task_row(row) for row in rows]}
+
+    def _put_task(self, db, body, aid):
+        required = {"id", "base_revision", "title", "due_utc_ms", "done", "deleted"}
+        if not required <= body.keys() or body.keys() - (required | {"restore"}):
+            raise AccountError(400, "Invalid task request")
+        task_id = body["id"]
+        base = body["base_revision"]
+        due = body["due_utc_ms"]
+        done, deleted = body["done"], body["deleted"]
+        restore = body.get("restore", False)
+        if (not _match(task_id, IDENTIFIER_RE) or type(base) is not int or not 0 <= base <= 2147483647
+                or type(done) is not bool or type(deleted) is not bool or type(restore) is not bool
+                or (due is not None and (type(due) is not int or not -62135596800000 <= due <= 253402214400000
+                                         or due % 86400000))):
+            raise AccountError(400, "Invalid task identity, revision or due date")
+        title = _string(body["title"], MAX_TASK_TITLE, "task title")
+        fields = {"title": title, "due_utc_ms": due, "done": done, "deleted": deleted}
+        row = db.execute("SELECT * FROM private_tasks WHERE account=? AND id=?", (aid, task_id)).fetchone()
+        if row is None:
+            if base or deleted or restore:
+                raise AccountError(409, "Task does not exist in this account")
+            count = db.execute("SELECT COUNT(*) FROM private_tasks WHERE account=?", (aid,)).fetchone()[0]
+            if count >= MAX_TASK_ROWS:
+                raise AccountError(409, "This account has reached its task history limit")
+            revision = 1
+            db.execute("INSERT INTO private_tasks VALUES (?, ?, ?, ?, ?, ?, ?)",
+                       (aid, task_id, revision, title, due, done, deleted))
+        else:
+            current = self._task_row(row)
+            # Treat a repeated identical request as a success without making a
+            # second revision, including when a previous reply was lost.
+            if base <= current["revision"] and all(current[k] == v for k, v in fields.items()):
+                return {"applied": True, "task": current}
+            if base != current["revision"] or (current["deleted"] and not restore):
+                return {"applied": False, "task": current}
+            if restore and (not current["deleted"] or deleted):
+                raise AccountError(400, "Explicit restore requires the current deleted revision")
+            if deleted:
+                fields.update(title=current["title"], due_utc_ms=current["due_utc_ms"], done=current["done"])
+            revision = current["revision"] + 1
+            if revision > 2147483647:
+                raise AccountError(409, "Task revision limit reached")
+            db.execute("""UPDATE private_tasks SET revision=?,title=?,due_utc_ms=?,done=?,deleted=?
+                          WHERE account=? AND id=?""",
+                       (revision, fields["title"], fields["due_utc_ms"], fields["done"], deleted, aid, task_id))
+        return {"applied": True, "task": {"id": task_id, "revision": revision} | fields}
 
     def _profile(self, db, body, actor, now):
         name = _string(body.get("name"), 160, "profile name")

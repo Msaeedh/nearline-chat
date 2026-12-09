@@ -178,5 +178,40 @@ int main(int argc, char **argv) {
     window->setHeight(250);
     window->setProperty("conversation", "switch-during-resize");
     CHECK(await([&] { return count() == 48 && anchored("u19", 0); }));
+    // Keep an open chat selected while the window deactivates. A burst can
+    // arrive before the window resumes; no hidden row should be marked read.
+    auto live = rows("live", 48);
+    window->setProperty("conversation", "live");
+    window->setProperty("rows", live);
+    window->setProperty("trackReads", true);
+    CHECK(await(bottom));
+    window->setProperty("chatForeground", false);
+    for (int i = 48; i < 68; ++i)
+        live << QVariantMap{{"messageId", "live" + QString::number(i)}, {"homeUnread", true},
+                            {"height", 52}};
+    window->setProperty("rows", live);
+    CHECK(await([&] { return count() == 68; }));
+    QElapsedTimer away;
+    away.start();
+    CHECK(await([&] { return away.elapsed() > 525; }));
+    CHECK(window->property("reportedIds").toList().isEmpty());
+    window->setProperty("chatForeground", true);
+    CHECK(await([&] { return boundary() == "live48" && anchored("live48", 0); }));
+    CHECK(await([&] { return window->property("reportedIds").toList().contains("live48"); }));
+    CHECK(!window->property("reportedIds").toList().contains("live67"));
+    // If the user was reading an older section, update the divider but
+    // leave the viewport at that older message and offset.
+    CHECK(seek(18, -12) && await([&] { return anchored("live18", -12); }));
+    window->setProperty("chatForeground", false);
+    live << QVariantMap{{"messageId", "live68"}, {"homeUnread", true}, {"height", 52}};
+    for (int i = 48; i < 68; ++i) {
+        auto row = live[i].toMap();
+        row.remove("homeUnread");
+        live[i] = row;
+    }
+    window->setProperty("rows", live);
+    CHECK(await([&] { return count() == 69; }));
+    window->setProperty("chatForeground", true);
+    CHECK(await([&] { return boundary() == "live68" && anchored("live18", -12); }));
     return 0;
 }

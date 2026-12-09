@@ -83,6 +83,9 @@ qt_finalize_executable(NearlineChat)
 
 include(CTest)
 if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
+    add_executable(NearlineTaskMergeTest tests/taskmerge_test.cpp)
+    target_include_directories(NearlineTaskMergeTest PRIVATE src)
+    add_test(NAME nearline-task-merge COMMAND NearlineTaskMergeTest)
     add_executable(NearlineIncomingShareCacheTest tests/incomingsharecache_test.cpp)
     target_include_directories(NearlineIncomingShareCacheTest PRIVATE src)
     target_link_libraries(NearlineIncomingShareCacheTest PRIVATE Qt6::Core)
@@ -172,7 +175,7 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
         target_compile_options(NearlineChatScrollTest PRIVATE /utf-8)
     endif()
     qt_add_resources(NearlineChatScrollTest nearline_chat_scroll_test_qml PREFIX "/nearline" FILES
-        tests/ChatHistoryScrollFixture.qml qml/ChatHistoryScroll.qml qml/ChatAutoscroll.qml qml/NLButton.qml qml/ChatIconButton.qml)
+        tests/ChatHistoryScrollFixture.qml qml/UnreadDivider.qml qml/ChatReadTracker.qml qml/ChatHistoryScroll.qml qml/ChatAutoscroll.qml qml/NLButton.qml qml/ChatIconButton.qml)
     add_test(NAME nearline-qml-chat-scroll COMMAND NearlineChatScrollTest)
     set_tests_properties(nearline-qml-chat-scroll PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 15)

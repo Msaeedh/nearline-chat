@@ -17,6 +17,7 @@ namespace {
 using Win = NearlineDeviceSession::WindowsDeviceControl;
 #ifdef Q_OS_ANDROID
 constexpr auto activity = "com/saeed/nearlinechat/NearlineActivity";
+constexpr auto input = "com/saeed/nearlinechat/NearlineApprovedInput";
 constexpr auto projection = "com/saeed/nearlinechat/NearlineProjection";
 #endif
 }
@@ -35,7 +36,9 @@ DeviceCompanion::DeviceCompanion(AccountClient *store, PeerHub *mesh, QObject *p
             if (row.value("device_id").toString() == id) name = row.value("device_name").toString();
         }
         if (!wantsListener_ || name.isEmpty() || !(caps & Policy::Screen)) { stop(); return; }
-        setState("offer", tr("%1 is requesting to see this screen.").arg(name));
+        setState("offer", caps & Policy::Control
+            ? tr("%1 is requesting to see this screen and send input.").arg(name)
+            : tr("%1 is requesting to see this screen.").arg(name));
     });
     connect(&wire_, &DeviceSessionWire::sessionStarted, this, [this](quint32 caps, bool producing) {
         granted_ = caps;
@@ -58,9 +61,10 @@ DeviceCompanion::DeviceCompanion(AccountClient *store, PeerHub *mesh, QObject *p
     connect(&wire_, &DeviceSessionWire::inputReceived, this, &DeviceCompanion::receive);
     connect(&wire_, &DeviceSessionWire::sessionStopped, this, [this] {
 #ifdef Q_OS_ANDROID
+        if (androidSession_) QJniObject::callStaticMethod<void>(input, "revoke", "(J)V", jlong(androidSession_));
         if (androidSession_) QJniObject::callStaticMethod<void>(activity, "stopDeviceScreen", "(J)V", jlong(androidSession_));
 #endif
-        androidStarted_ = false;
+        androidWantsControl_ = androidStarted_ = androidTarget_ = false;
         androidApprovalAge_.invalidate();
         windows_.stop();
         requested_ = granted_ = 0;
@@ -133,6 +137,10 @@ bool DeviceCompanion::startViewing(const QString &id, bool control) {
         if (wire_.connectToDevice(QHostAddress(route.value("address").toString()),
                                   quint16(route.value("port").toUInt()), pin,
                                   Policy::Screen | (control ? quint32(Policy::Control) : 0))) {
+            for (const auto &device : account_->devices()) {
+                const auto row = device.toMap();
+                if (row.value("device_id").toString() == id) androidTarget_ = row.value("device_type") == "phone";
+            }
             tick_.start();
             setState("connecting", tr("Waiting for approval on the other device…"));
             return true;
@@ -145,10 +153,11 @@ bool DeviceCompanion::startViewing(const QString &id, bool control) {
 void DeviceCompanion::approve(bool control) {
     if (state_ != "offer") return;
 #ifdef Q_OS_ANDROID
-    Q_UNUSED(control);
+    androidWantsControl_ = control && requestedControl() && androidInputEnabled_;
+    if (control && !androidWantsControl_) return;
     ++androidSession_;
     androidStarted_ = false;
-    if (!QJniObject::callStaticMethod<jboolean>(activity, "requestDeviceScreen", "(J)Z", jlong(androidSession_))) {
+    if (!QJniObject::callStaticMethod<jboolean>(activity, "requestDeviceScreen", "(JZ)Z", jlong(androidSession_), jboolean(androidWantsControl_))) {
         stop(); return;
     }
     androidApprovalAge_.start();
@@ -157,6 +166,22 @@ void DeviceCompanion::approve(bool control) {
     const auto allowControl = control && (requested_ & Policy::Control);
     if (!windows_.start(true, allowControl, false)
             || !wire_.approveLocally(Policy::Screen | (allowControl ? quint32(Policy::Control) : 0))) stop();
+#endif
+}
+
+void DeviceCompanion::openAndroidInputSettings() {
+#ifdef Q_OS_ANDROID
+    if (state_ == "idle") {
+        tick_.start();
+        QJniObject::callStaticMethod<void>(activity, "openDeviceInputSettings", "()V");
+    }
+#endif
+}
+
+void DeviceCompanion::chooseAndroidInputApp() {
+#ifdef Q_OS_ANDROID
+    if (state_ == "androidInputApproval")
+        QJniObject::callStaticMethod<void>(activity, "chooseDeviceInputApp", "(J)V", jlong(androidSession_));
 #endif
 }
 
@@ -185,15 +210,29 @@ void DeviceCompanion::tick() {
     }
     if (!peerHub_->active() && state_ != "idle") { stop(); return; }
 #ifdef Q_OS_ANDROID
-    if (state_ == "androidConsent" || state_ == "sharing") {
+    const bool inputEnabled = QJniObject::callStaticMethod<jboolean>(input, "enabled", "()Z");
+    if (androidInputEnabled_ != inputEnabled) {
+        androidInputEnabled_ = inputEnabled;
+        emit changed();
+    }
+    if (state_ == "androidConsent" || state_ == "androidInputApproval" || state_ == "sharing") {
         const auto projectionState = QJniObject::callStaticMethod<jint>(projection, "state", "(J)I", jlong(androidSession_));
         if (state_ == "androidConsent") {
             if (projectionState == 2) {
                 androidStarted_ = true;
-                if (!wire_.approveLocally(Policy::Screen)) stop();
+                if (androidWantsControl_) {
+                    androidApprovalAge_.restart();
+                    setState("androidInputApproval", tr("Choose and approve one Android app locally before allowing input."));
+                } else if (!wire_.approveLocally(Policy::Screen)) stop();
             } else if (androidApprovalAge_.elapsed() > 50000
                        || (!projectionState && androidApprovalAge_.elapsed() > 1500)) stop();
-        } else if (!androidStarted_ || projectionState != 2) {
+        } else if (state_ == "androidInputApproval") {
+            if (projectionState != 2 || !inputEnabled || androidApprovalAge_.elapsed() > 35000) stop();
+            else if (QJniObject::callStaticMethod<jboolean>(input, "active", "(J)Z", jlong(androidSession_))
+                     && !wire_.approveLocally(Policy::Screen | Policy::Control)) stop();
+        } else if (!androidStarted_ || projectionState != 2
+                   || ((granted_ & Policy::Control)
+                       && !QJniObject::callStaticMethod<jboolean>(input, "active", "(J)Z", jlong(androidSession_)))) {
             stop();
         } else {
             auto frame = QJniObject::callStaticObjectMethod(activity, "readDeviceScreen", "(J)[B", jlong(androidSession_));
@@ -221,13 +260,19 @@ void DeviceCompanion::tick() {
 }
 
 void DeviceCompanion::receive(quint32 cap, const QJsonObject &args) {
-    if (state_ != "sharing" || cap != Policy::Control) return;
+    if (state_ != "sharing" || cap != Policy::Control || !(granted_ & Policy::Control)) return;
     const auto kind = args.value("kind").toString();
+#ifdef Q_OS_ANDROID
+    if (kind == "tap")
+        (void)QJniObject::callStaticMethod<jboolean>(input, "tap", "(JDD)Z",
+            jlong(androidSession_), jdouble(args.value("x").toDouble(-1)), jdouble(args.value("y").toDouble(-1)));
+#else
     if (kind == "tap") (void)windows_.click(args.value("x").toDouble(-1), args.value("y").toDouble(-1), Win::Button::Left);
     else if (kind == "key") {
         const int index = args.value("index").toInt(-1);
         if (index >= 0 && index <= int(Win::Key::PageDown)) (void)windows_.key(static_cast<Win::Key>(index));
     } else if (kind == "text") (void)windows_.text(args.value("text").toString().left(160));
+#endif
 }
 
 bool DeviceCompanion::tap(double x, double y) {
@@ -236,11 +281,11 @@ bool DeviceCompanion::tap(double x, double y) {
 }
 
 bool DeviceCompanion::key(int index) {
-    return controlling() && index >= 0 && index <= int(Win::Key::PageDown)
+    return controlling() && !androidTarget_ && index >= 0 && index <= int(Win::Key::PageDown)
         && wire_.sendInput(Policy::Control, {{"kind", "key"}, {"index", index}});
 }
 
 bool DeviceCompanion::typeText(const QString &text) {
-    return controlling() && !text.isEmpty() && text.size() <= 160
+    return controlling() && !androidTarget_ && !text.isEmpty() && text.size() <= 160
         && wire_.sendInput(Policy::Control, {{"kind", "text"}, {"text", text}});
 }

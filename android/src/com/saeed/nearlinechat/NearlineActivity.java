@@ -204,11 +204,23 @@ public final class NearlineActivity extends QtActivity {
         super.onNewIntent(intent);
     }
 
-    public static boolean requestDeviceScreen(long id) {
+    public static boolean requestDeviceScreen(long id, boolean full) {
         final NearlineActivity activity = resumed.get();
         if (activity == null || activity.isFinishing()) return false;
-        activity.runOnUiThread(() -> NearlineProjection.request(activity, id));
+        activity.runOnUiThread(() -> NearlineProjection.request(activity, id, full));
         return true;
+    }
+
+    public static void openDeviceInputSettings() {
+        final NearlineActivity activity = resumed.get();
+        if (activity != null && !activity.isFinishing())
+            activity.runOnUiThread(() -> NearlineControlApproval.enable(activity));
+    }
+
+    public static void chooseDeviceInputApp(long id) {
+        final NearlineActivity activity = resumed.get();
+        if (activity != null && !activity.isFinishing())
+            activity.runOnUiThread(() -> NearlineControlApproval.choose(activity, id));
     }
 
     public static byte[] readDeviceScreen(long id) {

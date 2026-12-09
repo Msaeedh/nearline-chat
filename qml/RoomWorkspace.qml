@@ -908,7 +908,7 @@ Item {
                         row: message
                         messageId: message.modelData.messageId || ""
                         leadingInset: roomDivider.height
-                        eligible: !message.modelData.outgoing && !!message.modelData.homeUnread && !roomHistoryScroll.positioning
+                        eligible: !message.modelData.outgoing && !!message.modelData.homeUnread && roomHistoryScroll.canTrackRead
                                   && view.app.active && !view.showingPeople
                                   && !options.opened && !confirmDelete.opened && view.app.messageViewingAllowed
                         onViewed: roomHistoryScroll.reportViewed(messageId)
@@ -920,6 +920,7 @@ Item {
                 history: timeline
                 conversation: view.visible && view.inRoom && !view.showingPeople ? view.roomId : ""
                 rows: view.relay.roomMessages
+                foreground: view.app.active && Qt.application.state === Qt.ApplicationActive
                 base: view.app.raised
                 ink: view.app.accent
                 stroke: view.app.divider

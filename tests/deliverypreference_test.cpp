@@ -1,7 +1,6 @@
 #include "notices.h"
 
 #include <QCoreApplication>
-#include <QEventLoop>
 #include <QSettings>
 #include <QProcess>
 #include <QTemporaryDir>
@@ -66,29 +65,24 @@ int main(int argc, char **argv) {
         if (!alerts.entries().isEmpty() || alerts.unreadCount() != 0) return 10;
         alerts.post(QStringLiteral("connection"), QStringLiteral("Delivery timed out"), {});
         if (alerts.entries().size() != 1 || alerts.unreadCount() != 1) return 11;
-        constexpr int graceMs = 25;
-        const auto notify = [&](const QString &peer, bool online) {
-            alerts.noteNearbyPresence(peer, QStringLiteral("Saeed"), online, graceMs);
-        };
-        const auto letGraceExpire = [&] {
-            QEventLoop loop;
-            QTimer::singleShot(graceMs * 3, &loop, &QEventLoop::quit);
-            loop.exec();
-        };
-        notify(QStringLiteral("a"), true);
-        notify(QStringLiteral("a"), true);  // Duplicate observations while online.
-        notify(QStringLiteral("a"), false);
-        notify(QStringLiteral("a"), true);  // Brief reconnect is not a new arrival.
-        letGraceExpire();
-        if (alerts.entries().size() != 2) return 12;
-        notify(QStringLiteral("b"), true);  // Same name, distinct nearby device.
-        if (alerts.entries().size() != 3) return 13;
-        notify(QStringLiteral("a"), false);
-        notify(QStringLiteral("a"), false);
-        letGraceExpire();
-        if (alerts.entries().size() != 4) return 14;
-        notify(QStringLiteral("a"), true);
-        if (alerts.entries().size() != 5) return 15;
+#ifdef Q_OS_WIN
+        bool systemActivity = false;
+        QObject::connect(&alerts, &Notices::systemNotificationRequested, &alerts,
+                         [&](const QString &) { systemActivity = true; });
+#endif
+        alerts.post(QStringLiteral("nearby"), QStringLiteral("Saeed is nearby"), QStringLiteral("Nearby"));
+        alerts.post(QStringLiteral("nearby"), QStringLiteral("Saeed is no longer nearby"), QStringLiteral("Nearby"));
+        alerts.post(QStringLiteral("nearby"), QStringLiteral("Saeed is nearby"), QStringLiteral("Nearby"));
+        if (alerts.entries().size() != 1 || alerts.unreadCount() != 1) return 12;
+#ifdef Q_OS_WIN
+        if (systemActivity) return 13;  // Discovery has never been a system alert.
+        alerts.post(QStringLiteral("nearby"), QStringLiteral("Explicit system request"), {}, {}, true);
+        if (!systemActivity || alerts.entries().size() != 1 || alerts.unreadCount() != 1) return 14;
+#endif
+        alerts.post(QStringLiteral("file"), QStringLiteral("Nearby file needs approval"), {});
+        if (alerts.entries().size() != 2 || alerts.unreadCount() != 2) return 15;
+        if (alerts.entries().last().toMap().value(QStringLiteral("title")).toString()
+                != QStringLiteral("Delivery timed out")) return 17;
     }
     return 0;
 }

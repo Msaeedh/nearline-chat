@@ -16,6 +16,9 @@ class DeviceCompanion final : public QObject {
     Q_PROPERTY(QString state READ state NOTIFY changed)
     Q_PROPERTY(QString message READ message NOTIFY changed)
     Q_PROPERTY(QVariantList devices READ devices NOTIFY changed)
+    Q_PROPERTY(bool requestedControl READ requestedControl NOTIFY changed)
+    Q_PROPERTY(bool androidInputEnabled READ androidInputEnabled NOTIFY changed)
+    Q_PROPERTY(bool androidTarget READ androidTarget NOTIFY changed)
     Q_PROPERTY(bool controlling READ controlling NOTIFY changed)
     Q_PROPERTY(QString imageUrl READ imageUrl NOTIFY frameChanged)
 public:
@@ -25,11 +28,16 @@ public:
     QString state() const { return state_; }
     QString message() const { return message_; }
     QVariantList devices() const;
+    bool requestedControl() const { return (requested_ & Policy::Control) != 0; }
+    bool androidInputEnabled() const { return androidInputEnabled_; }
+    bool androidTarget() const { return androidTarget_; }
     bool controlling() const { return state_ == "viewing" && (granted_ & Policy::Control); }
     QString imageUrl() const { return imageUrl_; }
     Q_INVOKABLE bool enableIncoming();
     Q_INVOKABLE bool startViewing(const QString &id, bool requestControl);
     Q_INVOKABLE void approve(bool control);
+    Q_INVOKABLE void openAndroidInputSettings();
+    Q_INVOKABLE void chooseAndroidInputApp();
     Q_INVOKABLE void stop();
     Q_INVOKABLE void disable();
     Q_INVOKABLE bool tap(double x, double y);
@@ -51,6 +59,7 @@ private:
     QElapsedTimer androidApprovalAge_;
     quint32 requested_ = 0, granted_ = 0;
     bool wantsListener_ = false;
+    bool androidInputEnabled_ = false, androidTarget_ = false, androidWantsControl_ = false;
     bool androidStarted_ = false;
     qint64 androidSession_ = 0;
     QString state_ = QStringLiteral("idle");

@@ -11,6 +11,9 @@ Window {
     property var rows: []
     property int jumps: 0
     property int delegateGeneration: 0
+    property bool chatForeground: true
+    property bool trackReads: false
+    property var reportedIds: []
     ListView {
         id: list
         objectName: "history"
@@ -27,7 +30,22 @@ Window {
         delegate: Rectangle {
             required property var messageRowData
             width: list.width
-            height: messageRowData.height || 37
+            height: (messageRowData.height || 37) + marker.height
+            id: row
+            UnreadDivider {
+                id: marker
+                width: row.width
+                ink: "#209060"
+                visible: win.trackReads && row.messageRowData.messageId === scroll.unreadBoundary
+            }
+            ChatReadTracker {
+                viewport: list
+                row: row
+                messageId: row.messageRowData.messageId
+                leadingInset: marker.height
+                eligible: win.trackReads && scroll.canTrackRead && !!row.messageRowData.homeUnread
+                onViewed: scroll.reportViewed(messageId)
+            }
             property int serial: 0
             Component.onCompleted: serial = ++win.delegateGeneration
         }
@@ -47,6 +65,8 @@ Window {
         conversation: win.conversation
         rows: win.rows
         history: list
+        foreground: win.chatForeground
+        onReadBatch: (target, ids) => { win.reportedIds = win.reportedIds.concat(ids) }
         onClicked: win.jumps++
     }
     function seek(index, offset) {

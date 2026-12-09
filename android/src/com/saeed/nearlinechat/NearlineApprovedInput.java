@@ -49,7 +49,7 @@ public final class NearlineApprovedInput extends AccessibilityService {
     /** Only after the local target user chooses the named app and presses Allow control. */
     public static boolean grant(Activity activity, long session, String localPackage, int rotation) {
         if (Looper.myLooper() != Looper.getMainLooper() || session <= 0 || service == null ||
-                !activity.hasWindowFocus() || !usable(activity) || rotation < 0 || rotation > 3 ||
+                !usable(activity) || rotation < 0 || rotation > 3 ||
                 !NearlineProjection.fullDisplayActive(session) || !selectable(activity, localPackage)) return false;
         synchronized (LOCK) {
             clearLocked();
@@ -64,6 +64,24 @@ public final class NearlineApprovedInput extends AccessibilityService {
             }
         }, GRANT_MS);
         return true;
+    }
+
+    public static boolean active(long session) {
+        synchronized (LOCK) {
+            return validLocked(session) && service != null && usable(service);
+        }
+    }
+
+    public static boolean tap(long session, double x, double y) {
+        final NearlineApprovedInput input = service;
+        if (input == null || !Double.isFinite(x) || !Double.isFinite(y)
+                || x < 0 || x >= 1 || y < 0 || y >= 1) return false;
+        WindowManager manager = input.getSystemService(WindowManager.class);
+        if (manager == null) return false;
+        DisplayMetrics display = new DisplayMetrics();
+        manager.getDefaultDisplay().getRealMetrics(display);
+        return command(session, TAP, (int) (x * display.widthPixels),
+                       (int) (y * display.heightPixels), 0, 0, 0);
     }
 
     public static void revoke(long session) {
@@ -137,7 +155,7 @@ public final class NearlineApprovedInput extends AccessibilityService {
         return manager != null && manager.isInteractive() && lockStatus(context) == 0;
     }
 
-    private static boolean selectable(Context context, String packageName) {
+    static boolean selectable(Context context, String packageName) {
         if (packageName == null || packageName.isEmpty() || packageName.length() > 200 ||
                 packageName.equals(context.getPackageName())) return false;
         try {
@@ -190,6 +208,20 @@ public final class NearlineApprovedInput extends AccessibilityService {
             root.getBoundsInScreen(safe);
             int edge = Math.max(12, Math.round(24 * display.density));
             if (!safe.intersect(edge, edge, display.widthPixels - edge, display.heightPixels - edge)) return;
+            final int rootWindow = root.getWindowId();
+            boolean foundRoot = false;
+            for (AccessibilityWindowInfo window : getWindows()) {
+                try {
+                    if (window.getId() == rootWindow) {
+                        foundRoot = true;
+                    } else if (window.isActive() || window.isFocused() || !foundRoot) {
+                        Rect other = new Rect();
+                        window.getBoundsInScreen(other);
+                        if (other.contains(x1, y1) || (action == SWIPE && other.contains(x2, y2))) return;
+                    }
+                } finally { window.recycle(); }
+            }
+            if (!foundRoot) return;
             if (!safe.contains(x1, y1) || (action == SWIPE && !safe.contains(x2, y2))) return;
             Path path = new Path();
             path.moveTo(x1, y1);

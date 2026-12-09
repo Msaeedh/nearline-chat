@@ -1294,6 +1294,7 @@ Popup {
                         history: timeline
                         conversation: sheet.draftKey
                         rows: sheet.timelineRows
+                        foreground: sheet.app.active && Qt.application.state === Qt.ApplicationActive
                         base: sheet.app.raised
                         ink: sheet.app.accent
                         stroke: sheet.app.divider
@@ -1343,7 +1344,7 @@ Popup {
                             leadingInset: linkedDivider.height
                             eligible: sheet.opened && sheet.inChat && sheet.app.active && !message.outgoing
                                 && !message.modelData.read && !linkedFiles.opened && !contactDetails.opened
-                                && !confirmAccess.opened && !linkedSelection.confirming && !linkedHistoryScroll.positioning
+                                && !confirmAccess.opened && !linkedSelection.confirming && linkedHistoryScroll.canTrackRead
                             onViewed: linkedHistoryScroll.reportViewed(message.modelData.id)
                         }
                         readonly property bool outgoing: modelData.direction ? modelData.direction === "outgoing" : modelData.from_account === sheet.account.accountId

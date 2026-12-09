@@ -354,8 +354,6 @@ int main(int argc, char **argv) {
         if (!preferences.conversationMuted(QStringLiteral("peer:") + peer))
             notifyMessage({}, QObject::tr("Nearby"), name, kind, body, {}, true);
     });
-    QObject::connect(&mesh, &PeerHub::peerPresenceChanged, &notices,
-                     [&](const auto &id, const auto &name, bool online) { notices.noteNearbyPresence(id, name, online); });
     QObject::connect(&mesh, &PeerHub::deliveryFailed, &notices, [&](const auto &name) {
         notices.post(QStringLiteral("connection"), QObject::tr("Message not delivered"),
             QObject::tr("Check the connection to %1.").arg(name), {}, true);

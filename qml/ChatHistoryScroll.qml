@@ -16,6 +16,12 @@ NLButton {
     property var positions: new Map()
     property bool initialized: false
     property string unreadBoundary: ""
+    property bool foreground: Qt.application.state === Qt.ApplicationActive
+    readonly property bool canTrackRead: foreground && !settlingForeground && !positioning && canShowTimeline
+    property bool settlingForeground: false
+    property string suspendedConversation: ""
+    property var suspendedUnread: new Set()
+    property bool suspendedAtLatest: false
     property bool positioning: true
     property bool waitingForInitialRows: false
     property string pendingConversation: ""
@@ -60,6 +66,22 @@ NLButton {
     }
     onConversationChanged: scheduleUpdate()
     onRowsChanged: scheduleUpdate()
+    onForegroundChanged: {
+        if (!initialized) return
+        if (!foreground) {
+            visibleReadQueue.clear()
+            settlingForeground = false
+            suspendedConversation = displayedConversation
+            suspendedUnread = new Set(displayedRows.filter(row => row.homeUnread).map(row => row.messageId))
+            const position = getPosition() || lastPosition
+            suspendedAtLatest = !position || !!position.bottom
+        } else {
+            // Let the timeline position and divider settle before rows can be
+            // reported as viewed, including a receive queued just before focus.
+            settlingForeground = true
+            scheduleUpdate()
+        }
+    }
 
     Connections {
         target: control.history
@@ -93,7 +115,7 @@ NLButton {
     }
 
     function reportViewed(id) {
-        if (positioning || !id || conversation !== displayedConversation) return
+        if (!canTrackRead || !id || conversation !== displayedConversation) return
         if (pendingConversation !== displayedConversation) visibleReadQueue.clear()
         pendingConversation = displayedConversation
         visibleReadQueue.add(id)
@@ -102,7 +124,7 @@ NLButton {
     function flushViewed() {
         const ids = Array.from(visibleReadQueue)
         visibleReadQueue.clear()
-        if (ids.length && pendingConversation === conversation) readBatch(pendingConversation, ids)
+        if (canTrackRead && ids.length && pendingConversation === conversation) readBatch(pendingConversation, ids)
     }
 
     function scheduleUpdate() {
@@ -230,9 +252,24 @@ NLButton {
                 lastPosition = {id: unreadBoundary, offset: 0}
             }
         }
+        if (foreground && suspendedConversation.length) {
+            if (!switching && nextConversation === suspendedConversation) {
+                const firstNewUnread = nextRows.find(row => !!row.homeUnread
+                                                      && !suspendedUnread.has(row.messageId))
+                if (firstNewUnread) {
+                    const firstUnread = nextRows.find(row => !!row.homeUnread)
+                    unreadBoundary = firstUnread.messageId
+                    if (suspendedAtLatest)
+                        lastPosition = {id: unreadBoundary, offset: 0}
+                }
+            }
+            suspendedConversation = ""
+            suspendedUnread.clear()
+        }
         replaceRows(nextRows, switching)
         displayedRows = nextRows
         restore(lastPosition)
         positioning = false
+        if (foreground) settlingForeground = false
     }
 }

@@ -109,6 +109,31 @@ class AccountHTTPTests(unittest.TestCase):
         self.assertEqual(self.call("state", actor=pc)["lan_identities"], {pc["device_id"]: a})
         self.call("device/lan-identity", {"fingerprint": b}, phone, status=401)
 
+    def test_tasks_are_private_and_revisions_preserve_conflicts(self):
+        pc = self.create("Alice")
+        phone = self.pair(pc)
+        outsider = self.create("Bob")
+        task_id = "14eaaaff-acde-4450-8183-c4cc290abc01"
+        base = {"id": task_id, "base_revision": 0, "title": "Call back", "due_utc_ms": None,
+                "done": False, "deleted": False}
+        first = self.call("tasks/put", base, pc)
+        self.assertEqual(first["task"]["revision"], 1)
+        self.assertEqual(self.call("tasks/put", base, pc), first)
+        self.assertEqual(self.call("tasks/list", actor=phone)["tasks"], [first["task"]])
+        self.assertEqual(self.call("tasks/list", actor=outsider)["tasks"], [])
+        self.call("tasks/put", base | {"base_revision": 1}, outsider, status=409)
+        self.call("tasks/put", base | {"account_id": pc["account_id"]}, outsider, status=400)
+        edit = self.call("tasks/put", base | {"base_revision": 1, "title": "Call Saeed"}, pc)
+        clash = self.call("tasks/put", base | {"base_revision": 1, "title": "Call tomorrow"}, phone)
+        self.assertEqual(clash, {"applied": False, "task": edit["task"]})
+        deleted = self.call("tasks/put", base | {"base_revision": 2, "deleted": True}, phone)
+        self.assertEqual(deleted["task"]["title"], "Call Saeed")
+        stale = self.call("tasks/put", base | {"base_revision": 3, "done": True}, pc)
+        self.assertEqual(stale, {"applied": False, "task": deleted["task"]})
+        restored = self.call("tasks/put", base | {"base_revision": 3, "restore": True}, pc)
+        self.assertEqual(restored["task"]["revision"], 4)
+        self.assertEqual(self.call("tasks/list", actor=phone)["tasks"], [restored["task"]])
+
     def test_linked_reply_stays_in_conversation(self):
         alice, bob, cara = (self.create(n) for n in ("Alice", "Bob", "Cara"))
         self.send(alice, bob, "quoted", "Original")

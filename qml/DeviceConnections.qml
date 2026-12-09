@@ -57,6 +57,13 @@ Popup {
                     else devicePanel.bridge.enableIncoming()
                 }
             }
+            NLButton {
+                visible: Qt.platform.os === "android"
+                text: qsTr("Open Android input permission settings")
+                base: devicePanel.app.raised; ink: devicePanel.app.ink
+                stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
+                onClicked: devicePanel.bridge.openAndroidInputSettings()
+            }
         }
 
         ListView {
@@ -93,7 +100,7 @@ Popup {
                     }
                     NLButton {
                         text: qsTr("Request control")
-                        visible: connectionRow.modelData.device_type === "pc"
+                        visible: connectionRow.modelData.device_type === "pc" || connectionRow.modelData.device_type === "phone"
                         enabled: connectionRow.modelData.localSessionAvailable
                         base: devicePanel.app.raised; ink: devicePanel.app.ink
                         stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
@@ -113,11 +120,27 @@ Popup {
             }
             NLButton {
                 text: qsTr("Allow requested input")
-                visible: Qt.platform.os === "windows"
+                visible: devicePanel.bridge.requestedControl
+                      && (Qt.platform.os === "windows" || (Qt.platform.os === "android" && devicePanel.bridge.androidInputEnabled))
                 base: devicePanel.app.raised; ink: devicePanel.app.ink
                 stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
                 onClicked: devicePanel.bridge.approve(true)
             }
+        }
+
+        NLButton {
+            visible: devicePanel.bridge.state === "androidInputApproval"
+            text: qsTr("Choose app and approve taps")
+            base: devicePanel.app.raised; ink: devicePanel.app.ink
+            stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
+            onClicked: devicePanel.bridge.chooseAndroidInputApp()
+        }
+        Label {
+            visible: devicePanel.bridge.controlling && devicePanel.bridge.androidTarget
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            text: qsTr("Android input is limited to taps in the locally approved app. Keyboard and system controls are unavailable.")
+            color: devicePanel.app.hint
         }
 
         Image {
@@ -155,7 +178,7 @@ Popup {
             }
         }
         RowLayout {
-            visible: devicePanel.bridge.controlling
+            visible: devicePanel.bridge.controlling && !devicePanel.bridge.androidTarget
             Layout.fillWidth: true
             TextField {
                 id: remoteText

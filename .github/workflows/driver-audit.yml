@@ -1,0 +1,19 @@
+name: Verify Nearline display driver candidate
+on:
+  push:
+    branches: [work/issue-8]
+    paths: ['.github/workflows/driver-audit.yml', 'tests/windows_vdd_audit.ps1']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify-catalog:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Validate pinned x64 candidate without installing it
+        shell: pwsh
+        run: ./tests/windows_vdd_audit.ps1

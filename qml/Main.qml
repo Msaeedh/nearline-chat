@@ -2152,7 +2152,7 @@ ApplicationWindow {
                                             leadingInset: directDivider.height
                                             eligible: win.active && !messageRow.outbound && !messageRow.streamUnfinished
                                                       && !!messageRow.modelData.homeUnread
-                                                      && win.messageViewingAllowed && !directHistoryScroll.positioning
+                                                      && win.messageViewingAllowed && directHistoryScroll.canTrackRead
                                             onViewed: directHistoryScroll.reportViewed(messageId)
                                         }
                                     }
@@ -2163,6 +2163,7 @@ ApplicationWindow {
                                     history: chatList
                                     conversation: win.conversationKey
                                     rows: win.messageData
+                                    foreground: win.active && Qt.application.state === Qt.ApplicationActive
                                     base: win.raised
                                     ink: win.accent
                                     stroke: win.divider
