@@ -435,6 +435,7 @@ int main(int argc, char **argv) {
     PreferencesTranslator translator;
     TaskStore privateTaskStore(&accountClient);
     LocalPairing localPairing;
+    localPairing.useNearby(&mesh);
     LocalTaskSync nearbyTasks(&privateTaskStore, &localPairing);
     DeviceCompanion companion(&localPairing, &mesh);
     const auto setPairingIdentity = [&] {
@@ -452,13 +453,9 @@ int main(int argc, char **argv) {
         localPairing.setRoutes(mesh.offlinePairingRoutes());
         nearbyTasks.setRoutes(mesh.nearbyTaskRoutes());
         nearbyTasks.setEnabled(!(capture || smoke) && mesh.active());
-        if (!mesh.active()) localPairing.cancel();
     };
     QObject::connect(&mesh, &PeerHub::peersChanged, &localPairing, refreshNearbyServices);
     QObject::connect(&mesh, &PeerHub::activeChanged, &localPairing, refreshNearbyServices);
-    QObject::connect(&localPairing, &LocalPairing::changed, &mesh, [&] {
-        mesh.setOfflinePairPort(quint16(localPairing.port()));
-    });
     QObject::connect(&nearbyTasks, &LocalTaskSync::portChanged, &mesh, [&] {
         mesh.setNearbyTaskPort(nearbyTasks.port());
     });

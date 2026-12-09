@@ -1,3 +1,4 @@
+#include "diagnostics.h"
 #include <QNetworkProxy>
 #include "localtransfers.h"
 #include "attachmentpayload.h"
@@ -28,6 +29,9 @@
 #ifdef Q_OS_ANDROID
 #include <QJniObject>
 #endif
+
+using DiagnosticCode = NearlineDiagnostics::Code;
+using NearlineDiagnostics::withCode;
 
 namespace {
 constexpr qint64 approvalLimit = 100'000'000;
@@ -252,7 +256,7 @@ void LocalTransfers::notify(const QString &status) {
 }
 bool LocalTransfers::offer(const QString &peer, const QUrl &file) {
     const auto prepared = draft(file);
-    if (prepared.isEmpty()) { notify(tr("That file could not be opened.")); return false; }
+    if (prepared.isEmpty()) { notify(withCode(DiagnosticCode::FileOpen, tr("That file could not be opened."))); return false; }
     auto path = filePath(file);
     const QFileInfo original(path);
     if (!isContentFile(path) && original.isSymLink()) path = original.canonicalFilePath();
@@ -275,7 +279,7 @@ bool LocalTransfers::queueOffer(const QString &peer, const QString &source,
     const auto id = identity();
     const auto path = hub_->prepareStreamedFile(peer, id, name, size);
     if (path.isEmpty()) {
-        notify(tr("The Nearby offline outbox is full or unavailable. It can hold up to 12 files and 512 MiB."));
+        notify(withCode(DiagnosticCode::OfflineOutboxUnavailable, tr("The Nearby offline outbox is full or unavailable. It can hold up to 12 files and 512 MiB.")));
         return false;
     }
     const auto canceled = std::make_shared<std::atomic_bool>(false);
@@ -316,7 +320,7 @@ bool LocalTransfers::queueOffer(const QString &peer, const QString &source,
                 return;
             }
             guard->notify(ok ? tr("File queued. It will send when the other device reconnects.")
-                             : tr("Could not save an offline copy. Check available storage and file access."));
+                             : withCode(DiagnosticCode::OfflineCopyFailed, tr("Could not save an offline copy. Check available storage and file access.")));
             if (ok) guard->flushQueuedOffers();
         }, Qt::QueuedConnection);
     });
@@ -345,7 +349,7 @@ void LocalTransfers::flushQueuedOffers() {
         const auto path = row.value("archivePath").toString();
         const auto size = row.value("_streamSize").toLongLong();
         if (path.isEmpty() || sizeOf(path) != size) {
-            hub_->finishStreamedFile(peer, id, true, false, tr("The queued copy is no longer available."), {});
+            hub_->finishStreamedFile(peer, id, true, false, withCode(DiagnosticCode::OfflineCopyMissing, tr("The queued copy is no longer available.")), {});
             continue;
         }
         if (start(peer, "offer", {}, path, row.value("name").toString(), size, false, id)) return;
@@ -538,12 +542,12 @@ bool LocalTransfers::setDownloadsFolder(const QUrl &folder) {
     const auto file = folder.isLocalFile() ? QFileInfo(folder.toLocalFile()) : QFileInfo();
     const auto root = file.isDir() ? file.canonicalFilePath() : QString{};
     if (root.isEmpty()) {
-        notify(tr("Choose an existing folder you can write to."));
+        notify(withCode(DiagnosticCode::InvalidDownloadFolder, tr("Choose an existing folder you can write to.")));
         return false;
     }
     QTemporaryFile probe(QDir(root).filePath(QStringLiteral(".nearline-check-XXXXXX")));
     if (!probe.open()) {
-        notify(tr("Nearline cannot write to that folder."));
+        notify(withCode(DiagnosticCode::DownloadFolderNotWritable, tr("Nearline cannot write to that folder.")));
         return false;
     }
     customDirectory_ = root;
@@ -590,7 +594,7 @@ void LocalTransfers::chooseAndroidDownloadsFolder() {
         const auto result = QJsonDocument::fromJson(choice.toUtf8()).object();
         const auto tree = result.value("uri").toString(), label = result.value("label").toString();
         if (tree.isEmpty() || QUrl(tree).scheme() != "content") {
-            if (result.contains("error")) notify(tr("Could not save access to that folder."));
+            if (result.contains("error")) notify(withCode(DiagnosticCode::AndroidFolderAccessNotSaved, tr("Could not save access to that folder.")));
             return;
         }
         exportTree_ = tree;
@@ -620,7 +624,7 @@ void LocalTransfers::exportCompletedDownload(const QString &tree, const QString 
             QJniObject::fromString(name).object<jstring>()).toString();
         if (auto *app = QCoreApplication::instance())
             QMetaObject::invokeMethod(app, [guard, exported = !uri.isEmpty()] {
-                if (guard && !exported) guard->notify(tr("Saved in Nearline. Could not copy to your selected folder; check its availability and permissions."));
+                if (guard && !exported) guard->notify(withCode(DiagnosticCode::DownloadExportFailed, tr("Saved in Nearline. Could not copy to your selected folder; check its availability and permissions.")));
             }, Qt::QueuedConnection);
     });
 #else
@@ -671,7 +675,7 @@ bool LocalTransfers::saveDownloadAs(const QString &id, const QUrl &destination) 
         QMetaObject::invokeMethod(app, [guard, saved] {
             if (!guard) return;
             guard->savingCopy_ = false;
-            guard->notify(saved ? tr("Saved a copy to the location you chose.") : tr("Could not save a copy; the original download was kept."));
+            guard->notify(saved ? tr("Saved a copy to the location you chose.") : withCode(DiagnosticCode::SaveAsCopyFailed, tr("Could not save a copy; the original download was kept.")));
         }, Qt::QueuedConnection);
     });
     return true;
@@ -685,7 +689,7 @@ void LocalTransfers::removeDownload(const QString &id, bool removeFile) {
             return;
         }
         if (removeFile && QFileInfo::exists(path) && !QFile::remove(path)) {
-            notify(tr("Could not delete the downloaded file."));
+            notify(withCode(DiagnosticCode::DownloadDeleteFailed, tr("Could not delete the downloaded file.")));
             return;
         }
         if (removeFile && !path.isEmpty()) {
@@ -775,16 +779,16 @@ LocalTransfers::Job *LocalTransfers::makeJob(QTcpSocket *socket) {
     jobs_.append(job);
     connect(job->timer, &QTimer::timeout, this, [this, job] {
         const bool waitingApproval = job->stage == Job::Reply && job->size > approvalLimit;
-        finish(job, tr("Transfer timed out"), true, false, !waitingApproval);
+        finish(job, withCode(DiagnosticCode::TransferTimedOut, tr("Transfer timed out")), true, false, !waitingApproval);
     });
     connect(socket, &QTcpSocket::readyRead, this, [this, job] { advance(job); });
     connect(static_cast<QSslSocket *>(socket), &QSslSocket::encryptedBytesWritten, this, [this, job] {
         if (job->stage == Job::Send) pump(job);
     });
-    connect(socket, &QTcpSocket::disconnected, this, [this, job] { finish(job, tr("Connection ended"), true, false, true); });
+    connect(socket, &QTcpSocket::disconnected, this, [this, job] { finish(job, withCode(DiagnosticCode::TransferDisconnected, tr("Connection ended")), true, false, true); });
     connect(socket, &QTcpSocket::errorOccurred, this, [this, job](QAbstractSocket::SocketError error) {
         if (error != QAbstractSocket::RemoteHostClosedError)
-            finish(job, tr("Could not reach the other device"), true, false, true);
+            finish(job, withCode(DiagnosticCode::TransferSocketFailure, tr("Could not reach the other device")), true, false, true);
     });
     job->timer->start(10000);
     return job;
@@ -794,13 +798,13 @@ bool LocalTransfers::start(const QString &peer, const QString &operation, const 
                            const QString &queuedId) {
     const auto endpoint = hub_->localTransferRoute(peer);
     if (!endpoint.second || jobs_.size() >= maxTransfers) {
-        const auto status = tr("This peer is offline, needs an update, or there are too many transfers.");
+        const auto status = withCode(DiagnosticCode::TransferRouteUnavailable, tr("This peer is offline, needs an update, or there are too many transfers."));
         if (operation != "offer" && peer == remotePeer_) remoteMessage_ = status;
         notify(status);
         return false;
     }
     auto *connection = NearlineSecurity::newDirectSocket(this, hub_->nearbyPinnedCertificate(peer));
-    if (!connection) { notify(tr("Could not verify the other device’s encrypted file route.")); return false; }
+    if (!connection) { notify(withCode(DiagnosticCode::TransferRouteUnverified, tr("Could not verify the other device’s encrypted file route."))); return false; }
     auto *job = makeJob(connection);
     job->stage = Job::Reply;
     job->client = true;
@@ -822,7 +826,7 @@ bool LocalTransfers::start(const QString &peer, const QString &operation, const 
         const QJsonObject request{{"protocol", protocol}, {"from", hub_->localTransferIdentity()}, {"to", job->peer},
             {"id", job->id}, {"op", job->operation}, {"item", item}, {"name", job->name}, {"large", job->approvedLarge},
             {"size", QString::number(job->size)}, {"pause", true}};
-        if (!writeLine(job->socket, request)) { finish(job, tr("Could not start transfer"), true); return; }
+        if (!writeLine(job->socket, request)) { finish(job, withCode(DiagnosticCode::TransferStartFailed, tr("Could not start transfer")), true); return; }
         job->timer->start(job->operation == "offer" && job->size > approvalLimit ? 120000 : 10000);
     });
     const auto status = operation == "list" ? tr("Loading shared files...") : tr("Transfer requested");
@@ -830,7 +834,7 @@ bool LocalTransfers::start(const QString &peer, const QString &operation, const 
     if ((operation == "offer" || operation == "get" || operation == "retry")
         && !hub_->beginStreamedFile(peer, job->id, name, operation == "offer", operation == "get", size)
         && (job->queuedOffer || operation == "retry")) {
-        finish(job, tr("Could not update this transfer."), true);
+        finish(job, withCode(DiagnosticCode::TransferUpdateFailed, tr("Could not update this transfer.")), true);
         return false;
     }
     notify(status);
@@ -856,7 +860,7 @@ void LocalTransfers::accept(const QString &id) {
     auto *job = lookup(id);
     if (!job || job->stage != Job::WaitApproval) return;
     if (!beginReceive(job) || !writeLine(job->socket, {{"status","accept"}, {"pause", job->pausable}})) {
-        finish(job, tr("Not enough storage or could not open destination"), true); return;
+        finish(job, withCode(DiagnosticCode::TransferDestinationUnavailable, tr("Not enough storage or could not open destination")), true); return;
     }
     job->stage = Job::Receive;
     updatePause(job);
@@ -884,9 +888,9 @@ void LocalTransfers::setPaused(const QString &id, bool paused) {
     if (!job || !job->pausable || job->pausePending || job->localPaused == paused
         || (job->stage != Job::Send && job->stage != Job::Receive)) return;
     const auto endpoint = hub_->localTransferRoute(job->peer);
-    if (!endpoint.second) { notify(tr("The other device is not reachable.")); return; }
+    if (!endpoint.second) { notify(withCode(DiagnosticCode::TransferControlPeerUnavailable, tr("The other device is not reachable."))); return; }
     auto *socket = NearlineSecurity::newDirectSocket(this, hub_->nearbyPinnedCertificate(job->peer));
-    if (!socket) { notify(tr("Could not verify the other device’s encrypted file route.")); return; }
+    if (!socket) { notify(withCode(DiagnosticCode::TransferRouteUnverified, tr("Could not verify the other device’s encrypted file route."))); return; }
     job->controlSocket = socket;
     socket->setReadBufferSize(headerLimit);
     const auto sequence = ++job->pauseSequence;
@@ -911,7 +915,7 @@ void LocalTransfers::setPaused(const QString &id, bool paused) {
             // The remote may have applied the command without a usable reply.
             // End instead of leaving the two devices in contradictory states.
             active->localPaused = previous;
-            finish(active, tr("The other device did not confirm the transfer control."), true);
+            finish(active, withCode(DiagnosticCode::TransferControlNotConfirmed, tr("The other device did not confirm the transfer control.")), true);
             return;
         }
         active->localPaused = paused;
@@ -1029,7 +1033,7 @@ void LocalTransfers::pump(Job *job) {
         const auto count = qMin(chunkSize, job->size - job->moved);
         const auto bytes = job->source->read(count);
         if (bytes.size() != count || socket->write(bytes) != count) {
-            finish(job, tr("The original file changed or transfer was interrupted"), true);
+            finish(job, withCode(DiagnosticCode::TransferSourceReadFailed, tr("The original file changed or transfer was interrupted")), true);
             return;
         }
         job->moved += count;
@@ -1041,24 +1045,24 @@ void LocalTransfers::advance(Job *job) {
     auto *socket = job->socket;
     if (job->stage == Job::WaitApproval) {
         // Legitimate sender waits for an explicit accept control frame.
-        if (socket->bytesAvailable()) finish(job, tr("Data arrived before approval"), true);
+        if (socket->bytesAvailable()) finish(job, withCode(DiagnosticCode::TransferDataBeforeApproval, tr("Data arrived before approval")), true);
         return;
     }
     if (job->stage == Job::Send || (job->paused() && (job->stage == Job::Receive || job->stage == Job::Ack))) return;
     if (job->stage != Job::Receive) {
         if (!socket->canReadLine()) {
-            if (socket->bytesAvailable() >= headerLimit) finish(job, tr("Invalid transfer request"), true);
+            if (socket->bytesAvailable() >= headerLimit) finish(job, withCode(DiagnosticCode::TransferRequestInvalid, tr("Invalid transfer request")), true);
             return;
         }
         const auto line = socket->readLine(headerLimit + 1);
         const auto doc = QJsonDocument::fromJson(line);
         const auto obj = doc.object();
         if (!line.endsWith('\n') || line.size() > headerLimit || !doc.isObject()) {
-            finish(job, tr("Invalid transfer message"), true); return;
+            finish(job, withCode(DiagnosticCode::TransferMessageInvalid, tr("Invalid transfer message")), true); return;
         }
         const auto status = obj.value("status").toString();
         if (job->stage == Job::Ack) {
-            if (status != "done") { finish(job, tr("Recipient could not save the file"), true); return; }
+            if (status != "done") { finish(job, withCode(DiagnosticCode::RecipientSaveFailed, tr("Recipient could not save the file")), true); return; }
             finish(job, tr("Delivered"), false, true);
             return;
         }
@@ -1070,7 +1074,7 @@ void LocalTransfers::advance(Job *job) {
             if (job->operation == "offer" && status == "accept") {
                 job->source = std::make_unique<QFile>(job->path);
                 if (!job->source->open(QIODevice::ReadOnly) || job->source->size() != job->size) {
-                    finish(job, tr("The original file is no longer available or changed size"), true); return;
+                    finish(job, withCode(DiagnosticCode::TransferSourceChanged, tr("The original file is no longer available or changed size")), true); return;
                 }
                 job->pausable = obj.value("pause").toBool();
                 job->stage = Job::Send;
@@ -1129,7 +1133,7 @@ void LocalTransfers::advance(Job *job) {
                 || !isId(id) || lookup(id) || !hub_->localTransferPeer(from, socket->peerAddress())
                 || !hub_->matchesNearbyCertificate(from, static_cast<QSslSocket *>(socket)->peerCertificate())
                 || socket->bytesAvailable()) {
-                finish(job, tr("Unknown Nearby transfer"), true);
+                finish(job, withCode(DiagnosticCode::TransferUnknown, tr("Unknown Nearby transfer")), true);
                 return;
             }
             job->peer = from;
@@ -1182,7 +1186,7 @@ void LocalTransfers::advance(Job *job) {
                 job->size = record.bytes;
                 job->sourceModified = record.modified;
                 if (!writeLine(socket, {{"status", "data"}, {"size", QString::number(job->size)}, {"pause", job->pausable}})) {
-                    finish(job, tr("Could not start transfer"), true, false, true);
+                    finish(job, withCode(DiagnosticCode::TransferOfferReadFailed, tr("Could not start transfer")), true, false, true);
                     return;
                 }
                 job->stage = Job::Send;
@@ -1227,7 +1231,7 @@ void LocalTransfers::advance(Job *job) {
                     return;
                 }
                 if (!writeLine(socket, {{"status", "data"}, {"size", QString::number(job->size)}, {"pause", job->pausable}})) {
-                    finish(job, tr("Could not start transfer"), true);
+                    finish(job, withCode(DiagnosticCode::SharedDownloadStartFailed, tr("Could not start transfer")), true);
                     return;
                 }
                 job->stage = Job::Send;
@@ -1236,7 +1240,7 @@ void LocalTransfers::advance(Job *job) {
                 return;
             }
             if (job->operation != "offer" || (job->size = dataSize(obj.value("size"))) < 0) {
-                finish(job, tr("Invalid transfer request"), true);
+                finish(job, withCode(DiagnosticCode::TransferRequestInvalid, tr("Invalid transfer request")), true);
                 return;
             }
             job->name = cleanName(obj.value("name").toString());
@@ -1262,7 +1266,7 @@ void LocalTransfers::advance(Job *job) {
     while (!job->paused() && job->moved < job->size && socket->bytesAvailable()) {
         const auto chunk = socket->read(qMin(job->size - job->moved, bufferSize));
         if (chunk.isEmpty() || job->destination->write(chunk) != chunk.size()) {
-            finish(job, tr("Could not save this file"), true); return;
+            finish(job, withCode(DiagnosticCode::TransferOutputCommitFailed, tr("Could not save this file")), true); return;
         }
         job->moved += chunk.size();
         job->timer->start(transferTimeout);
@@ -1272,7 +1276,7 @@ void LocalTransfers::advance(Job *job) {
         return;
     }
     if (socket->bytesAvailable() || !job->destination->commit()) {
-        finish(job, tr("File data could not be saved"), true); return;
+        finish(job, withCode(DiagnosticCode::TransferOutputWriteFailed, tr("File data could not be saved")), true); return;
     }
     if (downloads_.size() == 250) downloads_.removeLast();
     QVariantMap saved{{"id", job->copyId}, {"name", job->name}, {"size", job->size},

@@ -70,7 +70,8 @@ public:
     QString localTransferIdentity() const { return id_; }
     void setLocalTransferPort(quint16 port);
     void setDeviceSessionPort(quint16 port);
-    void setOfflinePairPort(quint16 port);
+    void setOfflinePairingReady(bool ready);
+    QSslSocket *openNearbyPairingSocket(const QString &peerId, const QJsonObject &hello, int &failure);
     void setNearbyTaskPort(quint16 port);
     QVariantList offlinePairingRoutes() const;
     QVariantList nearbyTaskRoutes() const;
@@ -136,6 +137,7 @@ signals:
     void deliveryFailed(const QString &name);
     void nearbyPairingInviteReceived(const QString &peerId, const QString &verifiedName,
                                      const QString &service, const QString &invite);
+    void localPairingSocketReceived(const QString &peerId, QSslSocket *socket, const QJsonObject &hello);
     void nearbyPairingInviteDelivered(const QString &peerId, bool delivered);
     void profilePhotoReady(const QString &peerId, const QUrl &photo);
 
@@ -257,7 +259,8 @@ private:
     bool vpnDetected_ = false;
     int activeAttachments_ = 0;
     quint16 localTransferPort_ = 0;
-    quint16 deviceSessionPort_ = 0, offlinePairPort_ = 0, nearbyTaskPort_ = 0;
+    quint16 deviceSessionPort_ = 0, nearbyTaskPort_ = 0;
+    bool offlinePairingReady_ = false;
     quint64 sequence_ = 0;
     qsizetype attachmentHistoryBytes_ = 0;
     int activeInbound_ = 0;

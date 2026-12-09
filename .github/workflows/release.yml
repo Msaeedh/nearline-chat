@@ -1,16 +1,16 @@
-name: Package Nearline Chat
+name: Build and publish Nearline 1.6.3 Preview 1
 
 on:
   push:
-    branches: [work/issue-10]
+    branches: [preview/nearline-1.6.3]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: nearline-issue-10-test-${{ github.ref }}
-  cancel-in-progress: true
+  group: nearline-1.6.3-preview-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   QT_VERSION: '6.8.3'
@@ -24,7 +24,7 @@ jobs:
       - id: version
         shell: bash
         run: |
-          echo "label=preview-${GITHUB_SHA:0:12}" >> "$GITHUB_OUTPUT"
+          echo "label=v1.6.3-preview.1" >> "$GITHUB_OUTPUT"
 
   windows:
     needs: version
@@ -149,3 +149,52 @@ jobs:
           path: out/release/*
           if-no-files-found: error
           retention-days: 10
+
+  publish:
+    needs: [version, windows, android]
+    if: github.repository == 'Msaeedh/nearline-chat' && github.ref == 'refs/heads/preview/nearline-1.6.3'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: Msaeedh/nearline-chat
+      TAG: ${{ needs.version.outputs.label }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: nearline-*
+          path: candidate
+      - name: Verify the exact packages and publish an unofficial preview
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TAG" == v1.6.3-preview.1 ]]
+          for target in 'nearline-windows:windows-x64.zip' 'nearline-android-candidate:android-arm64-preview.apk'; do
+            folder="candidate/${target%%:*}"
+            filename="NearlineChat-$TAG-${target#*:}"
+            [[ -f "$folder/$filename" && -f "$folder/$filename.sha256" ]]
+            digest="$(awk 'NR == 1 {print $1}' "$folder/$filename.sha256" | tr '[:upper:]' '[:lower:]')"
+            [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
+            (cd "$folder"; printf '%s  %s\n' "$digest" "$filename" | sha256sum -c -)
+            mkdir -p bundles
+            cp "$folder/$filename" bundles/
+          done
+          (cd bundles; sha256sum *.zip *.apk > SHA256SUMS.txt)
+          if git ls-remote --exit-code origin "refs/tags/$TAG" >/dev/null; then
+            echo "Tag $TAG already exists; refusing to overwrite." >&2
+            exit 1
+          else
+            [[ "$?" == 2 ]]
+          fi
+          gh release create "$TAG" bundles/*.zip bundles/*.apk bundles/SHA256SUMS.txt \
+            --target "$GITHUB_SHA" --title "Nearline Chat $TAG (Nearby pairing hotfix)" \
+            --notes-file docs/releases/v1.6.3-preview.1.md --draft --prerelease --latest=false
+          gh release download "$TAG" --dir published-check
+          cmp bundles/SHA256SUMS.txt published-check/SHA256SUMS.txt
+          (cd published-check; sha256sum -c SHA256SUMS.txt)
+          gh release edit "$TAG" --draft=false --prerelease --latest=false

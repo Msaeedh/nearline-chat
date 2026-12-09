@@ -157,7 +157,8 @@ int main(int argc, char **argv) {
         if (ok) ++joined; else ++rejected;
     });
     if (verified.joinLocalVerified(QUrl("http://8.8.8.8:54759"), second, secondKey, "Guest")
-        || verified.joinLocalVerified(server, "bad room", secondKey, "Guest")) return 21;
+        || verified.joinLocalVerified(server, "bad room", secondKey, "Guest")
+        || !verified.statusText().endsWith(" [NL-1401]")) return 21;
     if (verified.roomCapacity() != 6
         || !verified.joinLocalVerified(server, second, secondKey, "Guest")) return 31;
     verified.cancelJoin();
@@ -165,14 +166,14 @@ int main(int argc, char **argv) {
     if (!verified.joinLocalVerified(server, "missing-room", secondKey, "Guest") || !verified.joining()
         || !verified.roomList().isEmpty() || !waitFor([&] { return rejected == 1; })
         || verified.joining() || !verified.roomList().isEmpty()
-        || !verified.statusText().contains("no longer exists")) return 22;
+        || !verified.statusText().contains("no longer exists") || !verified.statusText().endsWith(" [NL-1420]")) return 22;
     if (!verified.joinLocalVerified(server, second, key, "Guest")
         || !waitFor([&] { return rejected == 2; }) || !verified.roomList().isEmpty()
-        || !verified.statusText().contains("invite key")) return 23;
+        || !verified.statusText().contains("invite key") || !verified.statusText().endsWith(" [NL-1408]")) return 23;
     const QUrl unreachable(QStringLiteral("https://127.0.0.2:%1").arg(server.port()));
     if (!verified.joinLocalVerified(unreachable, second, secondKey, "Guest")
         || !waitFor([&] { return rejected == 3; }) || !verified.roomList().isEmpty()
-        || !verified.statusText().contains("Could not reach")) return 24;
+        || !verified.statusText().contains("Could not reach") || !verified.statusText().endsWith(" [NL-1409]")) return 24;
     if (!verified.joinLocalVerified(server, second, secondKey, "Guest")
         || !verified.roomList().isEmpty() || !waitFor([&] { return joined == 1; })
         || verified.roomList().size() != 1 || verified.active()->state() != "online"

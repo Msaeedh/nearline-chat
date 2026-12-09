@@ -11,6 +11,7 @@
 #include "transportsecurity.h"
 
 class QSslSocket;
+class PeerHub;
 
 // User-verified certificate pairing on a trusted local network. Discovery
 // advertises connection candidates; it does not authorize them.
@@ -20,7 +21,6 @@ class LocalPairing final : public QObject {
     Q_PROPERTY(QString message READ message NOTIFY changed)
     Q_PROPERTY(QString code READ code NOTIFY changed)
     Q_PROPERTY(QString peerName READ peerName NOTIFY changed)
-    Q_PROPERTY(int port READ port NOTIFY changed)
     Q_PROPERTY(QVariantList devices READ devices NOTIFY changed)
 public:
     explicit LocalPairing(QObject *parent = nullptr);
@@ -33,7 +33,8 @@ public:
     QString message() const { return message_; }
     QString code() const { return visibleCode_; }
     QString peerName() const { return peerName_; }
-    int port() const { return server_.isListening() ? server_.serverPort() : 0; }
+    bool phoneReady() const { return phase_ == Phase::Ready; }
+    void useNearby(PeerHub *hub);
 
     Q_INVOKABLE bool enablePhonePairing();
     Q_INVOKABLE bool begin(const QString &peerId);
@@ -52,7 +53,8 @@ private:
                        Show, PhoneApprove, Done, Receipt };
     static QString normalizedType(const QString &platform);
     static bool validId(const QString &id);
-    static bool onLan(const QHostAddress &remote, const QHostAddress &local);
+    void acceptNearby(const QString &id, QSslSocket *socket, const QJsonObject &hello);
+    QString error(int number, const QString &message) const;
     void attach(QSslSocket *socket, bool incoming);
     void encrypted();
     void read();
@@ -68,7 +70,7 @@ private:
     void load();
     QString diskPath() const;
 
-    NearlineSecurity::BoundedTlsServer server_;
+    QPointer<PeerHub> hub_;
     QPointer<QSslSocket> socket_;
     QTimer watchdog_;
     QElapsedTimer age_;

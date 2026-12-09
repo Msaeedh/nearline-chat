@@ -444,9 +444,9 @@ void PeerHub::setDeviceSessionPort(quint16 port) {
     broadcast();
 }
 
-void PeerHub::setOfflinePairPort(quint16 port) {
-    if (offlinePairPort_ == port) return;
-    offlinePairPort_ = port;
+void PeerHub::setOfflinePairingReady(bool ready) {
+    if (offlinePairingReady_ == ready) return;
+    offlinePairingReady_ = ready;
     broadcast();
 }
 void PeerHub::setNearbyTaskPort(quint16 port) {
@@ -460,13 +460,15 @@ QVariantList PeerHub::offlinePairingRoutes() const {
     for (auto it = peers_.cbegin(); it != peers_.cend(); ++it) {
         const auto &peer = it.value();
         if (!peer.online || peer.securityConflict || peer.advertisedCertificate.size() != 32
-                || !localAddress(peer.address) || !PrivateHost::allowed(peer.address) || PrivateHost::vpn(peer.address))
+                || !localAddress(peer.address) || (!PrivateHost::allowed(peer.address)
+                    && (options_.loopbackTargets.isEmpty() || !peer.address.isLoopback()))
+                || PrivateHost::vpn(peer.address))
             continue;
         const auto type = peer.deviceType == "mobile" ? QStringLiteral("phone")
             : peer.deviceType == "desktop" ? QStringLiteral("pc") : QString();
         if (type.isEmpty()) continue;
         result.append(QVariantMap{{"id", it.key()}, {"name", peer.name}, {"device_type", type},
-            {"address", peer.address.toString()}, {"port", peer.offlinePairPort}, {"fingerprint", peer.advertisedCertificate}});
+            {"address", peer.address.toString()}, {"port", peer.offlinePairPort == peer.port ? peer.port : 0}, {"fingerprint", peer.advertisedCertificate}});
     }
     return result;
 }
@@ -876,7 +878,7 @@ QJsonObject PeerHub::discoveryAnnouncement() const {
         if (QJsonDocument(announcement).toJson(QJsonDocument::Compact).size() > kMaxDiscovery)
             announcement.remove(key);
     };
-    fitPort("lp", offlinePairPort_);
+    fitPort("lp", offlinePairingReady_ ? server_.serverPort() : 0);
     fitPort("tp", nearbyTaskPort_);
     fitPort("deviceSessionPort", deviceSessionPort_);
     if (announcement.contains("deviceSessionPort")) {
@@ -1902,6 +1904,38 @@ bool PeerHub::sendNearbyPairingInvite(const QString &peerId, const QString &serv
     return true;
 }
 
+QSslSocket *PeerHub::openNearbyPairingSocket(const QString &peerId, const QJsonObject &hello, int &failure) {
+    failure = 1110;  // Nearby has no usable authenticated route to this device.
+    const auto peer = peers_.constFind(peerId);
+    if (!active_ || peer == peers_.cend() || !peer->online || peer->securityConflict
+            || !peer->port || peer->port != peer->offlinePairPort || peer->probeToken.isEmpty())
+        return nullptr;
+    const auto address = peer->address;
+    if (!localTransferPeer(peerId, address) || PrivateHost::vpn(address)
+            || (address.isLoopback() && options_.loopbackTargets.isEmpty())) return nullptr;
+    const auto source = linkSource(address, 0, peer->localRoutes.value(address));
+    if (source.isNull()) return nullptr;
+    failure = 1111;  // Could not initialize or bind the encrypted Nearby socket.
+    auto *socket = NearlineSecurity::newDirectSocket(this, nearbyPinnedCertificate(peerId));
+    if (!socket) return nullptr;
+    if (!NearlineSecurity::bindDirectSource(socket, source)) {
+        socket->deleteLater();
+        return nullptr;
+    }
+    const auto bytes = frame({{"protocol", kProtocol}, {"type", "nearby-local-pair"},
+        {"from", id_}, {"to", peerId}, {"messageId", newId()}, {"fromToken", probeToken_},
+        {"targetToken", peer->probeToken}, {"hello", hello}});
+    QObject::connect(socket, &QSslSocket::encrypted, socket, [socket, bytes] {
+        if (!socket->property("nearlineTlsVerified").toBool() || socket->write(bytes) != bytes.size())
+            socket->abort();
+    });
+    const auto port = peer->port;
+    QTimer::singleShot(0, socket, [socket, address, port] {
+        socket->connectToHostEncrypted(address.toString(), port);
+    });
+    return socket;
+}
+
 void PeerHub::receiveConnections() {
     while (server_.hasPendingConnections()) {
         auto *socket = qobject_cast<QSslSocket *>(server_.nextPendingConnection());
@@ -1920,7 +1954,8 @@ void PeerHub::receiveConnections() {
         socket->setReadBufferSize(kMaxFrame + 2);
         connect(socket, &QObject::destroyed, this, [this] { --activeInbound_; });
         connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
-        QTimer::singleShot(kAttachmentTimeoutMs, socket, [socket] {
+        QTimer::singleShot(kAttachmentTimeoutMs, socket, [this, socket] {
+            if (socket->parent() != this) return;  // A handed-off pairing session has its own deadlines.
             socket->abort();
             socket->deleteLater();
         });
@@ -1968,6 +2003,23 @@ void PeerHub::receiveConnections() {
                 && peer->sources.contains(socket->peerAddress())
                 && (targetToken.isEmpty() || targetToken == probeToken_)
                 && (type == "avatar-request" || !peer->sessionAcks || fromToken == peer->probeToken);
+            if (type == "nearby-local-pair") {
+                if (envelopeValid && !targetToken.isEmpty() && !fromToken.isEmpty()
+                    && fromToken == peer->probeToken && localTransferPeer(peerId, socket->peerAddress())
+                    && !PrivateHost::vpn(socket->peerAddress())
+                    && (!socket->peerAddress().isLoopback() || !options_.loopbackTargets.isEmpty())) {
+                    if (offlinePairingReady_) {
+                        emit localPairingSocketReceived(peerId, socket, json.value("hello").toObject());
+                        if (socket->parent() != this) return;  // Pairing took ownership.
+                    }
+                    socket->write(frame({{"op", "unavailable"}}));
+                    socket->disconnectFromHost();
+                } else {
+                    socket->abort();
+                    socket->deleteLater();
+                }
+                return;
+            }
             if (envelopeValid && type == "avatar-request" && peer->online) {
                 socket->write(frame(QJsonObject{{"protocol", kProtocol}, {"type", "avatar-response"},
                     {"from", id_}, {"to", peerId}, {"messageId", messageId},

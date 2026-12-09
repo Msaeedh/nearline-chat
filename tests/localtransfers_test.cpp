@@ -86,6 +86,10 @@ int main(int argc, char **argv) {
     const auto alice = a.localTransferIdentity(), bob = b.localTransferIdentity();
     CHECK(until([&] { return a.localTransferAvailable(bob) && b.localTransferAvailable(alice); }));
     a.selectPeer(bob); b.selectPeer(alice);
+    CHECK(!aFiles.offer(bob, QUrl::fromLocalFile(root.filePath("missing.txt"))));
+    CHECK(aFiles.message().endsWith(" [NL-1201]"));
+    CHECK(!aFiles.setDownloadsFolder(QUrl::fromLocalFile(root.filePath("not-a-folder"))));
+    CHECK(aFiles.message().endsWith(" [NL-1205]"));
 
     const QString big = root.filePath("big.bin");
     {

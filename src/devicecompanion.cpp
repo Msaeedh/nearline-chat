@@ -1,3 +1,4 @@
+#include "diagnostics.h"
 #include "devicecompanion.h"
 #include "linkedfoldercompare.h"
 #include "localpairing.h"
@@ -26,6 +27,9 @@
 #include <QJniEnvironment>
 #include <QJniObject>
 #endif
+
+using DiagnosticCode = NearlineDiagnostics::Code;
+using NearlineDiagnostics::withCode;
 
 namespace {
 using Win = NearlineDeviceSession::WindowsDeviceControl;
@@ -135,7 +139,7 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
             if (!context.isValid() || !QJniObject::callStaticMethod<jboolean>(lockAdmin, "allowed",
                     "(Landroid/content/Context;)Z", context.object<jobject>())) {
                 stop();
-                setState("idle", tr("To accept phone lock requests, first enable Android lock permission locally."));
+                setState("idle", withCode(DiagnosticCode::AndroidLockPermissionRequired, tr("To accept phone lock requests, first enable Android lock permission locally.")));
                 return;
             }
             setState("offer", tr("%1 requests to lock this phone. Approving locks it now.").arg(name));
@@ -154,7 +158,7 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
             extendedDisplayOptions_ = Win::extendedDisplays();
             if (extendedDisplayOptions_.isEmpty()) {
                 stop();
-                setState("idle", tr("No separate extended display was found. In Windows Display settings, choose Extend, not Duplicate."));
+                setState("idle", withCode(DiagnosticCode::ExtendedDisplayMissing, tr("No separate extended display was found. In Windows Display settings, choose Extend, not Duplicate.")));
                 return;
             }
             setState("offer", tr("%1 wants to view one extended display. Choose which one to share. Your main display and remote controls stay private.").arg(name));
@@ -234,7 +238,7 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
         }
         stop();
         setState("idle", valid ? tr("Wake-on-LAN ready on the saved local network. The PC must support and enable it.")
-                               : tr("Could not save an eligible wired adapter."));
+                               : withCode(DiagnosticCode::WiredWakeAdapterNotSaved, tr("Could not save an eligible wired adapter.")));
     });
     connect(&wire_, &DeviceSessionWire::lockResultReceived, this, [this](bool confirmed) {
         if (state_ != "waitingLock") return;
@@ -245,7 +249,7 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
         }
         stop();
         setState("idle", confirmed ? tr("The device confirmed that it is locked.")
-                                   : tr("The device did not confirm the lock."));
+                                   : withCode(DiagnosticCode::DeviceLockNotConfirmed, tr("The device did not confirm the lock.")));
     });
     connect(&wire_, &DeviceSessionWire::sessionStopped, this, [this] {
         resetStorage();
@@ -274,7 +278,7 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
         imageUrl_.clear();
         emit frameChanged();
         setState("idle", !lockMessage.isEmpty() ? lockMessage
-                   : waitingLock ? tr("Lock was not confirmed. The request ended.") : tr("Device session ended."));
+                   : waitingLock ? withCode(DiagnosticCode::DeviceLockSessionEnded, tr("Lock was not confirmed. The request ended.")) : tr("Device session ended."));
     });
 }
 
@@ -329,7 +333,7 @@ void DeviceCompanion::setState(const QString &state, const QString &message) {
 
 bool DeviceCompanion::enableIncoming() {
     if (!supported() || pairing_->devices().isEmpty()) {
-        setState("idle", tr("Pair a device in My Devices first. No online account is needed."));
+        setState("idle", withCode(DiagnosticCode::LinkedDeviceRequired, tr("Pair a device in My Devices first. No online account is needed.")));
         return false;
     }
     wantsListener_ = true;
@@ -376,7 +380,7 @@ void DeviceCompanion::approveExtendedDisplay(const QString &token) {
         listed |= entry.toMap().value("token").toString() == token;
     if (!listed || !windows_.startExtendedDisplay(token) || !wire_.approveLocally(Policy::ExtendedDisplay)) {
         stop();
-        setState("idle", tr("The selected extended display could not be shared. Check Windows Display settings."));
+        setState("idle", withCode(DiagnosticCode::ExtendedDisplayShareFailed, tr("The selected extended display could not be shared. Check Windows Display settings.")));
     }
 }
 
@@ -409,13 +413,13 @@ bool DeviceCompanion::wakePc(const QString &id) {
     const auto record = QJsonDocument::fromJson(QSettings().value(wakeKey(id)).toByteArray()).object();
     const auto pin = QByteArray::fromHex(record.value("pin").toString().toLatin1());
     if (!listed || pairing_->verifiedPeer(pin) != id) {
-        setState("idle", tr("Wake-on-LAN requires a saved and still-verified linked PC."));
+        setState("idle", withCode(DiagnosticCode::WakeRequiresVerifiedLink, tr("Wake-on-LAN requires a saved and still-verified linked PC.")));
         return false;
     }
     wakeRate_.start();
     const bool sent = NearlineWake::send(NearlineWake::Endpoint::fromJson(record));
     setState("idle", sent ? tr("Wake request sent. Nearline cannot confirm that the PC woke up.")
-                          : tr("Join the saved local network to send the wake request."));
+                          : withCode(DiagnosticCode::SavedWakeNetworkRequired, tr("Join the saved local network to send the wake request.")));
     return sent;
 }
 
@@ -585,7 +589,7 @@ bool DeviceCompanion::startSession(const QString &id, quint32 caps) {
             return true;
         }
     }
-    setState("idle", tr("The linked device isn't accepting requests on this network."));
+    setState("idle", withCode(DiagnosticCode::LinkedDeviceNotAccepting, tr("The linked device isn't accepting requests on this network.")));
     return false;
 }
 
@@ -612,7 +616,7 @@ void DeviceCompanion::approve(bool control) {
         ++audioSession_;
         if (!QJniObject::callStaticMethod<jboolean>(activity, "requestDevicePlayback", "(J)Z", jlong(audioSession_))) {
             stop();
-            setState("idle", tr("Playback capture requires Android 10 or later and local consent."));
+            setState("idle", withCode(DiagnosticCode::AndroidPlaybackRequirements, tr("Playback capture requires Android 10 or later and local consent.")));
             return;
         }
         lockAge_.start();
@@ -646,7 +650,7 @@ void DeviceCompanion::approve(bool control) {
         if (!accepted) {
             (void)wire_.sendLockResult(false);
             lockAge_.restart();
-            setState("lockReported", tr("The device did not accept the lock request."));
+            setState("lockReported", withCode(DiagnosticCode::DeviceLockNotAccepted, tr("The device did not accept the lock request.")));
         }
         return;
     }
@@ -752,7 +756,7 @@ void DeviceCompanion::tick() {
         if (confirmed || lockAge_.elapsed() >= 4200) {
             (void)wire_.sendLockResult(confirmed);
             lockAge_.restart();
-            setState("lockReported", confirmed ? tr("Device locked.") : tr("The device did not confirm the lock."));
+            setState("lockReported", confirmed ? tr("Device locked.") : withCode(DiagnosticCode::DeviceLockNotConfirmed, tr("The device did not confirm the lock.")));
         }
         return;
     }
@@ -807,7 +811,7 @@ void DeviceCompanion::tick() {
         if (frame.isNull()) {
             const bool wasExtended = granted_ == Policy::ExtendedDisplay;
             stop();
-            if (wasExtended) setState("idle", tr("The selected extended display is no longer available. Sharing stopped."));
+            if (wasExtended) setState("idle", withCode(DiagnosticCode::ExtendedDisplayDisconnected, tr("The selected extended display is no longer available. Sharing stopped.")));
             return;
         }
         QByteArray jpeg;
@@ -854,7 +858,7 @@ void DeviceCompanion::playAudio(const QByteArray &pcm, int rate, int channels) {
         format.setSampleFormat(QAudioFormat::Int16);
         if (output.isNull() || !output.isFormatSupported(format)) {
             stop();
-            setState("idle", tr("This audio output does not support the sender’s playback format."));
+            setState("idle", withCode(DiagnosticCode::PlaybackFormatUnsupported, tr("This audio output does not support the sender’s playback format.")));
             return;
         }
         audioSink_ = std::make_unique<QAudioSink>(output, format);
@@ -976,7 +980,7 @@ void DeviceCompanion::beginStorageHost(const QString &folder, qint64 android) {
 #endif
             if (!opened || !self->wire_.approveLocally(Policy::Storage)) {
                 self->stop();
-                self->setState("idle", tr("This folder is unavailable. On Windows choose a private subfolder in Desktop, Documents, or Downloads on a fixed NTFS drive."));
+                self->setState("idle", withCode(DiagnosticCode::LinkedFolderUnavailable, tr("This folder is unavailable. On Windows choose a private subfolder in Desktop, Documents, or Downloads on a fixed NTFS drive.")));
             }
         }, Qt::QueuedConnection);
     }, Qt::QueuedConnection);
@@ -1203,7 +1207,7 @@ void DeviceCompanion::receiveStorage(const QJsonObject &response) {
         storageUpload_.reset(); storageDownload_.reset();
         if (streaming) {
             stop();
-            setState("idle", tr("Transfer stopped because the shared folder became unavailable."));
+            setState("idle", withCode(DiagnosticCode::LinkedFolderLostDuringTransfer, tr("Transfer stopped because the shared folder became unavailable.")));
         } else setState("storageBrowsing", tr("The shared device could not complete that operation."));
         return;
     }
@@ -1233,7 +1237,7 @@ void DeviceCompanion::receiveStorage(const QJsonObject &response) {
         if (done) {
             if (storageRemaining_ != 0 || !storageDownload_->flush() || !storageDownload_->rename(storageDestination_)) {
                 stop();
-                setState("idle", tr("Download not saved. An existing file was not overwritten."));
+                setState("idle", withCode(DiagnosticCode::LinkedDownloadWouldOverwrite, tr("Download not saved. An existing file was not overwritten.")));
                 return;
             }
             storageDownload_->setAutoRemove(false);

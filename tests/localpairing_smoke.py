@@ -2,17 +2,24 @@
 import os
 import pathlib
 import subprocess
+import socket
 import sys
 import tempfile
 
 
 def fixture(exe, work, mode):
     children = []
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as phone_sock, \
+         socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as pc_sock:
+        phone_sock.bind(("127.0.0.1", 0))
+        pc_sock.bind(("127.0.0.1", 0))
+        phone_port, pc_port = phone_sock.getsockname()[1], pc_sock.getsockname()[1]
     try:
         for role in ("phone", "pc"):
             role_home = work / role
             role_home.mkdir(exist_ok=True)
-            env = dict(os.environ, XDG_DATA_HOME=str(role_home), XDG_CONFIG_HOME=str(role_home))
+            env = dict(os.environ, XDG_DATA_HOME=str(role_home), XDG_CONFIG_HOME=str(role_home),
+                       PAIR_PHONE_UDP=str(phone_port), PAIR_PC_UDP=str(pc_port))
             children.append(subprocess.Popen([exe, role, str(work), mode], env=env))
         for child in children:
             if child.wait(timeout=12) != 0:

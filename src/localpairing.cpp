@@ -1,6 +1,6 @@
 #include "localpairing.h"
+#include "peerhub.h"
 
-#include "privatehost.h"
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -8,7 +8,6 @@
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
-#include <QNetworkInterface>
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QSaveFile>
@@ -41,36 +40,19 @@ QByteArray randomNonce() {
 }
 
 LocalPairing::LocalPairing(QObject *parent) : QObject(parent) {
-    NearlineSecurity::configureDirectServer(server_, this);
     if (auto *app = qobject_cast<QGuiApplication *>(QCoreApplication::instance())) {
         connect(app, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState s) {
             if (selfType_ == "phone" && phase_ != Phase::Idle && s != Qt::ApplicationActive)
-                clear(tr("Pairing stopped because Nearline is no longer active."));
+                clear(error(1103, tr("Pairing stopped because Nearline is no longer active.")));
         });
     }
-    server_.setMaxPendingConnections(3);
-    connect(&server_, &QSslServer::pendingConnectionAvailable, this, [this] {
-        while (server_.hasPendingConnections()) {
-            auto *next = qobject_cast<QSslSocket *>(server_.nextPendingConnection());
-            if (!next) continue;
-            if (phase_ != Phase::Ready || socket_ || !onLan(next->peerAddress(), next->localAddress())
-                    || !NearlineSecurity::validLocalCertificate(next->peerCertificate())) {
-                next->abort();
-                next->deleteLater();
-                continue;
-            }
-            attach(next, true);
-            server_.close();
-            encrypted();
-        }
-    });
     watchdog_.setInterval(500);
     connect(&watchdog_, &QTimer::timeout, this, [this] {
         if (phase_ == Phase::Idle) return;
         const bool waitUser = phase_ == Phase::Ready || phase_ == Phase::Show
             || phase_ == Phase::Enter || phase_ == Phase::PhoneApprove || phase_ == Phase::Done;
         if (!age_.isValid() || age_.elapsed() >= (waitUser ? 90000 : 10000))
-            clear(tr("Pairing expired. Start a new request."));
+            clear(error(1104, tr("Pairing expired. Start a new request.")));
     });
 }
 
@@ -93,32 +75,34 @@ bool LocalPairing::validId(const QString &id) {
     return allowed.match(id).hasMatch();
 }
 
-bool LocalPairing::onLan(const QHostAddress &remote, const QHostAddress &local) {
-#ifdef NEARLINE_PAIRING_LOOPBACK_FIXTURE
-    // Linked only into the isolated two-process smoke harness; never the app.
-    if (remote.isLoopback()) return local.isNull() || local.isLoopback();
-#endif
-    if (!PrivateHost::allowed(remote) || PrivateHost::vpn(remote) || remote.isLoopback()) return false;
-    for (const auto &iface : QNetworkInterface::allInterfaces()) {
-        auto flags = iface.flags();
-        if (!flags.testFlag(QNetworkInterface::IsUp) || !flags.testFlag(QNetworkInterface::IsRunning)
-                || flags.testFlag(QNetworkInterface::IsLoopBack) || flags.testFlag(QNetworkInterface::IsPointToPoint)) continue;
-        if (iface.type() != QNetworkInterface::Ethernet && iface.type() != QNetworkInterface::Wifi) continue;
-        for (const auto &entry : iface.addressEntries()) {
-            if (entry.ip().protocol() != QAbstractSocket::IPv4Protocol || entry.prefixLength() < 1
-                    || remote == entry.ip() || remote == entry.broadcast()) continue;
-            if (!local.isNull() && local != entry.ip()) continue;
-            if (remote.isInSubnet(entry.ip(), entry.prefixLength())) return true;
-        }
-    }
-    return false;
+void LocalPairing::useNearby(PeerHub *hub) {
+    hub_ = hub;
+    if (!hub_) return;
+    connect(hub, &PeerHub::localPairingSocketReceived, this, &LocalPairing::acceptNearby);
+    connect(this, &LocalPairing::changed, hub, [this, hub] { hub->setOfflinePairingReady(phoneReady()); });
+    connect(hub, &PeerHub::activeChanged, this, [this] { if (hub_ && !hub_->active()) cancel(); });
+}
+
+QString LocalPairing::error(int number, const QString &message) const {
+    return QStringLiteral("%1 (NL-%2)").arg(message).arg(number);
+}
+
+void LocalPairing::acceptNearby(const QString &id, QSslSocket *socket, const QJsonObject &hello) {
+    const auto route = routes_.value(id);
+    if (phase_ != Phase::Ready || socket_ || route.name != selfName_ || route.type != "pc"
+            || route.pin != NearlineSecurity::fingerprint(socket->peerCertificate())
+            || pairs_.contains(id) || !verifiedPeer(route.pin).isEmpty()) return;
+    peerId_ = id;
+    attach(socket, true);
+    encrypted();
+    if (socket_ && !consume(hello)) clear(error(1120, tr("The phone rejected the pairing request.")));
 }
 
 void LocalPairing::setSelf(const QString &id, const QString &displayName, const QString &platform) {
     const auto name = displayName.trimmed();
     const auto type = normalizedType(platform);
     if (id == selfId_ && name == selfName_ && type == selfType_) return;
-    if (phase_ != Phase::Idle) clear(tr("Pairing canceled because this device changed."));
+    if (phase_ != Phase::Idle) clear(error(1105, tr("Pairing canceled because this device changed.")));
     const bool reload = selfId_ != id;
     selfId_ = validId(id) ? id : QString{};
     selfName_ = name.size() <= 100 ? name : QString{};
@@ -164,8 +148,8 @@ bool LocalPairing::enablePhonePairing() {
             && QGuiApplication::applicationState() != Qt::ApplicationActive) return false;
     if (phase_ != Phase::Idle || selfType_ != "phone" || selfId_.isEmpty() || selfName_.isEmpty()
             || pairs_.size() >= pairLimit) return false;
-    if (NearlineSecurity::deviceFingerprint().size() != 32 || !server_.listen(QHostAddress::AnyIPv4, 0)) {
-        clear(tr("Could not open a local pairing listener."));
+    if (!hub_ || !hub_->active() || NearlineSecurity::deviceFingerprint().size() != 32) {
+        clear(error(1101, tr("Turn on Nearby before pairing.")));
         return false;
     }
     transition(Phase::Ready, "ready", tr("Ready to receive a request from your Nearby PC."));
@@ -175,20 +159,28 @@ bool LocalPairing::enablePhonePairing() {
 bool LocalPairing::begin(const QString &id) {
     if (phase_ != Phase::Idle || selfType_ != "pc" || selfId_.isEmpty() || selfName_.isEmpty()) return false;
     const auto route = routes_.value(id);
-    const QHostAddress address(route.address);
     if (pairs_.size() >= pairLimit || pairs_.contains(id) || !verifiedPeer(route.pin).isEmpty()
-            || route.type != "phone" || route.name != selfName_ || !route.port || !onLan(address, {})) {
-        clear(tr("Open Pair with PC on the phone and confirm both devices are Nearby and have the same name."));
+            || route.type != "phone" || route.name != selfName_ || !route.port) {
+        clear(error(1102, tr("Update both devices and keep My Devices open on the phone.")));
         return false;
     }
     peerId_ = id;
     peerName_ = route.name;
     peerPin_ = route.pin;
-    auto *next = NearlineSecurity::newDirectSocket(this, route.pin);
-    if (!next) { clear(tr("Could not start secure local pairing.")); return false; }
+    incoming_ = false;
+    ownPin_ = NearlineSecurity::deviceFingerprint();
+    nonce_ = randomNonce();
+    const QJsonObject hello{{"op", "nearline-pair-hello"}, {"id", selfId_}, {"name", selfName_},
+        {"commit", QString::fromLatin1(commitment(nonce_, true).toHex())}};
+    int failure = 1110;
+    auto *next = hub_ ? hub_->openNearbyPairingSocket(id, hello, failure) : nullptr;
+    if (!next) {
+        clear(error(failure, failure == 1111 ? tr("Could not start the Nearby connection.")
+                                            : tr("No working Nearby route to the phone.")));
+        return false;
+    }
     attach(next, false);
     connect(next, &QSslSocket::encrypted, this, &LocalPairing::encrypted);
-    next->connectToHostEncrypted(route.address, route.port);
     return true;
 }
 
@@ -199,43 +191,52 @@ void LocalPairing::attach(QSslSocket *socket, bool incoming) {
     socket->setReadBufferSize(frameLimit * 2);
     connect(socket, &QSslSocket::readyRead, this, &LocalPairing::read);
     connect(socket, &QSslSocket::disconnected, this, [this] {
-        if (socket_) clear(tr("The other device disconnected before pairing finished."));
+        if (!socket_) return;
+        if (socket_->bytesAvailable()) read();
+        if (socket_ && socket_->property("nearlineTlsRejected").toBool())
+            clear(error(1113, tr("The encrypted Nearby connection could not be verified.")));
+        else if (socket_) clear(error(1117, tr("The other device disconnected before pairing finished.")));
     });
-    connect(socket, &QSslSocket::errorOccurred, this, [this] {
-        if (socket_) clear(tr("Could not keep a secure connection to the other device."));
+    connect(socket, &QSslSocket::errorOccurred, this, [this](QAbstractSocket::SocketError reason) {
+        if (!socket_) return;
+        if (reason == QAbstractSocket::RemoteHostClosedError) return; // Finish buffered frames first.
+        if (reason == QAbstractSocket::ConnectionRefusedError)
+            clear(error(1112, tr("The phone refused the Nearby connection.")));
+        else if (reason == QAbstractSocket::SslHandshakeFailedError || socket_->property("nearlineTlsRejected").toBool())
+            clear(error(1113, tr("The encrypted Nearby connection could not be verified.")));
+        else if (reason == QAbstractSocket::SocketTimeoutError)
+            clear(error(1114, tr("The Nearby connection timed out.")));
+        else if (reason == QAbstractSocket::NetworkError || reason == QAbstractSocket::HostNotFoundError)
+            clear(error(1115, tr("The phone could not be reached on Nearby.")));
+        else clear(error(1116, tr("The Nearby connection failed.")));
     });
     transition(Phase::Tls, "connecting", tr("Opening a secure local connection…"));
 }
 
 void LocalPairing::encrypted() {
-    if (!socket_ || !socket_->isEncrypted() || !onLan(socket_->peerAddress(), socket_->localAddress())
+    if (!socket_ || !socket_->isEncrypted()
             || !NearlineSecurity::validLocalCertificate(socket_->peerCertificate())) {
-        clear(tr("The other device could not be authenticated on this network.")); return;
+        clear(error(1118, tr("The other device could not be authenticated on this network."))); return;
     }
     ownPin_ = NearlineSecurity::deviceFingerprint();
     const auto actual = NearlineSecurity::fingerprint(socket_->peerCertificate());
     if (ownPin_.size() != 32 || actual.size() != 32 || actual == ownPin_
             || (!incoming_ && actual != peerPin_)) {
-        clear(tr("The other device’s identity did not match.")); return;
+        clear(error(1119, tr("The other device’s identity did not match."))); return;
     }
     peerPin_ = actual;
-    nonce_ = randomNonce();
-    if (incoming_) transition(Phase::Hello, "connecting", tr("Verifying pairing request…"));
-    else {
-        transition(Phase::Commit, "connecting", tr("Waiting for the phone…"));
-        if (!send({{"op", "nearline-pair-hello"}, {"id", selfId_}, {"name", selfName_},
-                   {"commit", QString::fromLatin1(commitment(nonce_, true).toHex())}})) {
-            clear(tr("Could not send the pairing request.")); return;
-        }
-    }
+    if (incoming_) {
+        nonce_ = randomNonce();
+        transition(Phase::Hello, "connecting", tr("Verifying pairing request…"));
+    } else transition(Phase::Commit, "connecting", tr("Waiting for the phone…"));
     read();
 }
 
 bool LocalPairing::matchIncoming(const QString &id, const QString &name) const {
     const auto route = routes_.value(id);
-    return validId(id) && id != selfId_ && name == selfName_ && route.name == name
+    return validId(id) && id == peerId_ && id != selfId_ && name == selfName_ && route.name == name
         && route.type == "pc" && route.pin == peerPin_ && socket_
-        && QHostAddress(route.address) == socket_->peerAddress() && !pairs_.contains(id)
+        && !pairs_.contains(id)
         && verifiedPeer(peerPin_).isEmpty() && pairs_.size() < pairLimit;
 }
 
@@ -268,11 +269,15 @@ void LocalPairing::read() {
         buffer_.remove(0, end + 1);
         if (!msg.isObject() || !consume(msg.object())) break;
     }
-    if (socket_) clear(tr("The pairing request did not match this device."));
+    if (socket_) clear(error(1121, tr("The pairing request did not match this device.")));
 }
 
 bool LocalPairing::consume(const QJsonObject &msg) {
     const auto op = msg.value("op").toString();
+    if (phase_ == Phase::Commit && !incoming_ && op == "unavailable" && msg.size() == 1) {
+        clear(error(1126, tr("The phone is not ready. Reopen My Devices on the phone.")));
+        return true;
+    }
     if (phase_ == Phase::Hello && op == "nearline-pair-hello" && msg.size() == 4) {
         const auto id = msg.value("id").toString();
         const auto name = msg.value("name").toString();
@@ -308,12 +313,14 @@ bool LocalPairing::consume(const QJsonObject &msg) {
         return true;
     }
     if (phase_ == Phase::Done && !incoming_ && op == "phone-approved" && msg.size() == 1) {
-        if (!remember() || !send({{"op", "pc-saved"}})) return false;
+        if (!remember()) { clear(error(1127, tr("Could not save this device on the PC."))); return true; }
+        if (!send({{"op", "pc-saved"}})) { clear(error(1128, tr("Could not confirm the save to the phone."))); return true; }
         transition(Phase::Receipt, "waitingForPhone", tr("Waiting for the phone to save the pairing…"));
         return true;
     }
     if (phase_ == Phase::Done && incoming_ && op == "pc-saved" && msg.size() == 1) {
-        if (!remember() || !send({{"op", "phone-saved"}})) return false;
+        if (!remember()) { clear(error(1129, tr("Could not save this device on the phone."))); return true; }
+        if (!send({{"op", "phone-saved"}})) { clear(error(1130, tr("Could not confirm the save to the PC."))); return true; }
         clear(tr("Device paired."), true, true);
         return true;
     }
@@ -327,19 +334,19 @@ bool LocalPairing::consume(const QJsonObject &msg) {
 bool LocalPairing::confirm(const QString &input) {
     if (phase_ != Phase::Enter) return false;
     if (input != expectedCode_) {
-        if (++attempts_ >= 3) clear(tr("Too many incorrect codes. Start a new request."));
-        else { message_ = tr("That code did not match. Check the phone."); emit changed(); }
+        if (++attempts_ >= 3) clear(error(1122, tr("Too many incorrect codes. Start a new request.")));
+        else { message_ = error(1123, tr("That code did not match. Check the phone.")); emit changed(); }
         return false;
     }
     expectedCode_.clear();
-    if (!send({{"op", "pc-confirmed"}})) { clear(tr("Could not confirm pairing on the phone.")); return false; }
+    if (!send({{"op", "pc-confirmed"}})) { clear(error(1124, tr("Could not confirm pairing on the phone."))); return false; }
     transition(Phase::Done, "waitingForPhone", tr("The code matched. Approve on the phone to finish."));
     return true;
 }
 
 bool LocalPairing::approvePhone() {
     if (phase_ != Phase::PhoneApprove || !incoming_) return false;
-    if (!send({{"op", "phone-approved"}})) { clear(tr("Could not confirm pairing on the PC.")); return false; }
+    if (!send({{"op", "phone-approved"}})) { clear(error(1125, tr("Could not confirm pairing on the PC."))); return false; }
     visibleCode_.clear();
     transition(Phase::Done, "waitingForPc", tr("Finishing pairing…"));
     return true;
@@ -371,7 +378,6 @@ void LocalPairing::clear(const QString &message, bool paired, bool graceful) {
             }
         } else { socket->abort(); socket->deleteLater(); }
     }
-    server_.close();
     phase_ = Phase::Idle;
     state_ = paired ? QStringLiteral("paired") : QStringLiteral("idle");
     message_ = message;
@@ -398,7 +404,11 @@ bool LocalPairing::forget(const QString &id) {
     if (!pairs_.contains(id)) return false;
     auto next = pairs_;
     next.remove(id);
-    if (!persist(next)) return false;
+    if (!persist(next)) {
+        message_ = error(1131, tr("Could not forget the paired device."));
+        emit changed();
+        return false;
+    }
     pairs_ = next;
     emit changed();
     return true;

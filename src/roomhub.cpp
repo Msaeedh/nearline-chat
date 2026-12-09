@@ -1,3 +1,4 @@
+#include "diagnostics.h"
 #include "conversationoverview.h"
 #include "roomhub.h"
 #include "privatehost.h"
@@ -11,6 +12,9 @@
 
 #include <algorithm>
 #include <utility>
+
+using DiagnosticCode = NearlineDiagnostics::Code;
+using NearlineDiagnostics::withCode;
 
 namespace {
 constexpr qsizetype maxRooms = 6;
@@ -155,7 +159,7 @@ bool RoomHub::joinLocalVerified(const QUrl &url, const QString &room, const QStr
     const auto base = normalizedBase(url);
     if (!PrivateHost::address(base, allowLoopbackHttp_) || !validInvite(room, token)
         || NearlineSecurity::inviteFingerprint(token).isEmpty()) {
-        setStatus(tr("Enter the secure local address, room ID and current invite key supplied by the host."));
+        setStatus(withCode(DiagnosticCode::LocalRoomInviteIncomplete, tr("Enter the secure local address, room ID and current invite key supplied by the host.")));
         return false;
     }
     const auto existing = std::find_if(rooms_.cbegin(), rooms_.cend(), [&](const Room &r) {
@@ -163,12 +167,12 @@ bool RoomHub::joinLocalVerified(const QUrl &url, const QString &room, const QStr
     });
     if (existing != rooms_.cend()) {
         if (existing->token != token) {
-            setStatus(tr("That invite key does not match your existing room."));
+            setStatus(withCode(DiagnosticCode::LocalRoomInviteKeyMismatch, tr("That invite key does not match your existing room.")));
             return false;
         }
         if (existing->client->state() != QStringLiteral("online")) {
             existing->client->refresh();
-            setStatus(tr("You already have this room, but its host is not reachable yet. Check the room list for status."));
+            setStatus(withCode(DiagnosticCode::SavedLocalRoomHostUnavailable, tr("You already have this room, but its host is not reachable yet. Check the room list for status.")));
             return false;
         }
         return activate(existing->id);
@@ -204,7 +208,7 @@ bool RoomHub::joinRemembering(const QUrl &url, const QString &room, const QStrin
                               const QString &name, const QString &storedId, const QString &title, bool verify) {
     const auto base = normalizedBase(url);
     if (base.isEmpty() || !validInvite(room, token)) {
-        setStatus(tr("Enter a valid server address, room ID, and invite key."));
+        setStatus(withCode(DiagnosticCode::RoomInviteIncomplete, tr("Enter a valid server address, room ID, and invite key.")));
         return false;
     }
     const auto previous = std::find_if(rooms_.begin(), rooms_.end(), [&](const Room &r) {
@@ -214,7 +218,7 @@ bool RoomHub::joinRemembering(const QUrl &url, const QString &room, const QStrin
         auto *client = previous->client;
         // Don't replace a live room or its chat history if the user enters a different key.
         if (previous->token != token && client->state() != QStringLiteral("rejected")) {
-            setStatus(tr("You already joined this room with another key. Leave it before using a new invite."));
+            setStatus(withCode(DiagnosticCode::RoomAlreadyJoinedWithOtherKey, tr("You already joined this room with another key. Leave it before using a new invite.")));
             return false;
         }
         const auto id = previous->id;
@@ -229,7 +233,7 @@ bool RoomHub::joinRemembering(const QUrl &url, const QString &room, const QStrin
         return true;
     }
     if (rooms_.size() >= maxRooms) {
-        setStatus(tr("You can be joined to six rooms at once. Leave one before adding another."));
+        setStatus(withCode(DiagnosticCode::RoomJoinLimitReached, tr("You can be joined to six rooms at once. Leave one before adding another.")));
         return false;
     }
     auto *client = new RelayClient(allowLoopbackHttp_, this);
@@ -254,14 +258,16 @@ bool RoomHub::joinRemembering(const QUrl &url, const QString &room, const QStrin
         if (pendingJoinId_ == id) {
             const auto state = client->state();
             if (state == QStringLiteral("online")) {
-                finishJoin(client->roomChatSupported(), tr("This server did not confirm a local room."));
+                finishJoin(client->roomChatSupported(), withCode(DiagnosticCode::LocalRoomNotConfirmed, tr("This server did not confirm a local room.")));
             } else if (state == QStringLiteral("rejected")) {
                 const auto notice = client->statusText();
-                finishJoin(false, notice.isEmpty() ? tr("The host did not accept this room or invite key.") : notice);
+                finishJoin(false, withCode(DiagnosticCode::LocalRoomInviteRejected,
+                    notice.isEmpty() ? tr("The host did not accept this room or invite key.") : notice));
             } else if (state == QStringLiteral("offline") || state == QStringLiteral("retrying")) {
                 const auto notice = client->statusText();
                 finishJoin(false, notice == RelayClient::tr("This local room no longer exists on that host.")
-                    ? notice : tr("Could not reach the local room host. Check that it is online and on the same network."));
+                    ? withCode(DiagnosticCode::LocalRoomRemoved, notice)
+                    : withCode(DiagnosticCode::LocalRoomHostUnreachable, tr("Could not reach the local room host. Check that it is online and on the same network.")));
             }
             return;
         }
@@ -308,7 +314,7 @@ bool RoomHub::joinRemembering(const QUrl &url, const QString &room, const QStrin
         emit joiningChanged();
         QTimer::singleShot(10000, this, [this, id] {
             if (pendingJoinId_ == id)
-                finishJoin(false, tr("The local host did not answer in time. Check the address and the host’s connection."));
+                finishJoin(false, withCode(DiagnosticCode::LocalRoomHostTimedOut, tr("The local host did not answer in time. Check the address and the host’s connection.")));
         });
     } else if (!restoring_) {
         activate(id);
@@ -508,11 +514,11 @@ bool RoomHub::create(const QUrl &url, const QString &name) {
     if (creating()) return false;
     const auto base = normalizedBase(url);
     if (base.isEmpty() || PrivateHost::address(base, allowLoopbackHttp_)) {
-        setStatus(tr("Enter the HTTPS address of a relay that supports room creation."));
+        setStatus(withCode(DiagnosticCode::RoomRelayAddressRequired, tr("Enter the HTTPS address of a relay that supports room creation.")));
         return false;
     }
     if (rooms_.size() >= maxRooms) {
-        setStatus(tr("You can be joined to six rooms at once. Leave one before creating another."));
+        setStatus(withCode(DiagnosticCode::RoomCreateLimitReached, tr("You can be joined to six rooms at once. Leave one before creating another.")));
         return false;
     }
 
@@ -571,34 +577,34 @@ void RoomHub::finishCreate(QNetworkReply *reply) {
     emit creatingChanged();
 
     if (responseOversize_ || raw.size() > maxReplyBytes) {
-        setStatus(tr("The relay returned an oversized room response."));
+        setStatus(withCode(DiagnosticCode::RoomRelayResponseOversize, tr("The relay returned an oversized room response.")));
         return;
     }
     if (http == 403 || http == 404 || http == 405 || http == 501) {
-        setStatus(tr("Room creation is unavailable on this relay. Ask the operator to enable it."));
+        setStatus(withCode(DiagnosticCode::RoomRelayCreationUnsupported, tr("Room creation is unavailable on this relay. Ask the operator to enable it.")));
         return;
     }
     if (http == 429 || http == 503) {
-        setStatus(tr("The relay has reached its room or request limit. Try again later."));
+        setStatus(withCode(DiagnosticCode::RoomRelayRateLimited, tr("The relay has reached its room or request limit. Try again later.")));
         return;
     }
     if (http >= 300 && http < 400) {
-        setStatus(tr("The relay redirected the request. Enter its final HTTPS address."));
+        setStatus(withCode(DiagnosticCode::RoomRelayRedirected, tr("The relay redirected the request. Enter its final HTTPS address.")));
         return;
     }
     if (error == QNetworkReply::SslHandshakeFailedError) {
-        setStatus(tr("The relay’s HTTPS certificate could not be verified."));
+        setStatus(withCode(DiagnosticCode::RoomRelayCertificateRejected, tr("The relay’s HTTPS certificate could not be verified.")));
         return;
     }
     if (error != QNetworkReply::NoError || (http != 200 && http != 201)) {
-        setStatus(tr("Could not create the room. Check the relay address and connection."));
+        setStatus(withCode(DiagnosticCode::RoomRelayCreateFailed, tr("Could not create the room. Check the relay address and connection.")));
         return;
     }
     const auto json = QJsonDocument::fromJson(raw).object();
     const auto room = json.value(QStringLiteral("room")).toString();
     const auto token = json.value(QStringLiteral("token")).toString();
     if (!validInvite(room, token)) {
-        setStatus(tr("The relay returned an invalid room invite."));
+        setStatus(withCode(DiagnosticCode::RoomRelayInviteInvalid, tr("The relay returned an invalid room invite.")));
         return;
     }
     // A user could join the last free local slot during the create request. Never
