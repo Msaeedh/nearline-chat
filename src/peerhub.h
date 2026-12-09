@@ -69,6 +69,8 @@ public:
     quint16 discoveryPort() const { return discovery_.localPort(); }
     QString localTransferIdentity() const { return id_; }
     void setLocalTransferPort(quint16 port);
+    void setDeviceSessionPort(quint16 port);
+    QVariantList deviceSessionRoutes() const;
     QPair<QHostAddress, quint16> localTransferRoute(const QString &peerId) const;
     bool localTransferPeer(const QString &peerId, const QHostAddress &source) const;
     QByteArray nearbyPinnedCertificate(const QString &peerId) const;
@@ -164,6 +166,7 @@ private:
         bool messageMutation = false;
         bool interactions = false;
         quint16 transferPort = 0;
+        quint16 deviceSessionPort = 0;
         QByteArray avatarHash, advertisedCertificate;
         QByteArray trustedAvatarHash, cachedAvatar, cachedAvatarHash;
         QString appVersion, verifiedPairingName, verifiedPairingType;
@@ -249,6 +252,7 @@ private:
     bool vpnDetected_ = false;
     int activeAttachments_ = 0;
     quint16 localTransferPort_ = 0;
+    quint16 deviceSessionPort_ = 0;
     quint64 sequence_ = 0;
     qsizetype attachmentHistoryBytes_ = 0;
     int activeInbound_ = 0;

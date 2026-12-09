@@ -40,7 +40,7 @@ endif()
 
 qt_add_executable(NearlineChat MANUAL_FINALIZATION src/main.cpp src/preferences.h src/attachments.cpp src/attachments.h
     src/accountclient.cpp src/accountclient.h
-    src/devicesessionwire.cpp src/devicesessionwire.h src/devicecontrol_windows.cpp src/devicecontrol_windows.h
+    src/devicesessionwire.cpp src/devicesessionwire.h src/devicecompanion.cpp src/devicecompanion.h src/devicecontrol_windows.cpp src/devicecontrol_windows.h
     src/voiceclient.cpp src/voiceclient.h src/microphoneaccess.cpp src/microphoneaccess.h src/notices.cpp src/notices.h src/invites.cpp src/invites.h
     src/devicehost.cpp src/devicehost.h src/thirdparty/qrcodegen/qrcodegen.cpp)
 target_link_libraries(NearlineChat PRIVATE nearline-network nearline-quirc Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2

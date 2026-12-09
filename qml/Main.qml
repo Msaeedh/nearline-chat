@@ -3054,6 +3054,11 @@ ApplicationWindow {
                         onClicked: { mainNavigation.close(); win.openLocalDownloads() }
                     }
                     DrawerAction {
+                        visible: deviceCompanion.supported
+                        text: qsTr("Device Connections")
+                        onClicked: { mainNavigation.close(); deviceConnections.open() }
+                    }
+                    DrawerAction {
                         objectName: "drawerSettingsButton"
                         text: qsTr("Settings")
                         onClicked: { mainNavigation.close(); win.showSettings(0) }
@@ -3072,6 +3077,7 @@ ApplicationWindow {
         desktopDock: win.compact ? null : (win.roomWorkspaceVisible ? roomWorkspace : directConversationPane)
         account: accountClient
     }
+    DeviceConnections { id: deviceConnections; app: win; bridge: deviceCompanion }
     SettingsSheet {
         id: settings
         appWindow: win

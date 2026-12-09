@@ -204,8 +204,24 @@ public final class NearlineActivity extends QtActivity {
         super.onNewIntent(intent);
     }
 
+    public static boolean requestDeviceScreen(long id) {
+        final NearlineActivity activity = resumed.get();
+        if (activity == null || activity.isFinishing()) return false;
+        activity.runOnUiThread(() -> NearlineProjection.request(activity, id));
+        return true;
+    }
+
+    public static byte[] readDeviceScreen(long id) {
+        return NearlineProjection.takeFrame(application, id);
+    }
+
+    public static void stopDeviceScreen(long id) {
+        NearlineProjection.stop(application, id);
+    }
+
     @Override
     public void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (NearlineProjection.handleResult(this, requestCode, resultCode, data)) return;
         if (requestCode == SAVE_FILE_REQUEST_CODE) {
             if (ownsSavePicker) {
                 Uri uri = resultCode == Activity.RESULT_OK && data != null ? data.getData() : null;

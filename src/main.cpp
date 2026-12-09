@@ -1,3 +1,4 @@
+#include "devicecompanion.h"
 #include "accountclient.h"
 #include "accountbackup.h"
 #include "attachments.h"
@@ -435,6 +436,8 @@ int main(int argc, char **argv) {
     };
     QObject::connect(&quitNearlineAction, &QAction::triggered, &app, quitNearline);
     PreferencesTranslator translator;
+    DeviceCompanion companion(&accountClient, &mesh);
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &companion, &DeviceCompanion::disable);
     QQmlApplicationEngine engine;
     bool persianInstalled = false;
     const auto applyLanguage = [&] {
@@ -450,6 +453,7 @@ int main(int argc, char **argv) {
     };
     QObject::connect(&preferences, &Preferences::languageChanged, &engine, applyLanguage);
     applyLanguage();
+    engine.rootContext()->setContextProperty(QStringLiteral("deviceCompanion"), &companion);
     engine.rootContext()->setContextProperty(QStringLiteral("quitNearlineAction"), &quitNearlineAction);
     engine.rootContext()->setContextProperty(QStringLiteral("lanMesh"), &mesh);
     engine.rootContext()->setContextProperty(QStringLiteral("localTransfers"), &localTransfers);

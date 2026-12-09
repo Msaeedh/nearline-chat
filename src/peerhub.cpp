@@ -438,6 +438,25 @@ void PeerHub::setLocalTransferPort(quint16 port) {
     localTransferPort_ = port;
     broadcast();
 }
+void PeerHub::setDeviceSessionPort(quint16 port) {
+    if (deviceSessionPort_ == port) return;
+    deviceSessionPort_ = port;
+    broadcast();
+}
+
+QVariantList PeerHub::deviceSessionRoutes() const {
+    QVariantList result;
+    if (!active_) return result;
+    for (const auto &peer : peers_) {
+        if (!peer.online || peer.securityConflict || !peer.deviceSessionPort
+                || !localAddress(peer.address) || !PrivateHost::allowed(peer.address)
+                || peer.advertisedCertificate.size() != 32) continue;
+        result.push_back(QVariantMap{{"address", peer.address.toString()},
+            {"port", peer.deviceSessionPort}, {"fingerprint", peer.advertisedCertificate}});
+    }
+    return result;
+}
+
 QPair<QHostAddress, quint16> PeerHub::localTransferRoute(const QString &peerId) const {
     const auto it = peers_.constFind(peerId);
     if (!active_ || it == peers_.cend() || !it->online || it->securityConflict
@@ -805,12 +824,18 @@ QString PeerHub::pairingDeviceType() const {
 }
 
 QJsonObject PeerHub::discoveryAnnouncement() const {
-    return {{"protocol", kProtocol}, {"id", id_}, {"name", displayName_}, {"port", server_.serverPort()},
+    QJsonObject announcement{{"protocol", kProtocol}, {"id", id_}, {"name", displayName_}, {"port", server_.serverPort()},
         {"deviceType", pairingDeviceType()}, {"nearbyPairing", true},
         {"attachments", true}, {"largeFiles", true}, {"fileStreamPort", localTransferPort_},
         {"interactions", kInteractionProtocolVersion}, {"messageMutation", true}, {"probeToken", probeToken_}, {"sessionAcks", true},
         {"avatarVersion", QString::fromLatin1(sharedAvatarHash_)},
         {"tlsCertificate", QString::fromLatin1(NearlineSecurity::deviceFingerprint().toHex())}};
+    if (deviceSessionPort_) {
+        announcement.insert("deviceSessionPort", deviceSessionPort_);
+        if (QJsonDocument(announcement).toJson(QJsonDocument::Compact).size() > kMaxDiscovery)
+            announcement.remove("deviceSessionPort");
+    }
+    return announcement;
 }
 QByteArray PeerHub::discoveryStamp() const {
     return QJsonDocument(discoveryAnnouncement()).toJson(QJsonDocument::Compact);
@@ -976,13 +1001,15 @@ bool PeerHub::observePeer(const QJsonObject &json, const QHostAddress &sender,
     const bool preferSender = becameOnline || sessionChanged || found->address.isNull() || found->address == sender;
     const int advertised = json.value("fileStreamPort").toInt();
     const quint16 transferPort = advertised > 0 && advertised <= 65535 ? quint16(advertised) : 0;
+    const int sessionPort = json.value("deviceSessionPort").toInt();
+    const quint16 deviceSessionPort = sessionPort > 0 && sessionPort <= 65535 ? quint16(sessionPort) : 0;
     const auto announcedPhoto = validAvatarDigest(json.value("avatarVersion"));
     const bool interactions = json.value("interactions").toInt() == kInteractionProtocolVersion;
     const bool mutation = json.value("messageMutation").toBool() && interactions;
     const auto type = validDeviceType(json.value("deviceType"));
     const bool changed = found->securityConflict || found->deviceType != type || (preferSender && found->address != sender)
         || found->avatarHash != announcedPhoto || becameOnline || found->name != name
-        || found->transferPort != transferPort || found->interactions != interactions
+        || found->transferPort != transferPort || found->deviceSessionPort != deviceSessionPort || found->interactions != interactions
         || found->messageMutation != mutation || endpointChanged;
     found->name = name;
     found->deviceType = type;
@@ -998,6 +1025,7 @@ bool PeerHub::observePeer(const QJsonObject &json, const QHostAddress &sender,
     found->interactions = interactions;
     found->messageMutation = mutation;
     found->transferPort = transferPort;
+    found->deviceSessionPort = deviceSessionPort;
     found->avatarHash = announcedPhoto;
     if (trustedRoute) {
         found->online = true;
