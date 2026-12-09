@@ -1,0 +1,263 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Dialogs as NativeDialogs
+import QtQuick.Layouts
+
+ColumnLayout {
+    id: browser
+    objectName: "linkedStorageBrowser"
+
+    required property var app
+    required property var bridge
+
+    // The parent shows this component only during an approved storage session.
+    // The bridge clears its live rows on disconnect and authorizes every action.
+    readonly property string location: bridge.storageLocation || ""
+    readonly property bool busy: bridge.storageBusy
+    property string dialogLocation: ""
+    property string pendingRemoval: ""
+    spacing: 7
+
+    function stillHere() {
+        return visible && !busy && dialogLocation === location
+    }
+
+    function existing(name, directory) {
+        const rows = bridge.storageRows || []
+        return rows.some(row => row.name === name && Boolean(row.directory) === directory)
+    }
+
+    function dismissTransientControls() {
+        uploadDialog.close()
+        createDialog.close()
+        removeDialog.close()
+        folderName.clear()
+        pendingRemoval = ""
+        dialogLocation = ""
+    }
+
+    function formatSize(size) {
+        if (!isFinite(size) || size < 0) return ""
+        if (size < 1024) return qsTr("%1 B").arg(size)
+        if (size < 1048576) return qsTr("%1 KB").arg((size / 1024).toFixed(1))
+        if (size < 1073741824) return qsTr("%1 MB").arg((size / 1048576).toFixed(1))
+        return qsTr("%1 GB").arg((size / 1073741824).toFixed(1))
+    }
+
+    onVisibleChanged: if (!visible) dismissTransientControls()
+    onLocationChanged: if (dialogLocation !== location) dismissTransientControls()
+
+    component StorageButton: NLButton {
+        base: browser.app.raised
+        ink: browser.app.ink
+        stroke: browser.app.divider
+        focusColor: browser.app.accent
+    }
+
+    Label {
+        Layout.fillWidth: true
+        text: qsTr("Linked device folder")
+        color: browser.app.ink
+        font.bold: true
+        font.pixelSize: 16
+    }
+
+    Label {
+        Layout.fillWidth: true
+        text: browser.location || qsTr("Approved folder")
+        color: browser.app.hint
+        textFormat: Text.PlainText
+        wrapMode: Text.WrapAnywhere
+        maximumLineCount: 2
+        elide: Text.ElideRight
+    }
+
+    Flow {
+        Layout.fillWidth: true
+        spacing: 4
+
+        StorageButton {
+            text: "‹"
+            Accessible.name: qsTr("Parent folder")
+            enabled: !browser.busy && browser.bridge.storageCanGoBack
+            onClicked: browser.bridge.storageBack()
+        }
+        StorageButton {
+            text: "↻"
+            Accessible.name: qsTr("Refresh folder")
+            enabled: !browser.busy
+            onClicked: browser.bridge.storageRefresh()
+        }
+        StorageButton {
+            text: qsTr("Upload")
+            enabled: !browser.busy
+            onClicked: {
+                browser.dialogLocation = browser.location
+                uploadDialog.open()
+            }
+        }
+        StorageButton {
+            text: qsTr("New folder")
+            enabled: !browser.busy
+            onClicked: {
+                browser.dialogLocation = browser.location
+                folderName.clear()
+                createDialog.open()
+            }
+        }
+    }
+
+    ListView {
+        id: list
+        objectName: "linkedStorageList"
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        Layout.minimumHeight: 76
+        spacing: 4
+        clip: true
+        model: browser.visible ? browser.bridge.storageRows : []
+        ScrollBar.vertical: ScrollBar {}
+
+        Label {
+            anchors.centerIn: parent
+            visible: browser.busy || list.count === 0
+            text: browser.busy ? qsTr("Working…") : qsTr("No items to show.")
+            color: browser.app.hint
+        }
+
+        delegate: Rectangle {
+            id: item
+            required property var modelData
+            readonly property string name: String(modelData.name || "")
+            readonly property bool directory: Boolean(modelData.directory)
+            width: list.width - 9
+            height: controls.implicitHeight + 8
+            radius: 8
+            color: browser.app.sidebar
+            border.color: browser.app.divider
+
+            RowLayout {
+                id: controls
+                anchors.fill: parent
+                anchors.margins: 4
+                spacing: 4
+
+                StorageButton {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    enabled: !browser.busy && item.name.length > 0
+                    text: item.directory ? qsTr("Folder: %1").arg(item.name)
+                        : qsTr("%1 · %2").arg(item.name).arg(browser.formatSize(Number(item.modelData.size)))
+                    Accessible.name: item.directory ? qsTr("Open folder %1").arg(item.name)
+                        : qsTr("Download %1").arg(item.name)
+                    onClicked: {
+                        if (item.directory) browser.bridge.storageEnter(item.name)
+                        else browser.bridge.storageDownload(item.name)
+                    }
+                }
+                StorageButton {
+                    text: "×"
+                    enabled: !browser.busy && item.name.length > 0
+                    Accessible.name: qsTr("Delete %1").arg(item.name)
+                    onClicked: {
+                        browser.dialogLocation = browser.location
+                        browser.pendingRemoval = item.name
+                        removeDialog.directory = item.directory
+                        removeDialog.open()
+                    }
+                }
+            }
+        }
+    }
+
+    NativeDialogs.FileDialog {
+        id: uploadDialog
+        title: qsTr("Choose a file to upload")
+        fileMode: NativeDialogs.FileDialog.OpenFile
+        onAccepted: if (browser.stillHere() && String(selectedFile).length > 0)
+            browser.bridge.storageUpload(selectedFile)
+    }
+
+    Dialog {
+        id: createDialog
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(parent.width - 24, 420)
+        modal: true
+        title: qsTr("New folder")
+        palette.window: browser.app.sidebar
+        palette.windowText: browser.app.ink
+        palette.base: browser.app.raised
+        palette.text: browser.app.ink
+        palette.button: browser.app.raised
+        palette.buttonText: browser.app.ink
+        palette.highlight: browser.app.accent
+        onOpened: folderName.forceActiveFocus()
+
+        contentItem: ColumnLayout {
+            TextField {
+                id: folderName
+                Layout.fillWidth: true
+                placeholderText: qsTr("Folder name")
+                Accessible.name: placeholderText
+                maximumLength: 255
+                onAccepted: if (createButton.enabled) createButton.clicked()
+            }
+            RowLayout {
+                StorageButton {
+                    text: qsTr("Cancel")
+                    onClicked: createDialog.close()
+                }
+                StorageButton {
+                    id: createButton
+                    text: qsTr("Create")
+                    enabled: browser.stillHere() && folderName.text.trim().length > 0
+                    onClicked: {
+                        browser.bridge.storageCreateFolder(folderName.text.trim())
+                        createDialog.close()
+                    }
+                }
+            }
+        }
+    }
+
+    Dialog {
+        id: removeDialog
+        property bool directory: false
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(parent.width - 24, 420)
+        modal: true
+        title: qsTr("Delete from linked device?")
+        palette.window: browser.app.sidebar
+        palette.windowText: browser.app.ink
+        palette.button: browser.app.raised
+        palette.buttonText: browser.app.ink
+        palette.highlight: browser.app.accent
+
+        contentItem: ColumnLayout {
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Delete “%1” from the other device?").arg(browser.pendingRemoval)
+                textFormat: Text.PlainText
+                wrapMode: Text.WrapAnywhere
+                color: browser.app.ink
+            }
+            RowLayout {
+                StorageButton {
+                    text: qsTr("Cancel")
+                    onClicked: removeDialog.close()
+                }
+                StorageButton {
+                    text: qsTr("Delete")
+                    enabled: browser.stillHere() && browser.existing(browser.pendingRemoval, removeDialog.directory)
+                    onClicked: {
+                        browser.bridge.storageRemove(browser.pendingRemoval)
+                        removeDialog.close()
+                    }
+                }
+            }
+        }
+    }
+}

@@ -19,6 +19,11 @@ This is a release gate, not a feature announcement. Keep issue #8 open and do no
 6. Storage has one permission (read/write or none) over areas allowed by the local OS. On loss of access clear the remote browser, previews, listings, and incomplete files. Explicitly saved files are ordinary local copies. Test permissions before and after revocation, nested paths and link handling, overwrites, and interrupted transfers.
 7. Show lock status only while known, and exercise the OS's authorized remote Lock action separately. Wake-on-LAN must not unlock or start sharing.
 
+## Wake-on-LAN and PC lock
+
+- Set up Wake-on-LAN from the controller while the paired Windows PC is awake and connected over Ethernet. Approve sharing that wired adapter on the PC. The address is stored on the controller, scoped to the linked account and devices; it is not broadcast in Nearby discovery. The controller must be on the recorded local subnet and still have a current account roster. Wi-Fi waking, VPN waking, and a powered-off PC without hardware/firmware wake support are not promised. A sent request is not proof of wake; Forget wake setup removes the saved entry from the controller.
+- Request PC lock in Device Connections. Windows must approve locally; success requires Windows to report its locked state. No access is given to the login screen and no unlock path is provided. Try denial, expiration, repeated approval, and disconnect without actually locking an unattended user machine.
+
 ## Phone touchpad
 
 With a linked Android phone and Windows PC on the same local network, open Device Connections on the PC and enable requests. Select **Touchpad** for the PC on the phone and approve it on the PC. In a normal Windows document or browser, verify finger movement, tap/left click, held finger/right click, and two-finger scroll. Releasing a second finger must not click or move the pointer. Confirm the session cannot share a screen, type, or read files; deny an offer and repeat with PC lock, phone backgrounding, unlink, Stop, and Wi-Fi loss. After any stop, a fresh PC approval is required.

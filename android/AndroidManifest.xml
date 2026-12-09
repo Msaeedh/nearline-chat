@@ -96,6 +96,10 @@
             <meta-data android:name="android.accessibilityservice"
                        android:resource="@xml/nearline_approved_input" />
         </service>
+        <service android:name="com.saeed.nearlinechat.NearlinePlaybackCapture"
+                 android:exported="false"
+                 android:foregroundServiceType="mediaProjection"
+                 android:stopWithTask="true" />
         <service android:name="com.saeed.nearlinechat.NearlineProjection"
                  android:exported="false"
                  android:foregroundServiceType="mediaProjection"

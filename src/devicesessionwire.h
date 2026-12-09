@@ -27,13 +27,28 @@ public:
     bool connectToDevice(const QHostAddress &address, quint16 port, const QByteArray &peerPin, quint32 caps);
     bool approveLocally(quint32 capabilities);
     bool sendInput(quint32 capability, const QJsonObject &arguments);
+    bool sendWakeSetup(const QJsonObject &endpoint);
+    QHostAddress localEndpoint() const;
+    QHostAddress peerEndpoint() const;
+    QByteArray peerFingerprint() const { return peerPin_; }
+    bool sendLockResult(bool confirmed);
+    bool sendStorageRequest(const QJsonObject &request);
+    bool sendStorageReply(const QJsonObject &reply);
+    bool sendClipboardText(const QString &text);
+    bool sendPlayback(const QByteArray &pcm, int rate, int channels);
     bool sendFrame(const QByteArray &jpeg);
     void stop();
 signals:
     void incomingOffer(const QString &verifiedDeviceId, quint32 capabilities);
     void sessionStarted(quint32 granted, bool producing);
     void inputReceived(quint32 capability, const QJsonObject &arguments);
+    void storageRequestReceived(const QJsonObject &request);
+    void storageReplyReceived(const QJsonObject &reply);
+    void clipboardTextReceived(const QString &text);
+    void playbackReceived(const QByteArray &pcm, int rate, int channels);
     void frameReceived(const QByteArray &jpeg);
+    void wakeSetupReceived(const QJsonObject &endpoint);
+    void lockResultReceived(bool confirmed);
     void sessionStopped();
 private:
     using Policy = NearlineDeviceSession::Policy;

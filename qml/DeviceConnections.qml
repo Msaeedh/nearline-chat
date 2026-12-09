@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Dialogs
 
 Popup {
     id: devicePanel
@@ -66,6 +67,14 @@ Popup {
             }
         }
 
+        CheckBox {
+            Layout.fillWidth: true
+            visible: devicePanel.bridge.state === "idle" || devicePanel.bridge.state === "offer"
+            text: qsTr("Sync text clipboard during approved PC control")
+            checked: devicePanel.bridge.clipboardEnabled
+            onToggled: devicePanel.bridge.clipboardEnabled = checked
+        }
+
         ListView {
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -117,6 +126,50 @@ Popup {
                             onClicked: devicePanel.bridge.startTouchpad(connectionRow.modelData.device_id)
                         }
                     }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: connectionRow.modelData.device_type === "pc"
+                        NLButton {
+                            text: connectionRow.modelData.wakeConfigured ? qsTr("Wake PC") : qsTr("Set up Wake-on-LAN")
+                            enabled: connectionRow.modelData.wakeConfigured || connectionRow.modelData.localSessionAvailable
+                            base: devicePanel.app.raised; ink: devicePanel.app.ink
+                            stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
+                            onClicked: {
+                                if (connectionRow.modelData.wakeConfigured)
+                                    devicePanel.bridge.wakePc(connectionRow.modelData.device_id)
+                                else devicePanel.bridge.configureWake(connectionRow.modelData.device_id)
+                            }
+                        }
+                        NLButton {
+                            visible: connectionRow.modelData.wakeConfigured
+                            text: qsTr("Forget wake setup")
+                            base: devicePanel.app.raised; ink: devicePanel.app.ink
+                            stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
+                            onClicked: devicePanel.bridge.forgetWake(connectionRow.modelData.device_id)
+                        }
+                    }
+                    NLButton {
+                        text: qsTr("Browse approved folder")
+                        enabled: connectionRow.modelData.localSessionAvailable
+                        base: devicePanel.app.raised; ink: devicePanel.app.ink
+                        stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
+                        onClicked: devicePanel.bridge.requestStorage(connectionRow.modelData.device_id)
+                    }
+                    NLButton {
+                        text: qsTr("Listen to playback audio")
+                        enabled: connectionRow.modelData.localSessionAvailable
+                        base: devicePanel.app.raised; ink: devicePanel.app.ink
+                        stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
+                        onClicked: devicePanel.bridge.requestAudio(connectionRow.modelData.device_id)
+                    }
+                    NLButton {
+                        text: qsTr("Request PC lock")
+                        visible: connectionRow.modelData.device_type === "pc"
+                        enabled: connectionRow.modelData.localSessionAvailable
+                        base: devicePanel.app.raised; ink: devicePanel.app.ink
+                        stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
+                        onClicked: devicePanel.bridge.requestLock(connectionRow.modelData.device_id)
+                    }
                 }
             }
         }
@@ -124,11 +177,42 @@ Popup {
         RowLayout {
             visible: devicePanel.bridge.state === "offer"
             NLButton {
-                visible: !devicePanel.bridge.requestedPointer
+                visible: !devicePanel.bridge.requestedPointer && !devicePanel.bridge.requestedLock && !devicePanel.bridge.requestedWakeSetup && !devicePanel.bridge.requestedAudio && !devicePanel.bridge.requestedStorage
                 text: qsTr("Share screen only")
                 base: devicePanel.app.raised; ink: devicePanel.app.ink
                 stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
                 onClicked: devicePanel.bridge.approve(false)
+            }
+            NLButton {
+                text: qsTr("Choose folder and allow read/write")
+                visible: devicePanel.bridge.requestedStorage
+                base: devicePanel.app.raised; ink: devicePanel.app.ink
+                stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
+                onClicked: {
+                    devicePanel.bridge.approve(true)
+                    if (devicePanel.bridge.state === "chooseStorageFolder") storageFolder.open()
+                }
+            }
+            NLButton {
+                text: qsTr("Share playback audio")
+                visible: devicePanel.bridge.requestedAudio
+                base: devicePanel.app.raised; ink: devicePanel.app.ink
+                stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
+                onClicked: devicePanel.bridge.approve(true)
+            }
+            NLButton {
+                text: qsTr("Allow Wake-on-LAN setup")
+                visible: Qt.platform.os === "windows" && devicePanel.bridge.requestedWakeSetup
+                base: devicePanel.app.raised; ink: devicePanel.app.ink
+                stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
+                onClicked: devicePanel.bridge.approve(true)
+            }
+            NLButton {
+                text: qsTr("Lock this PC now")
+                visible: Qt.platform.os === "windows" && devicePanel.bridge.requestedLock
+                base: devicePanel.app.raised; ink: devicePanel.app.ink
+                stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
+                onClicked: devicePanel.bridge.approve(true)
             }
             NLButton {
                 text: qsTr("Allow touchpad")
@@ -162,6 +246,19 @@ Popup {
             color: devicePanel.app.hint
         }
 
+        LinkedStorageBrowser {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: devicePanel.bridge.state === "storageBrowsing"
+            app: devicePanel.app
+            bridge: devicePanel.bridge
+        }
+        FolderDialog {
+            id: storageFolder
+            title: qsTr("Choose a private subfolder to share for this session")
+            onAccepted: devicePanel.bridge.approveStorageFolder(selectedFolder)
+            onRejected: devicePanel.bridge.stop()
+        }
         Loader {
             Layout.fillWidth: true
             Layout.fillHeight: true

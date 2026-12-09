@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(NearlineChat VERSION 1.5.1 LANGUAGES CXX)
+project(NearlineChat VERSION 1.6.0 LANGUAGES CXX)
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network Multimedia QuickDialogs2)
 qt_standard_project_setup(REQUIRES 6.8)
@@ -41,6 +41,8 @@ endif()
 qt_add_executable(NearlineChat MANUAL_FINALIZATION src/main.cpp src/preferences.h src/attachments.cpp src/attachments.h
     src/accountclient.cpp src/accountclient.h
     src/devicesessionwire.cpp src/devicesessionwire.h src/devicecompanion.cpp src/devicecompanion.h src/devicecontrol_windows.cpp src/devicecontrol_windows.h src/taskstore.cpp src/taskstore.h
+    src/playbackcapture_windows.cpp src/playbackcapture_windows.h
+    src/linkedstoragehost.cpp src/linkedstoragehost.h
     src/voiceclient.cpp src/voiceclient.h src/microphoneaccess.cpp src/microphoneaccess.h src/notices.cpp src/notices.h src/invites.cpp src/invites.h
     src/devicehost.cpp src/devicehost.h src/thirdparty/qrcodegen/qrcodegen.cpp)
 target_link_libraries(NearlineChat PRIVATE nearline-network nearline-quirc Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2
@@ -49,7 +51,8 @@ target_compile_definitions(NearlineChat PRIVATE NEARLINE_APP_VERSION="${PROJECT_
 set_target_properties(NearlineChat PROPERTIES WIN32_EXECUTABLE ON MACOSX_BUNDLE ON)
 if(WIN32)
     find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets)
-    target_link_libraries(NearlineChat PRIVATE Qt6::Widgets User32 Wtsapi32)
+    target_link_libraries(NearlineChat PRIVATE Qt6::Widgets User32 Wtsapi32 Ole32 Advapi32 Shell32 Uuid)
+    target_sources(NearlineChat PRIVATE src/linkedstorage_windows.cpp src/linkedstorage_windows.h)
     enable_language(RC)
     configure_file(packaging/windows/nearline.rc.in nearline.rc @ONLY)
     target_sources(NearlineChat PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/nearline.rc")

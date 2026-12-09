@@ -180,6 +180,7 @@ public final class NearlineActivity extends QtActivity {
     @Override
     public void onDestroy() {
         resumed.compareAndSet(this, null);
+        if (ownedLinkedStorage != 0) stopDeviceStorage(ownedLinkedStorage);
         if (microphoneRequest != 0) {
             final long request = microphoneRequest;
             microphoneRequest = 0;
@@ -246,8 +247,129 @@ public final class NearlineActivity extends QtActivity {
         }
     }
 
+    private static final int PLAYBACK_PERMISSION_REQUEST_CODE = 0x6f03;
+    private static final Object PLAYBACK_REQUEST_LOCK = new Object();
+    private static long pendingPlayback;
+
+    public static boolean requestDevicePlayback(long id) {
+        final NearlineActivity activity = resumed.get();
+        if (activity == null || activity.isFinishing() || Build.VERSION.SDK_INT < 29) return false;
+        synchronized (PLAYBACK_REQUEST_LOCK) {
+            if (pendingPlayback != 0) return false;
+            pendingPlayback = id;
+        }
+        activity.runOnUiThread(() -> {
+            synchronized (PLAYBACK_REQUEST_LOCK) {
+                if (pendingPlayback != id) return;
+                if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    pendingPlayback = 0;
+                    NearlinePlaybackCapture.request(activity, id);
+                } else {
+                    try {
+                        activity.requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, PLAYBACK_PERMISSION_REQUEST_CODE);
+                    } catch (RuntimeException error) { pendingPlayback = 0; }
+                }
+            }
+        });
+        return true;
+    }
+
+    public static boolean playbackRequestPending(long id) {
+        synchronized (PLAYBACK_REQUEST_LOCK) { return pendingPlayback == id; }
+    }
+
+    public static byte[] readDevicePlayback(long id) {
+        return NearlinePlaybackCapture.read(application, id);
+    }
+
+    public static void stopDevicePlayback(long id) {
+        synchronized (PLAYBACK_REQUEST_LOCK) {
+            if (pendingPlayback == id) pendingPlayback = 0;
+            NearlinePlaybackCapture.stop(application, id);
+        }
+    }
+
+    private static final Object LINKED_STORAGE_REQUEST_LOCK = new Object();
+    private static long queuedLinkedStorage;
+    private long ownedLinkedStorage;
+
+    /** Only after local consent for this authenticated session; true means queued, not granted. */
+    public static boolean requestDeviceStorage(long id) {
+        final NearlineActivity foreground = resumed.get();
+        if (id <= 0 || foreground == null || foreground.isFinishing() || foreground.isDestroyed()) return false;
+        synchronized (LINKED_STORAGE_REQUEST_LOCK) {
+            if (queuedLinkedStorage != 0) return false;
+            queuedLinkedStorage = id;
+        }
+        foreground.runOnUiThread(() -> {
+            synchronized (LINKED_STORAGE_REQUEST_LOCK) {
+                if (queuedLinkedStorage != id) return;
+                queuedLinkedStorage = 0;
+                if (resumed.get() == foreground && !foreground.isDestroyed()
+                        && NearlineLinkedStorage.request(foreground, id)) foreground.ownedLinkedStorage = id;
+            }
+        });
+        return true;
+    }
+
+    /** 0 absent/ended; 1 queued or picker pending; 2 active with ephemeral read/write access. */
+    public static int deviceStorageState(long id) {
+        synchronized (LINKED_STORAGE_REQUEST_LOCK) {
+            if (id > 0 && queuedLinkedStorage == id) return 1;
+            return NearlineLinkedStorage.state(id);
+        }
+    }
+
+    public static void stopDeviceStorage(long id) {
+        synchronized (LINKED_STORAGE_REQUEST_LOCK) {
+            if (queuedLinkedStorage == id) queuedLinkedStorage = 0;
+            NearlineLinkedStorage.revoke(id);
+        }
+    }
+
+    // These can block on user-selected document providers; call only from dedicated I/O workers.
+    private static boolean storageWorkerThread() {
+        return android.os.Looper.myLooper() != android.os.Looper.getMainLooper();
+    }
+
+    public static byte[] listDeviceStorage(long id, String folder, int offset) {
+        return storageWorkerThread() ? NearlineLinkedStorage.list(id, folder, offset) : null;
+    }
+
+    public static String createDeviceStorage(long id, String folder, String name, boolean directory) {
+        return storageWorkerThread() ? NearlineLinkedStorage.create(id, folder, name, directory) : null;
+    }
+
+    public static String renameDeviceStorage(long id, String handle, String name) {
+        return storageWorkerThread() ? NearlineLinkedStorage.rename(id, handle, name) : null;
+    }
+
+    public static boolean deleteDeviceStorage(long id, String handle) {
+        return storageWorkerThread() && NearlineLinkedStorage.delete(id, handle);
+    }
+
+    public static boolean openDeviceStorageTransfer(long id, String handle, boolean write) {
+        return storageWorkerThread() && NearlineLinkedStorage.openTransfer(id, handle, write);
+    }
+
+    public static byte[] readDeviceStorageChunk(long id) {
+        return storageWorkerThread() ? NearlineLinkedStorage.readChunk(id) : null;
+    }
+
+    public static boolean writeDeviceStorageChunk(long id, byte[] bytes) {
+        return storageWorkerThread() && NearlineLinkedStorage.writeChunk(id, bytes);
+    }
+
+    public static boolean endDeviceStorageTransfer(long id) {
+        return storageWorkerThread() && NearlineLinkedStorage.endTransfer(id);
+    }
+
     @Override
     public void onActivityResult(int requestCode, int resultCode, Intent data) {
+        synchronized (LINKED_STORAGE_REQUEST_LOCK) {
+            if (NearlineLinkedStorage.handleResult(this, requestCode, resultCode, data)) return;
+        }
+        if (NearlinePlaybackCapture.handleResult(this, requestCode, resultCode, data)) return;
         if (NearlineProjection.handleResult(this, requestCode, resultCode, data)) return;
         if (requestCode == SAVE_FILE_REQUEST_CODE) {
             if (ownsSavePicker) {
@@ -529,6 +651,25 @@ public final class NearlineActivity extends QtActivity {
 
     @Override
     public void onRequestPermissionsResult(int code, String[] permissions, int[] grants) {
+        if (code == PLAYBACK_PERMISSION_REQUEST_CODE) {
+            synchronized (PLAYBACK_REQUEST_LOCK) {
+                final long id = pendingPlayback;
+                if (id == 0) return;
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    pendingPlayback = 0;
+                    return;
+                }
+                // Restore foreground focus after Android dismisses its permission dialog.
+                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                    synchronized (PLAYBACK_REQUEST_LOCK) {
+                        if (pendingPlayback != id) return;
+                        pendingPlayback = 0;
+                        if (!isFinishing() && !isDestroyed()) NearlinePlaybackCapture.request(this, id);
+                    }
+                }, 300);
+            }
+            return;
+        }
         if (code != MICROPHONE_REQUEST_CODE) {
             super.onRequestPermissionsResult(code, permissions, grants);
             return;

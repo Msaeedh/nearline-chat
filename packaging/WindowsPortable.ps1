@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory = $true)][ValidatePattern('^[0-9A-Za-z][0-9A-Za-z.-]*$')][string]$Version,
     [string]$OutputDirectory,
-    [switch]$SkipLaunchCheck
+    [switch]$SkipLaunchCheck,
+    [switch]$SkipRegressionChecks
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -23,22 +24,25 @@ if (Test-Path $stage) { throw 'Use a fresh build directory or remove the previou
 $opensslCommand = Join-Path $sslBin 'openssl.exe'
 $accountTestOptions = @()
 if (Test-Path $opensslCommand) { $accountTestOptions += "-DNEARLINE_OPENSSL_COMMAND=$opensslCommand" }
-& cmake -S $root -B $build -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_PREFIX_PATH=$qt" "-DOPENSSL_ROOT_DIR=$ssl" -DOPENSSL_USE_STATIC_LIBS=OFF -DBUILD_TESTING=ON @accountTestOptions
+$configureTests = if ($SkipRegressionChecks) { 'OFF' } else { 'ON' }
+& cmake -S $root -B $build -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_PREFIX_PATH=$qt" "-DOPENSSL_ROOT_DIR=$ssl" -DOPENSSL_USE_STATIC_LIBS=OFF "-DBUILD_TESTING=$configureTests" @accountTestOptions
 if ($LASTEXITCODE) { throw 'Configure failed' }
 # Build the app and every configured test target, so additions are never omitted.
 & cmake --build $build --config Release --parallel
 if ($LASTEXITCODE) { throw 'Build failed' }
-$testPath = $env:PATH
-$testStderr = $env:QT_FORCE_STDERR_LOGGING
-try {
-    $env:PATH = "$(Join-Path $qt 'bin');$sslBin;$testPath"
-    $env:QT_FORCE_STDERR_LOGGING = '1'
-    # Run every configured Nearline test, including new acceptance tests.
-    & ctest --test-dir $build -C Release --output-on-failure --no-tests=error -R '^nearline-'
-    if ($LASTEXITCODE) { throw 'One or more Nearline regression checks failed' }
-} finally {
-    $env:PATH = $testPath
-    $env:QT_FORCE_STDERR_LOGGING = $testStderr
+if (-not $SkipRegressionChecks) {
+    $testPath = $env:PATH
+    $testStderr = $env:QT_FORCE_STDERR_LOGGING
+    try {
+        $env:PATH = "$(Join-Path $qt 'bin');$sslBin;$testPath"
+        $env:QT_FORCE_STDERR_LOGGING = '1'
+        # Run every configured Nearline test, including new acceptance tests.
+        & ctest --test-dir $build -C Release --output-on-failure --no-tests=error -R '^nearline-'
+        if ($LASTEXITCODE) { throw 'One or more Nearline regression checks failed' }
+    } finally {
+        $env:PATH = $testPath
+        $env:QT_FORCE_STDERR_LOGGING = $testStderr
+    }
 }
 $binaries = @(Get-ChildItem -Path $build -Filter NearlineChat.exe -File -Recurse)
 if ($binaries.Count -ne 1) { throw "Expected one NearlineChat.exe, found $($binaries.Count)" }

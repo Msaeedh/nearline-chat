@@ -73,6 +73,10 @@ void DeviceSessionWire::stopListening() {
 
 bool DeviceSessionWire::validCaps(quint32 c) {
     return c && !(c & ~SessionPolicy::All) && (!(c & SessionPolicy::Pointer) || c == SessionPolicy::Pointer)
+        && (!(c & SessionPolicy::Storage) || c == SessionPolicy::Storage)
+        && (!(c & SessionPolicy::Audio) || c == SessionPolicy::Audio)
+        && (!(c & SessionPolicy::WakeSetup) || c == SessionPolicy::WakeSetup)
+        && (!(c & SessionPolicy::Lock) || c == SessionPolicy::Lock)
         && (!(c & SessionPolicy::Control) || (c & SessionPolicy::Screen))
         && (!(c & SessionPolicy::Clipboard) || (c & SessionPolicy::Control));
 }
@@ -153,7 +157,8 @@ void DeviceSessionWire::onReadable() {
         }
         const char kind = pending_.at(4);
         const auto size = qFromBigEndian<quint32>(reinterpret_cast<const uchar *>(pending_.constData()));
-        if (!size || (kind != 'C' && kind != 'F') || (kind == 'C' && size > maxControl)
+        if (!size || (kind != 'C' && kind != 'F' && kind != 'A') || (kind == 'C' && size > maxControl)
+                || (kind == 'A' && (incoming_ || phase_ != Active || granted_ != SessionPolicy::Audio || size > 16389))
                 || size > maxMedia
                 || (kind == 'F' && (incoming_ || phase_ != Active || !(granted_ & SessionPolicy::Screen)))) {
             stop(); return;
@@ -173,6 +178,15 @@ void DeviceSessionWire::onReadable() {
 
 bool DeviceSessionWire::consume(char kind, const QByteArray &payload) {
     if (!samePeer()) return false;
+    if (kind == 'A') {
+        if (incoming_ || phase_ != Active || granted_ != SessionPolicy::Audio || payload.size() <= 5) return false;
+        const int channels = quint8(payload.at(4));
+        const auto rate = qFromBigEndian<quint32>(reinterpret_cast<const uchar *>(payload.constData()));
+        if (rate < 8000 || rate > 192000 || (channels != 1 && channels != 2)
+                || (payload.size() - 5) % (2 * channels)) return false;
+        emit playbackReceived(payload.mid(5), int(rate), channels);
+        return true;
+    }
     if (kind == 'F') {
         if (incoming_ || phase_ != Active || !(granted_ & SessionPolicy::Screen)) return false;
         emit frameReceived(payload);
@@ -200,8 +214,35 @@ bool DeviceSessionWire::consume(char kind, const QByteArray &payload) {
         emit sessionStarted(caps, false);
         return true;
     }
+    if (phase_ == Active && granted_ == SessionPolicy::Storage && value.size() == 2 && value.value("value").isObject()) {
+        if (incoming_ && op == "storage-request") {
+            emit storageRequestReceived(value.value("value").toObject());
+            return true;
+        }
+        if (!incoming_ && op == "storage-reply") {
+            emit storageReplyReceived(value.value("value").toObject());
+            return true;
+        }
+    }
+    if (phase_ == Active && (granted_ & SessionPolicy::Clipboard)
+            && op == "clipboard-text" && value.size() == 2 && value.value("text").isString()) {
+        const auto text = value.value("text").toString();
+        if (text.toUtf8().size() > 8192) return false;
+        emit clipboardTextReceived(text);
+        return true;
+    }
+    if (phase_ == Active && !incoming_ && granted_ == SessionPolicy::WakeSetup
+            && op == "wake-setup" && value.size() == 2 && value.value("endpoint").isObject()) {
+        emit wakeSetupReceived(value.value("endpoint").toObject());
+        return true;
+    }
+    if (phase_ == Active && !incoming_ && granted_ == SessionPolicy::Lock
+            && op == "lock-result" && value.size() == 2 && value.value("confirmed").isBool()) {
+        emit lockResultReceived(value.value("confirmed").toBool());
+        return true;
+    }
     if (phase_ != Active || !incoming_ || op != "input" || value.size() != 4
-        || !value.value("args").isObject() || !caps || (caps & (caps - 1)) || !(caps & (SessionPolicy::Control | SessionPolicy::Lock | SessionPolicy::Pointer)))
+        || !value.value("args").isObject() || !caps || (caps & (caps - 1)) || !(caps & (SessionPolicy::Control | SessionPolicy::Pointer)))
         return false;
     const auto raw = value.value("seq").toString();
     bool ok = false;
@@ -227,9 +268,43 @@ bool DeviceSessionWire::approveLocally(quint32 caps) {
 
 bool DeviceSessionWire::sendInput(quint32 capability, const QJsonObject &arguments) {
     if (phase_ != Active || incoming_ || !capability || (capability & (capability - 1))
-            || !(capability & (SessionPolicy::Control | SessionPolicy::Lock | SessionPolicy::Pointer))
+            || !(capability & (SessionPolicy::Control | SessionPolicy::Pointer))
             || !(granted_ & capability) || sequence_ == std::numeric_limits<quint64>::max()) return false;
     return sendControl({{"op", "input"}, {"caps", int(capability)}, {"seq", QString::number(++sequence_)}, {"args", arguments}});
+}
+
+QHostAddress DeviceSessionWire::localEndpoint() const { return socket_ ? socket_->localAddress() : QHostAddress{}; }
+QHostAddress DeviceSessionWire::peerEndpoint() const { return socket_ ? socket_->peerAddress() : QHostAddress{}; }
+bool DeviceSessionWire::sendWakeSetup(const QJsonObject &endpoint) {
+    return phase_ == Active && incoming_ && granted_ == SessionPolicy::WakeSetup
+        && sendControl({{"op", "wake-setup"}, {"endpoint", endpoint}});
+}
+bool DeviceSessionWire::sendLockResult(bool confirmed) {
+    return phase_ == Active && incoming_ && granted_ == SessionPolicy::Lock
+        && sendControl({{"op", "lock-result"}, {"confirmed", confirmed}});
+}
+
+bool DeviceSessionWire::sendStorageRequest(const QJsonObject &request) {
+    return phase_ == Active && !incoming_ && granted_ == SessionPolicy::Storage
+        && sendControl({{"op", "storage-request"}, {"value", request}});
+}
+bool DeviceSessionWire::sendStorageReply(const QJsonObject &reply) {
+    return phase_ == Active && incoming_ && granted_ == SessionPolicy::Storage
+        && sendControl({{"op", "storage-reply"}, {"value", reply}});
+}
+bool DeviceSessionWire::sendClipboardText(const QString &text) {
+    return phase_ == Active && (granted_ & SessionPolicy::Clipboard) && text.toUtf8().size() <= 8192
+        && sendControl({{"op", "clipboard-text"}, {"text", text}});
+}
+bool DeviceSessionWire::sendPlayback(const QByteArray &pcm, int rate, int channels) {
+    if (phase_ != Active || !incoming_ || granted_ != SessionPolicy::Audio || !socket_
+        || socket_->bytesToWrite() > 22000 || pcm.isEmpty() || pcm.size() > 16384
+        || rate < 8000 || rate > 192000 || (channels != 1 && channels != 2) || pcm.size() % (2 * channels)) return false;
+    QByteArray payload(5, char(0));
+    qToBigEndian<quint32>(quint32(rate), reinterpret_cast<uchar *>(payload.data()));
+    payload[4] = char(channels);
+    payload += pcm;
+    return sendRecord('A', payload);
 }
 
 bool DeviceSessionWire::sendFrame(const QByteArray &jpeg) {
