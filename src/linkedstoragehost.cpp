@@ -109,7 +109,7 @@ QJsonObject LinkedStorageHost::command(const QJsonObject &request) {
         bool truncated = false;
 #ifdef Q_OS_WIN
         std::vector<nearline::WindowsLinkedStorage::Entry> entries;
-        success = d->store.list(d->relative(), entries);
+        success = d->store.list(d->relative().toUtf8().toStdString(), entries);
         for (const auto &row : entries) {
             const auto leaf = QString::fromUtf8(row.name.data(), qsizetype(row.name.size()));
             if (!safeName(leaf)) continue;
