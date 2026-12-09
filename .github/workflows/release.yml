@@ -2,8 +2,9 @@ name: Package Nearline Chat
 
 on:
   push:
-    branches: [master]
-    paths: ['packaging/release-version.txt', 'packaging/release-channel.txt', 'packaging/publish-version.txt']
+    # This candidate branch never meets the publish job's master-push gate.
+    branches: [work/issue-8]
+    paths: ['.github/workflows/release.yml', 'src/**', 'qml/**', 'android/**', 'tests/**', 'CMakeLists.txt']
   workflow_dispatch:
 
 permissions:

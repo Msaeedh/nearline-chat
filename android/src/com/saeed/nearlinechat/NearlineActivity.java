@@ -13,6 +13,10 @@ import android.database.Cursor;
 import android.provider.OpenableColumns;
 import android.webkit.MimeTypeMap;
 import android.net.Uri;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -74,6 +78,36 @@ public final class NearlineActivity extends QtActivity {
         super.onResume();
         resumed.set(this);
         updateNearbyMulticast();
+    }
+
+    // Bit 0: a Wi-Fi/Ethernet LAN can carry IPv4 Nearby discovery.
+    // Bit 1: the app can observe an active VPN. -1 means unavailable/unknown.
+    public static int nearbyNetworkFlags() {
+        final Context context = application;
+        if (context == null) return -1;
+        try {
+            final ConnectivityManager cm =
+                    (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return -1;
+            int flags = 0;
+            for (Network network : cm.getAllNetworks()) {
+                final NetworkCapabilities caps = cm.getNetworkCapabilities(network);
+                if (caps == null) continue;
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                    flags |= 2;
+                    continue;
+                }
+                if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                        && !caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) continue;
+                final LinkProperties props = cm.getLinkProperties(network);
+                if (props != null && props.getLinkAddresses().stream().anyMatch(
+                        address -> address.getAddress() instanceof java.net.Inet4Address
+                                && !address.getAddress().isLoopbackAddress())) flags |= 1;
+            }
+            return flags;
+        } catch (RuntimeException unavailable) {
+            return -1;
+        }
     }
 
     public static void setNearbyMulticastEnabled(boolean enabled) {

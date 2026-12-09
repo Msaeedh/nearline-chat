@@ -9,6 +9,7 @@
 
 #include <QDateTime>
 #include <QCoreApplication>
+#include <QGuiApplication>
 #include "deviceversion.h"
 #ifdef Q_OS_ANDROID
 #include <QJniObject>
@@ -237,11 +238,57 @@ PeerHub::PeerHub(DiscoveryOptions options, QObject *parent)
         refreshPeerPhotos();
         flushQueuedText();
     });
+    auto *networkWatch = new QTimer(this);
+    networkWatch->setInterval(2500);
+    connect(networkWatch, &QTimer::timeout, this, &PeerHub::updateNetworkState);
+    if (auto *gui = qobject_cast<QGuiApplication *>(QCoreApplication::instance()))
+        connect(gui, &QGuiApplication::applicationStateChanged, this, &PeerHub::updateNetworkState);
+    networkWatch->start();
+    updateNetworkState();
     heartbeat_.start(options_.heartbeatMs);
     QTimer::singleShot(0, this, [this] {
         updateWifiReception(active_);
         refresh();
     });
+}
+
+void PeerHub::updateNetworkState() {
+    if (!options_.loopbackTargets.isEmpty()) return;
+    bool link = false;
+    bool vpn = false;
+#ifdef Q_OS_ANDROID
+    const auto flags = QJniObject::callStaticMethod<jint>(
+        "com/saeed/nearlinechat/NearlineActivity", "nearbyNetworkFlags", "()I");
+    if (flags < 0) return;
+    link = (flags & 1) != 0;
+    vpn = (flags & 2) != 0;
+#else
+    for (const auto &iface : QNetworkInterface::allInterfaces()) {
+        const auto flags = iface.flags();
+        if (!flags.testFlag(QNetworkInterface::IsUp) || !flags.testFlag(QNetworkInterface::IsRunning)
+                || flags.testFlag(QNetworkInterface::IsLoopBack)) continue;
+        const auto addresses = iface.addressEntries();
+        const bool ipv4 = std::any_of(addresses.cbegin(), addresses.cend(), [](const auto &entry) {
+            return entry.ip().protocol() == QAbstractSocket::IPv4Protocol
+                   && !entry.ip().isNull() && !entry.ip().isLoopback();
+        });
+        if (!ipv4) continue;
+        if (iface.type() == QNetworkInterface::Wifi || iface.type() == QNetworkInterface::Ethernet)
+            link = true;
+        // A tunnel/PPP interface alone is not proof of a VPN (for example
+        // operating-system transition adapters). Require a known adapter label.
+        const auto name = (iface.humanReadableName() + QLatin1Char(' ') + iface.name()).toLower();
+        if (name.contains("wireguard") || name.contains("wintun") || name.contains("tailscale")
+            || name.contains("openvpn") || name.contains("zerotier") || name.contains("happ tunnel")
+            || name.contains("v2ray") || name.contains("mihomo")) vpn = true;
+    }
+#endif
+    const bool recovered = link && !localLinkAvailable_;
+    if (link == localLinkAvailable_ && vpn == vpnDetected_) return;
+    localLinkAvailable_ = link;
+    vpnDetected_ = vpn;
+    emit networkStateChanged();
+    if (recovered && active_) refresh();
 }
 
 void PeerHub::setActive(bool active) {

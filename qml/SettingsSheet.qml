@@ -454,15 +454,6 @@ Popup {
             Label { text: metric.caption; color: sheet.quietInk; font.pixelSize: 10; elide: Text.ElideRight; Layout.fillWidth: true }
         }
     }
-    component ThemeChoice: Action {
-        id: item
-        required property string mode
-        checked: sheet.prefs.themeMode === mode
-        base: checked ? sheet.selectedPanel : sheet.panel
-        stroke: checked ? sheet.highlight : sheet.line
-        Layout.fillWidth: true
-        onClicked: sheet.prefs.themeMode = mode
-    }
     component PaletteChoice: Action {
         id: item
         required property string key
@@ -619,15 +610,31 @@ Popup {
                         }
                         Rule {}
                         CopyText { text: qsTr("Theme"); font.weight: Font.DemiBold }
-                        RowLayout {
+                        ComboBox {
+                            id: themeDropdown
+                            objectName: "themeDropdown"
                             Layout.fillWidth: true
-                            ThemeChoice { objectName: "darkThemeButton"; text: qsTr("Dark"); mode: "dark" }
-                            ThemeChoice { objectName: "lightThemeButton"; text: qsTr("Light"); mode: "light" }
-                            ThemeChoice { objectName: "hackerThemeButton"; text: qsTr("Hacker"); mode: "hacker" }
+                            Accessible.name: qsTr("Theme")
+                            textRole: "title"
+                            valueRole: "key"
+                            model: [
+                                { title: qsTr("Dark"), key: "dark" },
+                                { title: qsTr("Light"), key: "light" },
+                                { title: qsTr("Hacker"), key: "hacker" },
+                                { title: qsTr("Violet Signal"), key: "violet" },
+                                { title: qsTr("Midnight Chrome"), key: "chrome" },
+                                { title: qsTr("Ink & Peach"), key: "peach" }
+                            ]
+                            currentIndex: indexOfValue(sheet.prefs.themeMode)
+                            onActivated: function(index) { sheet.prefs.themeMode = valueAt(index) }
+                            palette.base: sheet.panel
+                            palette.button: sheet.panel
+                            palette.window: sheet.panel
+                            palette.text: sheet.titleInk
+                            palette.buttonText: sheet.titleInk
+                            palette.windowText: sheet.titleInk
+                            palette.highlight: sheet.highlight
                         }
-                        ThemeChoice { objectName: "violetThemeButton"; text: qsTr("Violet Signal"); mode: "violet" }
-                        ThemeChoice { objectName: "chromeThemeButton"; text: qsTr("Midnight Chrome"); mode: "chrome" }
-                        ThemeChoice { objectName: "peachThemeButton"; text: qsTr("Ink & Peach"); mode: "peach" }
                         CopyText { text: qsTr("Palette"); font.weight: Font.DemiBold }
                         RowLayout {
                             Layout.fillWidth: true

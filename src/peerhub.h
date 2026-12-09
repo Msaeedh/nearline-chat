@@ -28,6 +28,8 @@ class PeerHub final : public QObject {
     Q_PROPERTY(bool selectedPeerSupportsInteractions READ selectedPeerSupportsInteractions NOTIFY selectedPeerChanged)
     Q_PROPERTY(bool selectedPeerSupportsMutation READ selectedPeerSupportsMutation NOTIFY selectedPeerChanged)
     Q_PROPERTY(QVariantMap attachmentUpload READ attachmentUpload NOTIFY attachmentUploadChanged)
+    Q_PROPERTY(bool localLinkAvailable READ localLinkAvailable NOTIFY networkStateChanged)
+    Q_PROPERTY(bool vpnDetected READ vpnDetected NOTIFY networkStateChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY statusTextChanged)
 
 public:
@@ -60,6 +62,8 @@ public:
     QString selectedPeerName() const;
     bool selectedPeerSupportsInteractions() const;
     bool selectedPeerSupportsMutation() const;
+    bool localLinkAvailable() const { return localLinkAvailable_; }
+    bool vpnDetected() const { return vpnDetected_; }
     QString statusText() const;
     QVariantMap attachmentUpload() const { return uploads_.value(selected_).snapshot(); }
     quint16 discoveryPort() const { return discovery_.localPort(); }
@@ -118,6 +122,7 @@ signals:
     void queuedStreamCanceled(const QString &transferId);
     void selectedPeerChanged();
     void statusTextChanged();
+    void networkStateChanged();
     void incomingMessage(const QString &senderName, const QString &kind);
     void incomingMessageDetail(const QString &peerId, const QString &senderName,
                                const QString &kind, const QString &body);
@@ -192,6 +197,7 @@ private:
     bool pinNearbyCertificate(const QString &peerId, const QByteArray &print);
     QString peerStatus(const Peer &peer) const;
     void broadcast();
+    void updateNetworkState();
     void updateMulticastMemberships();
     void flushQueuedText();
     bool transmit(const QString &peerId, const QString &messageId, const QVariantMap &payload, bool attachment);
@@ -239,6 +245,8 @@ private:
     QString selected_;
     QString notice_;
     bool active_ = true;
+    bool localLinkAvailable_ = true;
+    bool vpnDetected_ = false;
     int activeAttachments_ = 0;
     quint16 localTransferPort_ = 0;
     quint64 sequence_ = 0;

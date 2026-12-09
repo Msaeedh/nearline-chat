@@ -1,4 +1,7 @@
 {
+  "No local network": "شبکهٔ محلی در دسترس نیست",
+  "Connect to Wi-Fi or Ethernet for Nearby.": "برای شناسایی دستگاه‌های نزدیک به وای‌فای یا اترنت وصل شوید.",
+  "VPN may block Nearby. Turn off the VPN or add Nearline to its bypass list.": "ممکن است وی‌پی‌ان مانع شناسایی دستگاه‌های نزدیک شود. آن را خاموش کنید یا Nearline را از مسیر وی‌پی‌ان مستثنا کنید.",
   " Offers expire after 10 minutes.": " پیشنهادها پس از ۱۰ دقیقه منقضی می‌شوند.",
   " from your Shared Files? The original file stays on this device.": " از فایل‌های اشتراکی شما؟ فایل اصلی روی دستگاه می‌ماند.",
   " unread messages. Open room.": " پیام خوانده‌نشده. باز کردن Room.",

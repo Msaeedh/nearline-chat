@@ -77,35 +77,48 @@ for share in SEND SEND_MULTIPLE; do
         exit 1
     fi
 done
-"$adb" -s "$device" shell am start -W -n "$package/$package.NearlineActivity"
-# ARM translation and first-run initialization can be slow on a busy runner.
-# Require the exact TLS marker, a live process, resumed Activity, and no crash;
-# wait for readiness rather than assuming an eight-second disk/CPU budget.
-ready=false
-for attempt in $(seq 1 24); do
-    kill -0 "$emu"
-    crashes="$(timeout 8 "$adb" -s "$device" logcat -d -b crash)"
-    if grep -Fq "$package" <<< "$crashes"; then
-        printf '%s\n' "$crashes" >&2
-        exit 1
-    fi
-    runtime_log="$(timeout 8 "$adb" -s "$device" logcat -d -b main)"
-    if grep -Fq 'Nearline secure transport unavailable' <<< "$runtime_log"; then
-        echo 'The installed app reported an unusable TLS backend or identity.' >&2
-        exit 1
-    fi
-    if grep -Fq 'Nearline secure transport ready' <<< "$runtime_log" &&
-        "$adb" -s "$device" shell pidof "$package" | grep -Eq '[0-9]+'; then
-        activities="$(timeout 8 "$adb" -s "$device" shell dumpsys activity activities)"
-        if grep -Ei '(topResumedActivity|mResumedActivity).*com\.saeed\.nearlinechat' <<< "$activities"; then
-            ready=true
-            break
+assert_launch() {
+    "$adb" -s "$device" shell am start -W -n "$package/$package.NearlineActivity"
+    # ARM translation and first-run initialization can be slow on a busy runner.
+    # Require the exact TLS marker, a live process, resumed Activity, and no crash;
+    # wait for readiness rather than assuming an eight-second disk/CPU budget.
+    ready=false
+    for attempt in $(seq 1 24); do
+        kill -0 "$emu"
+        crashes="$(timeout 8 "$adb" -s "$device" logcat -d -b crash)"
+        if grep -Fq "$package" <<< "$crashes"; then
+            printf '%s\n' "$crashes" >&2
+            exit 1
         fi
+        runtime_log="$(timeout 8 "$adb" -s "$device" logcat -d -b main)"
+        if grep -Fq 'Nearline secure transport unavailable' <<< "$runtime_log"; then
+            echo 'The installed app reported an unusable TLS backend or identity.' >&2
+            exit 1
+        fi
+        if grep -Fq 'Nearline secure transport ready' <<< "$runtime_log" &&
+            grep -Fq 'Nearline main window created' <<< "$runtime_log" &&
+            "$adb" -s "$device" shell pidof "$package" | grep -Eq '[0-9]+'; then
+            activities="$(timeout 8 "$adb" -s "$device" shell dumpsys activity activities)"
+            if grep -Ei '(topResumedActivity|mResumedActivity).*com\.saeed\.nearlinechat' <<< "$activities"; then
+                ready=true
+                break
+            fi
+        fi
+        sleep 2
+    done
+    if [[ "$ready" != true ]]; then
+        echo 'The installed app did not remain resumed with a ready TLS backend and identity.' >&2
+        exit 1
     fi
-    sleep 2
-done
-if [[ "$ready" != true ]]; then
-    echo 'The installed app did not remain resumed with a ready TLS backend and identity.' >&2
-    exit 1
-fi
-echo 'The installed ARM64 APK opened and initialized secure transport on Android API 35.'
+    echo 'The installed ARM64 APK opened and initialized secure transport on Android API 35.'
+}
+
+assert_launch
+
+# Exercise a real cold start with both Internet transports unavailable.
+"$adb" -s "$device" shell am force-stop "$package"
+"$adb" -s "$device" shell svc wifi disable
+"$adb" -s "$device" shell svc data disable
+"$adb" -s "$device" logcat -c
+assert_launch
+echo 'Offline cold launch passed with Wi-Fi and mobile data disabled.'

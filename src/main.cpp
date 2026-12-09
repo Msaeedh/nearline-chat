@@ -469,6 +469,9 @@ int main(int argc, char **argv) {
     engine.load(QUrl(QStringLiteral("qrc:/nearline/qml/Main.qml")));
     if (engine.rootObjects().isEmpty()) return 1;
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+#ifdef Q_OS_ANDROID
+    if (window) qInfo("Nearline main window created");
+#endif
     if (!window) return 1;
     const auto refreshAccountActivity = [&] {
 #if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
@@ -646,6 +649,11 @@ int main(int argc, char **argv) {
             return item && QMetaObject::invokeMethod(item, "clicked");
         };
 
+        const auto chooseTheme = [&](int index) {
+            auto *dropdown = visibleControl("themeDropdown");
+            return dropdown && QMetaObject::invokeMethod(dropdown, "activated", Q_ARG(int, index));
+        };
+
         QTimer scenario;
         scenario.setInterval(125);
         int step = 0;
@@ -682,22 +690,21 @@ int main(int argc, char **argv) {
                 if (!wallpaper) return fail();
                 if (!wallpaper->property("customReady").toBool() && reads++ < 10) return;
                 if (!wallpaper->property("customReady").toBool() || Preferences().chatWallpaper().isEmpty()
-                    || !click("darkThemeButton")) return fail();
+                    || !chooseTheme(0)) return fail();
             } else if (step == 5) {
                 auto *wallpaper = visibleControl("settingsWallpaperSwatch");
                 if (!wallpaper || !preferences.chatWallpaper().isEmpty()
                     || !wallpaper->property("defaultSource").toUrl().path().endsWith(QStringLiteral("/dark.png"))
-                    || !click("lightThemeButton")) return fail();
+                    || !chooseTheme(1)) return fail();
             } else if (step == 6) {
                 if (preferences.chatWallpaper().isEmpty() || !click("resetChatBackground")
                     || !preferences.chatWallpaper().isEmpty() || !click("selectEnglish")) return fail();
             } else if (step == 7) {
                 if (window->property("rtl").toBool() || window->title() != QStringLiteral("Nearline Chat")
-                    || Preferences().language() != QStringLiteral("en") || !click("violetThemeButton")) return fail();
+                    || Preferences().language() != QStringLiteral("en") || !chooseTheme(3)) return fail();
             } else {
                 const QStringList modes{QStringLiteral("violet"), QStringLiteral("chrome"), QStringLiteral("peach")};
                 const QStringList canvases{QStringLiteral("#151221"), QStringLiteral("#101a2b"), QStringLiteral("#fcf4e8")};
-                const char *buttons[] = {"chromeThemeButton", "peachThemeButton"};
                 const int theme = step - 8;
                 auto *wallpaper = visibleControl("settingsWallpaperSwatch");
                 if (Preferences().themeMode() != modes.at(theme)
@@ -705,7 +712,7 @@ int main(int argc, char **argv) {
                     || !wallpaper || !wallpaper->property("defaultSource").toUrl().path().endsWith(
                         QStringLiteral("/") + modes.at(theme) + QStringLiteral(".png"))) return fail();
                 if (theme == 2) app.exit(0);
-                else if (!click(buttons[theme])) return fail();
+                else if (!chooseTheme(4 + theme)) return fail();
             }
             ++step;
         });

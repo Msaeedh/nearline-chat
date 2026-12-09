@@ -1317,7 +1317,7 @@ ApplicationWindow {
                                                         ink: win.canvas
                                                         surface: win.tone
                                                         contacts: nearbyRadarPanel.contacts
-                                                        scanning: !win.lanPaused
+                                                        scanning: !win.lanPaused && lanMesh.localLinkAvailable
                                                         motion: !preferences.reduceMotion
                                                     }
                                                     ColumnLayout {
@@ -1326,7 +1326,8 @@ ApplicationWindow {
                                                         BadgeText { text: qsTr("LOCAL RADAR"); Layout.fillWidth: true }
                                                         LabelText {
                                                             objectName: "nearbyRadarStatus"
-                                                            text: win.lanPaused ? qsTr("Discovery paused") :
+                                                            text: !lanMesh.localLinkAvailable ? qsTr("No local network") :
+                                                                win.lanPaused ? qsTr("Discovery paused") :
                                                                 win.nearbyRefreshing ? qsTr("Refreshing Nearby…") :
                                                                 nearbyRadarPanel.contacts === 0 ? qsTr("Scanning…") :
                                                                 nearbyRadarPanel.contacts === 1 ? "1 device found" :
@@ -1336,13 +1337,22 @@ ApplicationWindow {
                                                             Layout.fillWidth: true
                                                         }
                                                         SmallText {
-                                                            visible: !nearbyRadarPanel.tight
-                                                            text: win.lanPaused ? qsTr("Tap Resume to scan") : qsTr("Same Wi-Fi or LAN")
+                                                            visible: !nearbyRadarPanel.tight || !lanMesh.localLinkAvailable
+                                                            text: !lanMesh.localLinkAvailable ? qsTr("Connect to Wi-Fi or Ethernet for Nearby.") :
+                                                                win.lanPaused ? qsTr("Tap Resume to scan") : qsTr("Same Wi-Fi or LAN")
                                                             Layout.fillWidth: true
                                                             wrapMode: Text.WordWrap
                                                         }
                                                     }
                                                 }
+                                            }
+
+                                            SmallText {
+                                                objectName: "nearbyVpnNotice"
+                                                visible: lanMesh.vpnDetected
+                                                Layout.fillWidth: true
+                                                wrapMode: Text.WordWrap
+                                                text: qsTr("VPN may block Nearby. Turn off the VPN or add Nearline to its bypass list.")
                                             }
 
                                             Item {
