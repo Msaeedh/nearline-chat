@@ -72,7 +72,7 @@ void DeviceSessionWire::stopListening() {
 }
 
 bool DeviceSessionWire::validCaps(quint32 c) {
-    return c && !(c & ~SessionPolicy::All)
+    return c && !(c & ~SessionPolicy::All) && (!(c & SessionPolicy::Pointer) || c == SessionPolicy::Pointer)
         && (!(c & SessionPolicy::Control) || (c & SessionPolicy::Screen))
         && (!(c & SessionPolicy::Clipboard) || (c & SessionPolicy::Control));
 }
@@ -201,7 +201,7 @@ bool DeviceSessionWire::consume(char kind, const QByteArray &payload) {
         return true;
     }
     if (phase_ != Active || !incoming_ || op != "input" || value.size() != 4
-        || !value.value("args").isObject() || !caps || (caps & (caps - 1)) || !(caps & (SessionPolicy::Control | SessionPolicy::Lock)))
+        || !value.value("args").isObject() || !caps || (caps & (caps - 1)) || !(caps & (SessionPolicy::Control | SessionPolicy::Lock | SessionPolicy::Pointer)))
         return false;
     const auto raw = value.value("seq").toString();
     bool ok = false;
@@ -227,7 +227,7 @@ bool DeviceSessionWire::approveLocally(quint32 caps) {
 
 bool DeviceSessionWire::sendInput(quint32 capability, const QJsonObject &arguments) {
     if (phase_ != Active || incoming_ || !capability || (capability & (capability - 1))
-            || !(capability & (SessionPolicy::Control | SessionPolicy::Lock))
+            || !(capability & (SessionPolicy::Control | SessionPolicy::Lock | SessionPolicy::Pointer))
             || !(granted_ & capability) || sequence_ == std::numeric_limits<quint64>::max()) return false;
     return sendControl({{"op", "input"}, {"caps", int(capability)}, {"seq", QString::number(++sequence_)}, {"args", arguments}});
 }

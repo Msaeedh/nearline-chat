@@ -83,6 +83,21 @@ qt_finalize_executable(NearlineChat)
 
 include(CTest)
 if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
+    add_executable(NearlinePhoneTouchpadTest tests/phone_touchpad_test.cpp)
+    target_link_libraries(NearlinePhoneTouchpadTest PRIVATE Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2)
+    qt_add_resources(NearlinePhoneTouchpadTest nearline_phone_touchpad_test_qml PREFIX "/nearline" FILES
+        tests/PhoneTouchpadFixture.qml qml/PhoneTouchpad.qml qml/NLButton.qml)
+    add_test(NAME nearline-qml-phone-touchpad COMMAND NearlinePhoneTouchpadTest)
+    set_tests_properties(nearline-qml-phone-touchpad PROPERTIES TIMEOUT 20
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
+    add_executable(NearlineDeviceSessionPolicyTest release-dev/device_session_policy_test.cpp)
+    add_test(NAME nearline-device-session-policy COMMAND NearlineDeviceSessionPolicyTest)
+    if(WIN32)
+        add_executable(NearlineWindowsDeviceGuardTest
+            release-dev/devicecontrol_windows_guard_test.cpp src/devicecontrol_windows.cpp)
+        target_link_libraries(NearlineWindowsDeviceGuardTest PRIVATE Qt6::Core Qt6::Gui User32 Wtsapi32)
+        add_test(NAME nearline-windows-device-guard COMMAND NearlineWindowsDeviceGuardTest)
+    endif()
     add_executable(NearlineTaskMergeTest tests/taskmerge_test.cpp)
     target_include_directories(NearlineTaskMergeTest PRIVATE src)
     add_test(NAME nearline-task-merge COMMAND NearlineTaskMergeTest)

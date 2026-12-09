@@ -10,8 +10,8 @@ namespace NearlineDeviceSession {
 class Policy {
 public:
     using Clock = std::chrono::steady_clock;
-    enum Capability : std::uint32_t { Screen = 1, Control = 2, Clipboard = 4, Audio = 8, Lock = 16, Storage = 32 };
-    static constexpr std::uint32_t All = Screen | Control | Clipboard | Audio | Lock | Storage;
+    enum Capability : std::uint32_t { Screen = 1, Control = 2, Clipboard = 4, Audio = 8, Lock = 16, Storage = 32, Pointer = 64 };
+    static constexpr std::uint32_t All = Screen | Control | Clipboard | Audio | Lock | Storage | Pointer;
     struct Identity {
         std::string account;
         std::string device;
@@ -57,7 +57,7 @@ public:
 private:
     static bool single(std::uint32_t n) { return n && !(n & (n - 1)); }
     static bool valid(std::uint32_t caps) {
-        if (!caps || (caps & ~All)) return false;
+        if (!caps || (caps & ~All) || ((caps & Pointer) && caps != Pointer)) return false;
         if ((caps & Control) && !(caps & Screen)) return false;
         if ((caps & Clipboard) && !(caps & Control)) return false;
         return true;

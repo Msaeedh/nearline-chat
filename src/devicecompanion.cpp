@@ -26,22 +26,43 @@ DeviceCompanion::DeviceCompanion(AccountClient *store, PeerHub *mesh, QObject *p
     : QObject(parent), account_(store), peerHub_(mesh), wire_(store) {
     tick_.setInterval(160);
     connect(&tick_, &QTimer::timeout, this, &DeviceCompanion::tick);
+#ifdef Q_OS_ANDROID
+    connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+        if (state != Qt::ApplicationActive && (state_ == "touchpad"
+            || (state_ == "connecting" && requestedPointer()))) stop();
+    });
+#endif
     connect(mesh, &PeerHub::peersChanged, this, &DeviceCompanion::changed);
     connect(store, &AccountClient::changed, this, &DeviceCompanion::changed);
     connect(&wire_, &DeviceSessionWire::incomingOffer, this, [this](const QString &id, quint32 caps) {
         requested_ = caps;
-        QString name;
+        QString name, type;
         for (const auto &device : account_->devices()) {
             const auto row = device.toMap();
-            if (row.value("device_id").toString() == id) name = row.value("device_name").toString();
+            if (row.value("device_id").toString() == id) {
+                name = row.value("device_name").toString();
+                type = row.value("device_type").toString();
+            }
         }
-        if (!wantsListener_ || name.isEmpty() || !(caps & Policy::Screen)) { stop(); return; }
+        if (!wantsListener_ || name.isEmpty()) { stop(); return; }
+        if (caps == Policy::Pointer) {
+            if (!Win::supported() || type != "phone") { stop(); return; }
+            setState("offer", tr("%1 wants to use this PC’s mouse. No screen will be shared.").arg(name));
+            return;
+        }
+        if (!(caps & Policy::Screen)) { stop(); return; }
         setState("offer", caps & Policy::Control
             ? tr("%1 is requesting to see this screen and send input.").arg(name)
             : tr("%1 is requesting to see this screen.").arg(name));
     });
     connect(&wire_, &DeviceSessionWire::sessionStarted, this, [this](quint32 caps, bool producing) {
         granted_ = caps;
+        if (caps == Policy::Pointer) {
+            setState(producing ? "pointerSharing" : "touchpad", producing
+                     ? tr("The linked phone is controlling the pointer. No screen is shared.")
+                     : tr("Slide to move. Tap to click, hold to right-click, or slide with two fingers to scroll."));
+            return;
+        }
         if (producing) setState("sharing", caps & Policy::Control ? tr("Screen and control are active.") : tr("Screen sharing is active."));
         else setState("viewing", caps & Policy::Control ? tr("Connected. This device can control the approved screen.") : tr("Connected in view-only mode."));
     });
@@ -124,6 +145,21 @@ bool DeviceCompanion::enableIncoming() {
 }
 
 bool DeviceCompanion::startViewing(const QString &id, bool control) {
+    return startSession(id, Policy::Screen | (control ? quint32(Policy::Control) : 0));
+}
+
+bool DeviceCompanion::startTouchpad(const QString &id) {
+#ifdef Q_OS_ANDROID
+    for (const auto &entry : account_->devices()) {
+        const auto row = entry.toMap();
+        if (row.value("device_id").toString() == id && row.value("device_type") == "pc")
+            return startSession(id, Policy::Pointer);
+    }
+#endif
+    return false;
+}
+
+bool DeviceCompanion::startSession(const QString &id, quint32 caps) {
     if (!supported() || state_ != "idle" || !peerHub_->active()) return false;
     const auto own = NearlineSecurity::deviceFingerprint();
     if (!account_->hasVerifiedLanIdentity(own)) {
@@ -136,7 +172,8 @@ bool DeviceCompanion::startViewing(const QString &id, bool control) {
         if (account_->verifiedLanPeer(own, pin) != id) continue;
         if (wire_.connectToDevice(QHostAddress(route.value("address").toString()),
                                   quint16(route.value("port").toUInt()), pin,
-                                  Policy::Screen | (control ? quint32(Policy::Control) : 0))) {
+                                  caps)) {
+            requested_ = caps;
             for (const auto &device : account_->devices()) {
                 const auto row = device.toMap();
                 if (row.value("device_id").toString() == id) androidTarget_ = row.value("device_type") == "phone";
@@ -152,6 +189,10 @@ bool DeviceCompanion::startViewing(const QString &id, bool control) {
 
 void DeviceCompanion::approve(bool control) {
     if (state_ != "offer") return;
+    if (requestedPointer()) {
+        if (!control || !windows_.start(false, false, false, true) || !wire_.approveLocally(Policy::Pointer)) stop();
+        return;
+    }
 #ifdef Q_OS_ANDROID
     androidWantsControl_ = control && requestedControl() && androidInputEnabled_;
     if (control && !androidWantsControl_) return;
@@ -249,6 +290,7 @@ void DeviceCompanion::tick() {
         }
     }
 #else
+    if (state_ == "pointerSharing" && !windows_.pointerActive()) { stop(); return; }
     if (state_ == "sharing") {
         const auto frame = windows_.frame();
         if (frame.isNull()) { stop(); return; }
@@ -260,6 +302,17 @@ void DeviceCompanion::tick() {
 }
 
 void DeviceCompanion::receive(quint32 cap, const QJsonObject &args) {
+    if (state_ == "pointerSharing" && cap == Policy::Pointer && granted_ == Policy::Pointer) {
+        const auto kind = args.value("kind").toString();
+        if (!windows_.pointerActive()) { stop(); return; }
+        if (kind == "move" && args.size() == 3)
+            (void)windows_.pointerMove(args.value("dx").toInt(121), args.value("dy").toInt(121));
+        else if (kind == "click" && args.size() == 2 && args.value("right").isBool())
+            (void)windows_.pointerClick(args.value("right").toBool());
+        else if (kind == "scroll" && args.size() == 2)
+            (void)windows_.pointerScroll(args.value("steps").toInt(5));
+        return;
+    }
     if (state_ != "sharing" || cap != Policy::Control || !(granted_ & Policy::Control)) return;
     const auto kind = args.value("kind").toString();
 #ifdef Q_OS_ANDROID
@@ -273,6 +326,20 @@ void DeviceCompanion::receive(quint32 cap, const QJsonObject &args) {
         if (index >= 0 && index <= int(Win::Key::PageDown)) (void)windows_.key(static_cast<Win::Key>(index));
     } else if (kind == "text") (void)windows_.text(args.value("text").toString().left(160));
 #endif
+}
+
+bool DeviceCompanion::touchpadMove(int dx, int dy) {
+    return state_ == "touchpad" && (dx || dy) && dx >= -120 && dx <= 120 && dy >= -120 && dy <= 120
+        && wire_.sendInput(Policy::Pointer, {{"kind", "move"}, {"dx", dx}, {"dy", dy}});
+}
+
+bool DeviceCompanion::touchpadClick(bool right) {
+    return state_ == "touchpad" && wire_.sendInput(Policy::Pointer, {{"kind", "click"}, {"right", right}});
+}
+
+bool DeviceCompanion::touchpadScroll(int steps) {
+    return state_ == "touchpad" && steps && steps >= -4 && steps <= 4
+        && wire_.sendInput(Policy::Pointer, {{"kind", "scroll"}, {"steps", steps}});
 }
 
 bool DeviceCompanion::tap(double x, double y) {

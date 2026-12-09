@@ -81,7 +81,7 @@ Popup {
                 radius: 8
                 color: devicePanel.app.raised
                 border.color: devicePanel.app.divider
-                RowLayout {
+                ColumnLayout {
                     id: deviceRow
                     anchors.fill: parent
                     anchors.margins: 8
@@ -91,20 +91,31 @@ Popup {
                         color: devicePanel.app.ink
                         elide: Text.ElideRight
                     }
-                    NLButton {
-                        text: qsTr("View")
-                        enabled: connectionRow.modelData.localSessionAvailable
-                        base: devicePanel.app.raised; ink: devicePanel.app.ink
-                        stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
-                        onClicked: devicePanel.bridge.startViewing(connectionRow.modelData.device_id, false)
-                    }
-                    NLButton {
-                        text: qsTr("Request control")
-                        visible: connectionRow.modelData.device_type === "pc" || connectionRow.modelData.device_type === "phone"
-                        enabled: connectionRow.modelData.localSessionAvailable
-                        base: devicePanel.app.raised; ink: devicePanel.app.ink
-                        stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
-                        onClicked: devicePanel.bridge.startViewing(connectionRow.modelData.device_id, true)
+                    RowLayout {
+                        Layout.fillWidth: true
+                        NLButton {
+                            text: qsTr("View")
+                            enabled: connectionRow.modelData.localSessionAvailable
+                            base: devicePanel.app.raised; ink: devicePanel.app.ink
+                            stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
+                            onClicked: devicePanel.bridge.startViewing(connectionRow.modelData.device_id, false)
+                        }
+                        NLButton {
+                            text: qsTr("Request control")
+                            visible: connectionRow.modelData.device_type === "pc" || connectionRow.modelData.device_type === "phone"
+                            enabled: connectionRow.modelData.localSessionAvailable
+                            base: devicePanel.app.raised; ink: devicePanel.app.ink
+                            stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
+                            onClicked: devicePanel.bridge.startViewing(connectionRow.modelData.device_id, true)
+                        }
+                        NLButton {
+                            text: qsTr("Touchpad")
+                            visible: Qt.platform.os === "android" && connectionRow.modelData.device_type === "pc"
+                            enabled: connectionRow.modelData.localSessionAvailable
+                            base: devicePanel.app.raised; ink: devicePanel.app.ink
+                            stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
+                            onClicked: devicePanel.bridge.startTouchpad(connectionRow.modelData.device_id)
+                        }
                     }
                 }
             }
@@ -113,10 +124,18 @@ Popup {
         RowLayout {
             visible: devicePanel.bridge.state === "offer"
             NLButton {
+                visible: !devicePanel.bridge.requestedPointer
                 text: qsTr("Share screen only")
                 base: devicePanel.app.raised; ink: devicePanel.app.ink
                 stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
                 onClicked: devicePanel.bridge.approve(false)
+            }
+            NLButton {
+                text: qsTr("Allow touchpad")
+                visible: Qt.platform.os === "windows" && devicePanel.bridge.requestedPointer
+                base: devicePanel.app.raised; ink: devicePanel.app.ink
+                stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
+                onClicked: devicePanel.bridge.approve(true)
             }
             NLButton {
                 text: qsTr("Allow requested input")
@@ -141,6 +160,14 @@ Popup {
             wrapMode: Text.WordWrap
             text: qsTr("Android input is limited to taps in the locally approved app. Keyboard and system controls are unavailable.")
             color: devicePanel.app.hint
+        }
+
+        Loader {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: active
+            active: devicePanel.bridge.state === "touchpad"
+            sourceComponent: PhoneTouchpad { app: devicePanel.app; bridge: devicePanel.bridge }
         }
 
         Image {

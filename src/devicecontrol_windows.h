@@ -26,7 +26,11 @@ public:
 
     // Capabilities stay disabled until a successful start. Control requires
     // view. Lock may be independently approved without exposing the screen.
-    [[nodiscard]] bool start(bool allowView, bool allowControl, bool allowLock);
+    [[nodiscard]] bool start(bool allowView, bool allowControl, bool allowLock, bool allowPointer = false);
+    [[nodiscard]] bool pointerActive();
+    [[nodiscard]] bool pointerMove(int dx, int dy);
+    [[nodiscard]] bool pointerClick(bool right);
+    [[nodiscard]] bool pointerScroll(int steps);
     void stop();
 
     // Capture only the current primary display at a bounded output size.
@@ -51,6 +55,7 @@ private:
     bool view_ = false;
     bool control_ = false;
     bool lock_ = false;
+    bool pointer_ = false;
 #if defined(Q_OS_WIN)
     void *sessionWindow_ = nullptr;
 #endif

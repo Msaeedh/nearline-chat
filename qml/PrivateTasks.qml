@@ -17,13 +17,6 @@ Popup {
     property string editingId: ""
     property string deletingId: ""
 
-    Timer {
-        interval: 60000
-        running: sheet.visible
-        repeat: true
-        onTriggered: sheet.calendar = new Date()
-    }
-
     readonly property var visibleTasks: {
         const rows = taskStore && authenticated ? taskStore.tasks || [] : []
         return rows.filter(row => row.draftConflict || bucket(row.due, calendar) === selectedBucket)

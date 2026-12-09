@@ -16,6 +16,7 @@ class DeviceCompanion final : public QObject {
     Q_PROPERTY(QString state READ state NOTIFY changed)
     Q_PROPERTY(QString message READ message NOTIFY changed)
     Q_PROPERTY(QVariantList devices READ devices NOTIFY changed)
+    Q_PROPERTY(bool requestedPointer READ requestedPointer NOTIFY changed)
     Q_PROPERTY(bool requestedControl READ requestedControl NOTIFY changed)
     Q_PROPERTY(bool androidInputEnabled READ androidInputEnabled NOTIFY changed)
     Q_PROPERTY(bool androidTarget READ androidTarget NOTIFY changed)
@@ -28,12 +29,17 @@ public:
     QString state() const { return state_; }
     QString message() const { return message_; }
     QVariantList devices() const;
+    bool requestedPointer() const { return requested_ == Policy::Pointer; }
     bool requestedControl() const { return (requested_ & Policy::Control) != 0; }
     bool androidInputEnabled() const { return androidInputEnabled_; }
     bool androidTarget() const { return androidTarget_; }
     bool controlling() const { return state_ == "viewing" && (granted_ & Policy::Control); }
     QString imageUrl() const { return imageUrl_; }
     Q_INVOKABLE bool enableIncoming();
+    Q_INVOKABLE bool startTouchpad(const QString &id);
+    Q_INVOKABLE bool touchpadMove(int dx, int dy);
+    Q_INVOKABLE bool touchpadClick(bool right);
+    Q_INVOKABLE bool touchpadScroll(int steps);
     Q_INVOKABLE bool startViewing(const QString &id, bool requestControl);
     Q_INVOKABLE void approve(bool control);
     Q_INVOKABLE void openAndroidInputSettings();
@@ -48,6 +54,7 @@ signals:
     void frameChanged();
 private:
     using Policy = NearlineDeviceSession::Policy;
+    bool startSession(const QString &id, quint32 caps);
     void receive(quint32 cap, const QJsonObject &args);
     void tick();
     void setState(const QString &state, const QString &message);

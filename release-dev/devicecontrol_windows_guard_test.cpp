@@ -12,6 +12,8 @@ int main(int argc, char **argv)
     WindowsDeviceControl backend;
     if (backend.start(true, true, true) ||
         WindowsDeviceControl::lockState() != WindowsDeviceControl::LockState::Unknown ||
+        backend.start(false, false, false, true) || backend.pointerActive() ||
+        backend.pointerMove(1, 1) || backend.pointerClick(false) || backend.pointerScroll(1) ||
         !backend.frame().isNull() || backend.lock() ||
         backend.move(0.5, 0.5) || backend.move(std::numeric_limits<double>::quiet_NaN(), 0.5) ||
         backend.click(0.5, 0.5, WindowsDeviceControl::Button::Left) ||

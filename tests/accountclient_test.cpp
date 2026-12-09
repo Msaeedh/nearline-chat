@@ -3,8 +3,13 @@
 
 #include <QCoreApplication>
 #include <QDebug>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QProcess>
 #include <QSaveFile>
 #include <QSslCertificate>
@@ -145,6 +150,35 @@ int main(int argc, char **argv) {
                                 && !row(phoneTasks).value("pending").toBool(); }, 18000)
             || row(phoneTasks).value("draftConflict").toBool())
             return fail("Resolved title did not sync exactly once.");
+        // The deleting device reconnects first. The offline edit must not
+        // resurrect the task until its owner explicitly keeps that edit.
+        pc->setSyncEnabled(false);
+        phone->setSyncEnabled(false);
+        if (!pcTasks.erase(id) || !phoneTasks.save(id, "Keep important task", "2026-12-11"))
+            return fail("Offline delete and edit were not saved.");
+        pc->setSyncEnabled(true);
+        // Wait for the authoritative deletion before allowing the edit to sync.
+        if (!waitUntil([&] {
+            const auto paths = QDir(storage.filePath("pc/private-tasks")).entryList({"*.json"}, QDir::Files);
+            if (paths.size() != 1) return false;
+            QFile file(storage.filePath("pc/private-tasks/" + paths.first()));
+            if (!file.open(QIODevice::ReadOnly)) return false;
+            const auto rows = QJsonDocument::fromJson(file.readAll()).array();
+            return rows.size() == 1
+                && rows.first().toObject().value("base").toObject().value("deleted").toBool()
+                && !rows.first().toObject().value("dirty").toBool();
+        }, 12000))
+            return fail("Offline deletion did not synchronize.");
+        phone->setSyncEnabled(true);
+        if (!waitUntil([&] { return row(phoneTasks).value("draftConflict").toBool(); }, 12000)
+            || !row(phoneTasks).value("otherDeleted").toBool()
+            || row(phoneTasks).value("localTitle").toString() != "Keep important task"
+            || !pcTasks.tasks().isEmpty() || !phoneTasks.resolve(id, true))
+            return fail("Delete-versus-edit did not preserve the conflict for explicit resolution.");
+        if (!waitUntil([&] { return row(pcTasks).value("title").toString() == "Keep important task"
+                                && !row(phoneTasks).value("pending").toBool(); }, 18000)
+            || row(phoneTasks).value("draftConflict").toBool())
+            return fail("Chosen restore did not reach both devices.");
         fixture.kill();
         fixture.waitForFinished(3000);
         return 0;

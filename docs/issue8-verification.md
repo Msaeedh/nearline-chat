@@ -19,6 +19,10 @@ This is a release gate, not a feature announcement. Keep issue #8 open and do no
 6. Storage has one permission (read/write or none) over areas allowed by the local OS. On loss of access clear the remote browser, previews, listings, and incomplete files. Explicitly saved files are ordinary local copies. Test permissions before and after revocation, nested paths and link handling, overwrites, and interrupted transfers.
 7. Show lock status only while known, and exercise the OS's authorized remote Lock action separately. Wake-on-LAN must not unlock or start sharing.
 
+## Phone touchpad
+
+With a linked Android phone and Windows PC on the same local network, open Device Connections on the PC and enable requests. Select **Touchpad** for the PC on the phone and approve it on the PC. In a normal Windows document or browser, verify finger movement, tap/left click, held finger/right click, and two-finger scroll. Releasing a second finger must not click or move the pointer. Confirm the session cannot share a screen, type, or read files; deny an offer and repeat with PC lock, phone backgrounding, unlink, Stop, and Wi-Fi loss. After any stop, a fresh PC approval is required.
+
 ## Real second monitor
 
 Verify Windows sees an additional extended display, move a window entirely onto it, confirm only that display is streamed, then disconnect and make sure windows can be recovered. An ordinary window stream does not satisfy this gate. If a driver is required, require a production-verifiable signed package, explicit user approval, and normal UAC. Do not disable driver signature enforcement or Secure Boot. Validate install, repeat setup, interruption, repair, and uninstall. Test layout recall, quiet mode, and display-scoped shortcuts.

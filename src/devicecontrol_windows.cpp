@@ -199,12 +199,13 @@ bool WindowsDeviceControl::checkUnlocked()
     return false;
 }
 
-bool WindowsDeviceControl::start(bool allowView, bool allowControl, bool allowLock)
+bool WindowsDeviceControl::start(bool allowView, bool allowControl, bool allowLock, bool allowPointer)
 {
     if (!guiThread())
         return false;
     stop();
-    if ((!allowView && !allowLock) || (allowControl && !allowView) || !checkUnlocked())
+    if ((!allowView && !allowLock && !allowPointer) || (allowControl && !allowView)
+            || (allowPointer && (allowView || allowControl || allowLock)) || !checkUnlocked())
         return false;
     sessionWindow_ = registerSessionWindow(this);
     if (!sessionWindow_ || !checkUnlocked()) {
@@ -214,12 +215,13 @@ bool WindowsDeviceControl::start(bool allowView, bool allowControl, bool allowLo
     view_ = allowView;
     control_ = allowControl;
     lock_ = allowLock;
+    pointer_ = allowPointer;
     return true;
 }
 
 void WindowsDeviceControl::stop()
 {
-    view_ = control_ = lock_ = false;
+    view_ = control_ = lock_ = pointer_ = false;
     if (const auto window = static_cast<HWND>(sessionWindow_)) {
         sessionWindow_ = nullptr;
         SetWindowLongPtrW(window, GWLP_USERDATA, 0);
@@ -244,6 +246,31 @@ QImage WindowsDeviceControl::frame()
     if (image.width() > 1280 || image.height() > 720)
         image = image.scaled(1280, 720, Qt::KeepAspectRatio, Qt::SmoothTransformation);
     return image;
+}
+
+bool WindowsDeviceControl::pointerActive() { return pointer_ && checkUnlocked(); }
+
+bool WindowsDeviceControl::pointerMove(int dx, int dy)
+{
+    if (dx < -120 || dx > 120 || dy < -120 || dy > 120
+            || (!dx && !dy) || !pointerActive()) return false;
+    auto event = mouse(MOUSEEVENTF_MOVE, 0, dx, dy);
+    return dispatch(&event, 1);
+}
+
+bool WindowsDeviceControl::pointerClick(bool right)
+{
+    if (!pointerActive()) return false;
+    INPUT events[]{mouse(right ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_LEFTDOWN),
+                   mouse(right ? MOUSEEVENTF_RIGHTUP : MOUSEEVENTF_LEFTUP)};
+    return dispatch(events, 2);
+}
+
+bool WindowsDeviceControl::pointerScroll(int steps)
+{
+    if (!steps || steps < -4 || steps > 4 || !pointerActive()) return false;
+    auto event = mouse(MOUSEEVENTF_WHEEL, static_cast<DWORD>(steps * WHEEL_DELTA));
+    return dispatch(&event, 1);
 }
 
 bool WindowsDeviceControl::move(double x, double y)
@@ -340,7 +367,11 @@ bool WindowsDeviceControl::lock()
 namespace NearlineDeviceSession {
 bool WindowsDeviceControl::supported() { return false; }
 WindowsDeviceControl::LockState WindowsDeviceControl::lockState() { return LockState::Unknown; }
-bool WindowsDeviceControl::start(bool, bool, bool) { return false; }
+bool WindowsDeviceControl::start(bool, bool, bool, bool) { return false; }
+bool WindowsDeviceControl::pointerActive() { return false; }
+bool WindowsDeviceControl::pointerMove(int, int) { return false; }
+bool WindowsDeviceControl::pointerClick(bool) { return false; }
+bool WindowsDeviceControl::pointerScroll(int) { return false; }
 void WindowsDeviceControl::stop() {}
 bool WindowsDeviceControl::checkUnlocked() { return false; }
 QImage WindowsDeviceControl::frame() { return {}; }
