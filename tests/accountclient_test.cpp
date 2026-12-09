@@ -1,4 +1,5 @@
 #include "accountclient.h"
+#include "taskstore.h"
 
 #include <QCoreApplication>
 #include <QDebug>
@@ -37,7 +38,8 @@ static int countText(AccountClient &client, const QString &value) {
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
-    if (app.arguments().size() != 5) return 2;
+    const bool taskOnly = app.arguments().size() == 6 && app.arguments().last() == "--tasks";
+    if (app.arguments().size() != 5 && !taskOnly) return 2;
     const auto args = app.arguments();
     QTemporaryDir storage;
     if (!storage.isValid()) return 3;
@@ -99,6 +101,54 @@ int main(int argc, char **argv) {
         || !waitUntil([&] { return other->authenticated() && !other->busy(); })
         || !other->lookup(pc->accountId()) || !waitUntil([&] { return !other->busy(); }))
         return fail("Could not start a conversation with the shared account ID: " + other->statusText());
+
+    if (taskOnly) {
+        TaskStore pcTasks(pc.get()), phoneTasks(phone.get()), outsiderTasks(other.get());
+        const auto row = [](const TaskStore &store) { return store.tasks().value(0).toMap(); };
+        if (!pcTasks.save({}, QStringLiteral("Initial task"), QStringLiteral("2026-12-10"))
+            || !waitUntil([&] { return phoneTasks.tasks().size() == 1 && pcTasks.tasks().size() == 1; }, 18000))
+            return fail("New private task did not synchronize.");
+        const auto id = row(pcTasks).value("id").toString();
+        pc->setSyncEnabled(false);
+        phone->setSyncEnabled(false);
+        if (!pcTasks.save(id, "Call teammate", "2026-12-10")
+            || !phoneTasks.save(id, "Initial task", "2026-12-11"))
+            return fail("Could not save independent offline edits.");
+        {
+            TaskStore reopened(phone.get());
+            if (row(reopened).value("due").toString() != "2026-12-11")
+                return fail("Offline task disappeared across a restart.");
+        }
+        pc->setSyncEnabled(true);
+        if (!waitUntil([&] { return !row(pcTasks).value("pending").toBool(); }, 12000))
+            return fail("First offline edit did not sync.");
+        phone->setSyncEnabled(true);
+        if (!waitUntil([&] { return row(pcTasks).value("due").toString() == "2026-12-11"
+                                && row(phoneTasks).value("title").toString() == "Call teammate"; }, 22000)
+            || !outsiderTasks.tasks().isEmpty())
+            return fail("Disjoint changes did not merge privately.");
+        pc->setSyncEnabled(false);
+        phone->setSyncEnabled(false);
+        if (!pcTasks.save(id, "PC edit", "2026-12-11")
+            || !phoneTasks.save(id, "Phone edit", "2026-12-11"))
+            return fail("Concurrent title edits were not stored offline.");
+        pc->setSyncEnabled(true);
+        if (!waitUntil([&] { return !row(pcTasks).value("pending").toBool(); }, 12000))
+            return fail("PC title edit did not sync.");
+        phone->setSyncEnabled(true);
+        if (!waitUntil([&] { return row(phoneTasks).value("draftConflict").toBool(); }, 12000)
+            || row(phoneTasks).value("localTitle").toString() != "Phone edit"
+            || row(phoneTasks).value("otherTitle").toString() != "PC edit"
+            || !phoneTasks.resolve(id, true))
+            return fail("Conflicting offline titles were lost or could not be resolved.");
+        if (!waitUntil([&] { return row(pcTasks).value("title").toString() == "Phone edit"
+                                && !row(phoneTasks).value("pending").toBool(); }, 18000)
+            || row(phoneTasks).value("draftConflict").toBool())
+            return fail("Resolved title did not sync exactly once.");
+        fixture.kill();
+        fixture.waitForFinished(3000);
+        return 0;
+    }
 
     const QByteArray pcPin(32, 'p'), phonePin(32, 'm'), otherPin(32, 'x');
     if (!pc->registerLanIdentity(pcPin) || !phone->registerLanIdentity(phonePin)

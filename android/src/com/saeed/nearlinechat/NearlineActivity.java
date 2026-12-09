@@ -204,10 +204,22 @@ public final class NearlineActivity extends QtActivity {
         super.onNewIntent(intent);
     }
 
+    private static final Object DEVICE_PROJECTION_REQUEST_LOCK = new Object();
+    private static long pendingDeviceProjection;
+
     public static boolean requestDeviceScreen(long id, boolean full) {
         final NearlineActivity activity = resumed.get();
         if (activity == null || activity.isFinishing()) return false;
-        activity.runOnUiThread(() -> NearlineProjection.request(activity, id, full));
+        synchronized (DEVICE_PROJECTION_REQUEST_LOCK) {
+            pendingDeviceProjection = id;
+        }
+        activity.runOnUiThread(() -> {
+            synchronized (DEVICE_PROJECTION_REQUEST_LOCK) {
+                if (pendingDeviceProjection != id) return;
+                pendingDeviceProjection = 0;
+                NearlineProjection.request(activity, id, full);
+            }
+        });
         return true;
     }
 
@@ -228,7 +240,10 @@ public final class NearlineActivity extends QtActivity {
     }
 
     public static void stopDeviceScreen(long id) {
-        NearlineProjection.stop(application, id);
+        synchronized (DEVICE_PROJECTION_REQUEST_LOCK) {
+            if (pendingDeviceProjection == id) pendingDeviceProjection = 0;
+            NearlineProjection.stop(application, id);
+        }
     }
 
     @Override

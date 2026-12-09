@@ -40,7 +40,7 @@ endif()
 
 qt_add_executable(NearlineChat MANUAL_FINALIZATION src/main.cpp src/preferences.h src/attachments.cpp src/attachments.h
     src/accountclient.cpp src/accountclient.h
-    src/devicesessionwire.cpp src/devicesessionwire.h src/devicecompanion.cpp src/devicecompanion.h src/devicecontrol_windows.cpp src/devicecontrol_windows.h
+    src/devicesessionwire.cpp src/devicesessionwire.h src/devicecompanion.cpp src/devicecompanion.h src/devicecontrol_windows.cpp src/devicecontrol_windows.h src/taskstore.cpp src/taskstore.h
     src/voiceclient.cpp src/voiceclient.h src/microphoneaccess.cpp src/microphoneaccess.h src/notices.cpp src/notices.h src/invites.cpp src/invites.h
     src/devicehost.cpp src/devicehost.h src/thirdparty/qrcodegen/qrcodegen.cpp)
 target_link_libraries(NearlineChat PRIVATE nearline-network nearline-quirc Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2
@@ -209,7 +209,7 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
         set_tests_properties(nearline-account-service PROPERTIES TIMEOUT 65 ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
         find_program(NEARLINE_OPENSSL_COMMAND openssl)
         if(NEARLINE_OPENSSL_COMMAND)
-            add_executable(NearlineAccountClientTest tests/accountclient_test.cpp src/accountclient.cpp src/accountclient.h)
+            add_executable(NearlineAccountClientTest tests/accountclient_test.cpp src/accountclient.cpp src/accountclient.h src/taskstore.cpp src/taskstore.h)
             target_include_directories(NearlineAccountClientTest PRIVATE src)
             target_link_libraries(NearlineAccountClientTest PRIVATE nearline-network)
             if(MSVC)
@@ -218,6 +218,10 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
             add_test(NAME nearline-account-client-over-https COMMAND NearlineAccountClientTest
                 "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/account_tls_fixture.py"
                 "${CMAKE_CURRENT_SOURCE_DIR}/relay/account_service.py" "${NEARLINE_OPENSSL_COMMAND}")
+            add_test(NAME nearline-private-tasks-over-https COMMAND NearlineAccountClientTest
+                "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/account_tls_fixture.py"
+                "${CMAKE_CURRENT_SOURCE_DIR}/relay/account_service.py" "${NEARLINE_OPENSSL_COMMAND}" --tasks)
+            set_tests_properties(nearline-private-tasks-over-https PROPERTIES TIMEOUT 110 ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
             set_tests_properties(nearline-account-client-over-https PROPERTIES TIMEOUT 90 ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
         endif()
         add_test(NAME nearline-desktop-activation COMMAND "${Python3_EXECUTABLE}"

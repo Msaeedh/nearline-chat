@@ -1,3 +1,4 @@
+#include "taskstore.h"
 #include "devicecompanion.h"
 #include "accountclient.h"
 #include "accountbackup.h"
@@ -434,6 +435,7 @@ int main(int argc, char **argv) {
     };
     QObject::connect(&quitNearlineAction, &QAction::triggered, &app, quitNearline);
     PreferencesTranslator translator;
+    TaskStore privateTaskStore(&accountClient);
     DeviceCompanion companion(&accountClient, &mesh);
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &companion, &DeviceCompanion::disable);
     QQmlApplicationEngine engine;
@@ -451,6 +453,7 @@ int main(int argc, char **argv) {
     };
     QObject::connect(&preferences, &Preferences::languageChanged, &engine, applyLanguage);
     applyLanguage();
+    engine.rootContext()->setContextProperty(QStringLiteral("privateTaskStore"), &privateTaskStore);
     engine.rootContext()->setContextProperty(QStringLiteral("deviceCompanion"), &companion);
     engine.rootContext()->setContextProperty(QStringLiteral("quitNearlineAction"), &quitNearlineAction);
     engine.rootContext()->setContextProperty(QStringLiteral("lanMesh"), &mesh);

@@ -54,6 +54,7 @@ public final class NearlineProjection extends Service {
     private static long requested;
     private static long running;
     private static boolean fullDisplay;
+    private static int captureWidth, captureHeight, captureRotation;
     private static int pendingCode;
     private static int nextCode = REQUEST_FIRST;
     private static byte[] latest;
@@ -74,6 +75,15 @@ public final class NearlineProjection extends Service {
     };
     private final MediaProjection.Callback projectionCallback = new MediaProjection.Callback() {
         @Override public void onStop() { finish(); }
+        @Override public void onCapturedContentResize(int width, int height) {
+            // OEMs may offer single-app capture even for a default-display request.
+            // Never send input with coordinates derived from a differently sized surface.
+            synchronized (LOCK) {
+                if (!fullDisplay || requested != localSession
+                        || width == captureWidth && height == captureHeight) return;
+            }
+            finish();
+        }
     };
 
     /** Called on the open Activity's main thread only, after the target presses Approve. */
@@ -156,6 +166,13 @@ public final class NearlineProjection extends Service {
         }
     }
 
+    public static boolean matchesControlGeometry(long session, int width, int height, int rotation) {
+        synchronized (LOCK) {
+            return fullDisplayActive(session) && width == captureWidth && height == captureHeight
+                && rotation == captureRotation;
+        }
+    }
+
     /** Single-consumer latest JPEG; null means none is available. Nothing is written to storage. */
     public static byte[] takeFrame(Context context, long session) {
         if (!unlocked(context)) {
@@ -201,6 +218,7 @@ public final class NearlineProjection extends Service {
             requested = 0;
             pendingCode = 0;
             fullDisplay = false;
+            captureWidth = captureHeight = captureRotation = 0;
             latest = null;
             latestAt = 0;
         }
@@ -249,6 +267,13 @@ public final class NearlineProjection extends Service {
             WindowManager windows = getSystemService(WindowManager.class);
             if (windows == null) throw new IllegalStateException("Display unavailable");
             windows.getDefaultDisplay().getRealMetrics(metrics);
+            synchronized (LOCK) {
+                if (requested == session) {
+                    captureWidth = metrics.widthPixels;
+                    captureHeight = metrics.heightPixels;
+                    captureRotation = windows.getDefaultDisplay().getRotation();
+                }
+            }
             float scale = Math.min(1f, (float) LONG_EDGE / Math.max(metrics.widthPixels, metrics.heightPixels));
             int width = Math.max(2, Math.round(metrics.widthPixels * scale));
             int height = Math.max(2, Math.round(metrics.heightPixels * scale));

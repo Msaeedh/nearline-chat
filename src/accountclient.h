@@ -123,6 +123,7 @@ signals:
     void messageDeleteFinished(const QString &id, bool ok);
 
 private:
+    friend class TaskStore;
     struct Response {
         int status = 0;
         QJsonObject data;

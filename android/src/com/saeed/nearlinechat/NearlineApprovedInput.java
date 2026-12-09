@@ -50,7 +50,7 @@ public final class NearlineApprovedInput extends AccessibilityService {
     public static boolean grant(Activity activity, long session, String localPackage, int rotation) {
         if (Looper.myLooper() != Looper.getMainLooper() || session <= 0 || service == null ||
                 !usable(activity) || rotation < 0 || rotation > 3 ||
-                !NearlineProjection.fullDisplayActive(session) || !selectable(activity, localPackage)) return false;
+                !geometryMatches(activity, session) || !selectable(activity, localPackage)) return false;
         synchronized (LOCK) {
             clearLocked();
             token = session;
@@ -68,7 +68,7 @@ public final class NearlineApprovedInput extends AccessibilityService {
 
     public static boolean active(long session) {
         synchronized (LOCK) {
-            return validLocked(session) && service != null && usable(service);
+            return validLocked(session) && service != null && usable(service) && geometryMatches(service, session);
         }
     }
 
@@ -104,7 +104,7 @@ public final class NearlineApprovedInput extends AccessibilityService {
                 if (token != session) return;
                 queued = false;
                 NearlineApprovedInput target = service;
-                if (target == null || !validLocked(session) || !usable(target)) {
+                if (target == null || !validLocked(session) || !usable(target) || !geometryMatches(target, session)) {
                     clearLocked();
                     return;
                 }
@@ -148,6 +148,15 @@ public final class NearlineApprovedInput extends AccessibilityService {
             NearlineProjection.stop(target, session);
             target.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN);
         });
+    }
+
+    private static boolean geometryMatches(Context context, long session) {
+        WindowManager manager = context.getSystemService(WindowManager.class);
+        if (manager == null) return false;
+        DisplayMetrics display = new DisplayMetrics();
+        manager.getDefaultDisplay().getRealMetrics(display);
+        return NearlineProjection.matchesControlGeometry(session, display.widthPixels,
+            display.heightPixels, manager.getDefaultDisplay().getRotation());
     }
 
     private static boolean usable(Context context) {

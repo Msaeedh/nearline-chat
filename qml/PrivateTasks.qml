@@ -1,0 +1,358 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+Popup {
+    id: sheet
+    objectName: "privateTasksSheet"
+
+    // taskStore owns persistence, authorization, validation and conflict
+    // resolution; this screen never infers authority from local UI state.
+    required property var appWindow
+    required property var taskStore
+    readonly property bool authenticated: Boolean(taskStore && taskStore.authenticated)
+    property int selectedBucket: 0
+    property date calendar: new Date()
+    property string editingId: ""
+    property string deletingId: ""
+
+    Timer {
+        interval: 60000
+        running: sheet.visible
+        repeat: true
+        onTriggered: sheet.calendar = new Date()
+    }
+
+    readonly property var visibleTasks: {
+        const rows = taskStore && authenticated ? taskStore.tasks || [] : []
+        return rows.filter(row => row.draftConflict || bucket(row.due, calendar) === selectedBucket)
+            .sort((a, b) => Number(Boolean(b.draftConflict)) - Number(Boolean(a.draftConflict))
+                || Number(Boolean(a.done)) - Number(Boolean(b.done))
+                || String(a.due || "").localeCompare(String(b.due || ""))
+                || String(a.title || "").localeCompare(String(b.title || ""))
+                || String(a.id).localeCompare(String(b.id)))
+    }
+
+    function bucket(due, now) {
+        if (!due) return 5
+        const localDay = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12)
+        const tomorrow = new Date(localDay)
+        tomorrow.setDate(localDay.getDate() + 1)
+        const first = Number(Qt.locale().firstDayOfWeek) % 7
+        const weekEnd = new Date(localDay)
+        weekEnd.setDate(localDay.getDate() + 6 - (localDay.getDay() - first + 7) % 7)
+        if (due <= Qt.formatDate(localDay, "yyyy-MM-dd")) return 0
+        if (due === Qt.formatDate(tomorrow, "yyyy-MM-dd")) return 1
+        if (due <= Qt.formatDate(weekEnd, "yyyy-MM-dd")) return 2
+        if (due.slice(0, 7) === Qt.formatDate(localDay, "yyyy-MM")) return 3
+        return 4
+    }
+
+    function validDue(value) {
+        if (!value) return true
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+        const parsed = Date.fromLocaleDateString(Qt.locale("en_US"), value, "yyyy-MM-dd")
+        return !isNaN(parsed.getTime()) && Qt.formatDate(parsed, "yyyy-MM-dd") === value
+    }
+
+    function conflictSummary(row, local) {
+        if (local ? row.localDeleted : row.otherDeleted) return qsTr("Deleted")
+        const title = (local ? row.localTitle : row.otherTitle) || qsTr("Untitled task")
+        const due = local ? row.localDue : row.otherDue
+        const done = local ? row.localDone : row.otherDone
+        const parts = [title]
+        if (due !== undefined) parts.push(due || qsTr("Undated"))
+        if (done !== undefined) parts.push(done ? qsTr("Complete") : qsTr("Incomplete"))
+        return parts.join(" · ")
+    }
+
+
+    function edit(row) {
+        editingId = row ? String(row.id) : ""
+        titleInput.text = row ? String(row.title || "") : ""
+        dateInput.text = row ? String(row.due || "") : ""
+        editor.open()
+    }
+
+    onOpened: calendar = new Date()
+    onClosed: {
+        editor.close()
+        deletion.close()
+        editingId = ""
+        deletingId = ""
+        titleInput.clear()
+        dateInput.clear()
+    }
+    onAuthenticatedChanged: if (!authenticated) {
+        editor.close()
+        deletion.close()
+        titleInput.clear()
+        dateInput.clear()
+        editingId = ""
+        deletingId = ""
+    }
+
+    anchors.centerIn: Overlay.overlay
+    width: Math.min(appWindow.width - 22, 560)
+    height: Math.min(appWindow.height - 44, 610)
+    modal: true
+    focus: true
+    padding: 14
+    palette.window: appWindow.sidebar
+    palette.windowText: appWindow.ink
+    palette.text: appWindow.ink
+    palette.base: appWindow.raised
+    palette.button: appWindow.raised
+    palette.buttonText: appWindow.ink
+    palette.highlight: appWindow.accent
+    palette.placeholderText: appWindow.hint
+
+    Timer {
+        interval: 60000
+        running: sheet.opened
+        repeat: true
+        onTriggered: sheet.calendar = new Date()
+    }
+
+    background: Rectangle {
+        radius: 16
+        color: sheet.appWindow.sidebar
+        border.color: sheet.appWindow.divider
+    }
+
+    contentItem: ColumnLayout {
+        spacing: 9
+
+        RowLayout {
+            Layout.fillWidth: true
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Private To-do")
+                color: sheet.appWindow.ink
+                font.bold: true
+                font.pixelSize: 20
+            }
+            Button {
+                text: qsTr("Add task")
+                visible: sheet.authenticated
+                onClicked: sheet.edit(null)
+            }
+            ToolButton {
+                text: "×"
+                Accessible.name: qsTr("Close Private To-do")
+                onClicked: sheet.close()
+            }
+        }
+
+        Label {
+            visible: !sheet.authenticated
+            Layout.fillWidth: true
+            text: qsTr("Sign in to your linked Nearline account to see private tasks.")
+            wrapMode: Text.Wrap
+            color: sheet.appWindow.hint
+        }
+
+        Label {
+            visible: text.length > 0
+            Layout.fillWidth: true
+            text: sheet.taskStore ? String(sheet.taskStore.message || "") : ""
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            color: sheet.appWindow.hint
+        }
+
+        ComboBox {
+            id: filter
+            objectName: "privateTaskBucket"
+            Layout.fillWidth: true
+            visible: sheet.authenticated
+            Accessible.name: qsTr("Task due date range")
+            currentIndex: sheet.selectedBucket
+            onActivated: (index) => sheet.selectedBucket = index
+            model: [qsTr("Today"), qsTr("Tomorrow"), qsTr("This week"),
+                qsTr("This month"), qsTr("Later"), qsTr("Undated")]
+        }
+
+        Label {
+            visible: sheet.authenticated && sheet.selectedBucket === 0
+            text: qsTr("Today includes overdue tasks.")
+            color: sheet.appWindow.hint
+        }
+
+        ListView {
+            id: list
+            objectName: "privateTaskList"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            visible: sheet.authenticated
+            spacing: 6
+            model: sheet.visibleTasks
+            ScrollBar.vertical: ScrollBar {}
+
+            Label {
+                anchors.centerIn: parent
+                visible: list.count === 0
+                text: qsTr("No tasks in this view.")
+                color: sheet.appWindow.hint
+            }
+
+            delegate: Rectangle {
+                id: card
+                required property var modelData
+                readonly property bool conflict: Boolean(modelData.draftConflict)
+                width: list.width - 11
+                height: rowLayout.implicitHeight + 14
+                radius: 9
+                color: sheet.appWindow.raised
+                border.color: conflict ? sheet.appWindow.accent : sheet.appWindow.divider
+
+                ColumnLayout {
+                    id: rowLayout
+                    anchors.fill: parent
+                    anchors.margins: 7
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        CheckBox {
+                            visible: !card.conflict
+                            checked: Boolean(card.modelData.done)
+                            Accessible.name: qsTr("Mark complete: %1").arg(card.modelData.title)
+                            onToggled: sheet.taskStore.setDone(String(card.modelData.id), checked)
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            color: sheet.appWindow.ink
+                            text: card.modelData.title || qsTr("Untitled task")
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                        }
+                    }
+
+                    Label {
+                        visible: text.length > 0 && !card.conflict
+                        text: card.modelData.due || ""
+                        textFormat: Text.PlainText
+                        color: sheet.appWindow.hint
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: card.conflict
+                        text: qsTr("This task changed on another device. Choose which version to keep.")
+                        wrapMode: Text.Wrap
+                        color: sheet.appWindow.hint
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: card.conflict
+                        text: qsTr("Mine: %1").arg(sheet.conflictSummary(card.modelData, true))
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: sheet.appWindow.ink
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: card.conflict
+                        text: qsTr("Other: %1").arg(sheet.conflictSummary(card.modelData, false))
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: sheet.appWindow.ink
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        Button {
+                            visible: card.conflict
+                            text: qsTr("Keep mine")
+                            onClicked: sheet.taskStore.resolve(String(card.modelData.id), true)
+                        }
+                        Button {
+                            visible: card.conflict
+                            text: qsTr("Keep other")
+                            onClicked: sheet.taskStore.resolve(String(card.modelData.id), false)
+                        }
+                        Button {
+                            visible: !card.conflict
+                            text: qsTr("Edit")
+                            onClicked: sheet.edit(card.modelData)
+                        }
+                        Button {
+                            visible: !card.conflict
+                            text: qsTr("Delete")
+                            onClicked: {
+                                sheet.deletingId = String(card.modelData.id)
+                                deletion.open()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Item { Layout.fillHeight: true; visible: !sheet.authenticated }
+    }
+
+    Dialog {
+        id: editor
+        anchors.centerIn: parent
+        width: Math.min(sheet.width - 12, 420)
+        modal: true
+        title: sheet.editingId ? qsTr("Edit task") : qsTr("Add task")
+        standardButtons: Dialog.Cancel
+        onOpened: titleInput.forceActiveFocus()
+
+        contentItem: ColumnLayout {
+            TextField {
+                id: titleInput
+                objectName: "privateTaskTitleInput"
+                Layout.fillWidth: true
+                placeholderText: qsTr("Task title")
+                Accessible.name: placeholderText
+                maximumLength: 256
+                onAccepted: if (save.enabled) save.clicked()
+            }
+            TextField {
+                id: dateInput
+                objectName: "privateTaskDueInput"
+                Layout.fillWidth: true
+                placeholderText: qsTr("Optional due date (YYYY-MM-DD)")
+                Accessible.name: placeholderText
+                maximumLength: 10
+                onAccepted: if (save.enabled) save.clicked()
+            }
+            Label {
+                visible: !sheet.validDue(dateInput.text)
+                text: qsTr("Enter a valid date in YYYY-MM-DD format.")
+                color: sheet.appWindow.hint
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+            }
+            Button {
+                id: save
+                objectName: "privateTaskSave"
+                text: qsTr("Save")
+                enabled: sheet.authenticated && titleInput.text.trim().length > 0
+                    && sheet.validDue(dateInput.text)
+                onClicked: {
+                    if (sheet.taskStore.save(sheet.editingId, titleInput.text.trim(), dateInput.text) !== false)
+                        editor.close()
+                }
+            }
+        }
+    }
+
+    Dialog {
+        id: deletion
+        anchors.centerIn: parent
+        width: Math.min(sheet.width - 12, 420)
+        modal: true
+        title: qsTr("Delete this task?")
+        standardButtons: Dialog.Yes | Dialog.Cancel
+        onAccepted: if (sheet.authenticated && sheet.deletingId) sheet.taskStore.erase(sheet.deletingId)
+        contentItem: Label {
+            text: qsTr("The task will be deleted from your linked devices when they sync.")
+            wrapMode: Text.Wrap
+        }
+    }
+}

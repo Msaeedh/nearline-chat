@@ -3060,6 +3060,10 @@ ApplicationWindow {
                         onClicked: { mainNavigation.close(); deviceConnections.open() }
                     }
                     DrawerAction {
+                        text: qsTr("Private To-do")
+                        onClicked: { mainNavigation.close(); privateTasks.open() }
+                    }
+                    DrawerAction {
                         objectName: "drawerSettingsButton"
                         text: qsTr("Settings")
                         onClicked: { mainNavigation.close(); win.showSettings(0) }
@@ -3078,6 +3082,7 @@ ApplicationWindow {
         desktopDock: win.compact ? null : (win.roomWorkspaceVisible ? roomWorkspace : directConversationPane)
         account: accountClient
     }
+    PrivateTasks { id: privateTasks; appWindow: win; taskStore: privateTaskStore }
     DeviceConnections { id: deviceConnections; app: win; bridge: deviceCompanion }
     SettingsSheet {
         id: settings
