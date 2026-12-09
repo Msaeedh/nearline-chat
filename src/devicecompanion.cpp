@@ -1,4 +1,5 @@
 #include "devicecompanion.h"
+#include "linkedfoldercompare.h"
 #include "localpairing.h"
 #include "peerhub.h"
 #include "wakeonlan.h"
@@ -28,8 +29,10 @@
 
 namespace {
 using Win = NearlineDeviceSession::WindowsDeviceControl;
+using LockState = NearlineDeviceLock::State;
 #ifdef Q_OS_ANDROID
 constexpr auto activity = "com/saeed/nearlinechat/NearlineActivity";
+constexpr auto lockAdmin = "com/saeed/nearlinechat/NearlineLockAdmin";
 constexpr auto input = "com/saeed/nearlinechat/NearlineApprovedInput";
 constexpr auto playback = "com/saeed/nearlinechat/NearlinePlaybackCapture";
 constexpr auto projection = "com/saeed/nearlinechat/NearlineProjection";
@@ -37,7 +40,17 @@ constexpr auto projection = "com/saeed/nearlinechat/NearlineProjection";
 }
 
 DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *parent)
-    : QObject(parent), pairing_(store), peerHub_(mesh), wire_(store) {
+    : QObject(parent), pairing_(store), peerHub_(mesh), wire_(store), lockProbeWire_(store) {
+    connect(&wire_, &DeviceSessionWire::lockProbeRequested, this, [this] {
+        if (!wantsListener_ || !peerHub_->active() || !wire_.sendLockState(localLockState())) wire_.stop();
+    });
+    connect(&lockProbeWire_, &DeviceSessionWire::lockStateReceived, this, [this](LockState state) {
+        rememberLockState(lockProbeId_, lockProbeRoute_, state);
+    });
+    connect(&lockProbeWire_, &DeviceSessionWire::lockProbeFinished, this, [this] {
+        lockProbeId_.clear();
+        lockProbeRoute_.clear();
+    });
     storageWorker_ = new QObject;
     storageWorker_->moveToThread(&storageThread_);
     connect(&storageThread_, &QThread::finished, storageWorker_, &QObject::deleteLater);
@@ -116,13 +129,35 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
             return;
         }
         if (caps == Policy::Lock) {
-            if (!Win::supported()) { stop(); return; }
+            if (!supported() || localLockState() != LockState::Unlocked) { stop(); return; }
+#ifdef Q_OS_ANDROID
+            const auto context = QNativeInterface::QAndroidApplication::context();
+            if (!context.isValid() || !QJniObject::callStaticMethod<jboolean>(lockAdmin, "allowed",
+                    "(Landroid/content/Context;)Z", context.object<jobject>())) {
+                stop();
+                setState("idle", tr("To accept phone lock requests, first enable Android lock permission locally."));
+                return;
+            }
+            setState("offer", tr("%1 requests to lock this phone. Approving locks it now.").arg(name));
+#else
             setState("offer", tr("%1 requests to lock this PC. Approving locks it now.").arg(name));
+#endif
             return;
         }
         if (caps == Policy::Pointer) {
             if (!Win::supported() || type != "phone") { stop(); return; }
             setState("offer", tr("%1 wants to use this PC’s mouse. No screen will be shared.").arg(name));
+            return;
+        }
+        if (caps == Policy::ExtendedDisplay) {
+            if (!Win::supported() || type != "phone") { stop(); return; }
+            extendedDisplayOptions_ = Win::extendedDisplays();
+            if (extendedDisplayOptions_.isEmpty()) {
+                stop();
+                setState("idle", tr("No separate extended display was found. In Windows Display settings, choose Extend, not Duplicate."));
+                return;
+            }
+            setState("offer", tr("%1 wants to view one extended display. Choose which one to share. Your main display and remote controls stay private.").arg(name));
             return;
         }
         if (!(caps & Policy::Screen)) { stop(); return; }
@@ -154,13 +189,19 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
         }
         if (caps == Policy::Lock) {
             lockAge_.start();
-            setState(producing ? "locking" : "waitingLock", tr("Waiting for Windows to confirm that the PC is locked…"));
+            setState(producing ? "locking" : "waitingLock", tr("Waiting for the device to confirm it is locked…"));
             return;
         }
         if (caps == Policy::Pointer) {
             setState(producing ? "pointerSharing" : "touchpad", producing
                      ? tr("The linked phone is controlling the pointer. No screen is shared.")
                      : tr("Slide to move. Tap to click, hold to right-click, or slide with two fingers to scroll."));
+            return;
+        }
+        if (caps == Policy::ExtendedDisplay) {
+            setState(producing ? "sharing" : "viewing",
+                     producing ? tr("Sharing the selected extended display, view only.")
+                               : tr("Viewing the PC’s selected extended display. Drag a window onto it using the PC."));
             return;
         }
         if (producing) setState("sharing", caps & Policy::Control ? tr("Screen and control are active.") : tr("Screen sharing is active."));
@@ -197,9 +238,14 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
     });
     connect(&wire_, &DeviceSessionWire::lockResultReceived, this, [this](bool confirmed) {
         if (state_ != "waitingLock") return;
+        if (confirmed) {
+            const auto route = statusRoute(requestedDevice_);
+            if (route.value("fingerprint").toByteArray() == wire_.peerFingerprint())
+                rememberLockState(requestedDevice_, route, LockState::Locked);
+        }
         stop();
-        setState("idle", confirmed ? tr("Windows confirmed that the PC is locked.")
-                                   : tr("Windows did not confirm the lock."));
+        setState("idle", confirmed ? tr("The device confirmed that it is locked.")
+                                   : tr("The device did not confirm the lock."));
     });
     connect(&wire_, &DeviceSessionWire::sessionStopped, this, [this] {
         resetStorage();
@@ -217,6 +263,7 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
 #endif
         androidWantsControl_ = androidStarted_ = androidTarget_ = false;
         androidApprovalAge_.invalidate();
+        extendedDisplayOptions_.clear();
         windows_.stop();
         const bool waitingLock = requestedLock() && (state_ == "connecting" || state_ == "waitingLock");
         const auto lockMessage = state_ == "lockReported" ? message_ : QString();
@@ -232,6 +279,7 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
 }
 
 DeviceCompanion::~DeviceCompanion() {
+    lockProbeWire_.stop();
     wire_.stop();
     auto host = storageHost_;
     if (storageThread_.isRunning()) {
@@ -256,13 +304,19 @@ QVariantList DeviceCompanion::devices() const {
         auto row = entry.toMap();
         const auto id = row.value("device_id").toString();
         if (id.isEmpty()) continue;
-        bool onLan = false;
-        for (const auto &route : routes) {
-            if (pairing_->verifiedPeer(route.toMap().value("fingerprint").toByteArray()) == id) {
-                onLan = true; break;
+        QVariantMap route;
+        for (const auto &candidate : routes) {
+            const auto map = candidate.toMap();
+            if (pairing_->verifiedPeer(map.value("fingerprint").toByteArray()) == id) {
+                route = map; break;
             }
         }
+        const bool onLan = !route.isEmpty();
+        const auto lockState = remoteLockState(id, route);
         row["localSessionAvailable"] = onLan;
+        row["lockState"] = int(lockState);
+        row["canRequestPhoneLock"] = row.value("device_type") == "phone"
+            && NearlineDeviceLock::canRequest(lockState, onLan);
         row["wakeConfigured"] = QSettings().contains(wakeKey(id));
         result.append(row);
     }
@@ -300,6 +354,30 @@ bool DeviceCompanion::startViewing(const QString &id, bool control) {
         }
     }
     return startSession(id, caps);
+}
+
+bool DeviceCompanion::requestExtendedDisplay(const QString &id) {
+#ifdef Q_OS_ANDROID
+    for (const auto &device : pairing_->devices()) {
+        const auto row = device.toMap();
+        if (row.value("device_id").toString() == id && row.value("device_type") == "pc")
+            return startSession(id, Policy::ExtendedDisplay);
+    }
+#else
+    Q_UNUSED(id)
+#endif
+    return false;
+}
+
+void DeviceCompanion::approveExtendedDisplay(const QString &token) {
+    if (state_ != "offer" || !requestedExtendedDisplay() || token.isEmpty()) return;
+    bool listed = false;
+    for (const auto &entry : extendedDisplayOptions_)
+        listed |= entry.toMap().value("token").toString() == token;
+    if (!listed || !windows_.startExtendedDisplay(token) || !wire_.approveLocally(Policy::ExtendedDisplay)) {
+        stop();
+        setState("idle", tr("The selected extended display could not be shared. Check Windows Display settings."));
+    }
 }
 
 QString DeviceCompanion::wakeKey(const QString &id) const {
@@ -346,13 +424,133 @@ void DeviceCompanion::forgetWake(const QString &id) {
     emit changed();
 }
 
+LockState DeviceCompanion::localLockState() {
+#ifdef Q_OS_ANDROID
+    const auto context = QNativeInterface::QAndroidApplication::context();
+    if (!context.isValid()) return LockState::Unknown;
+    return NearlineDeviceLock::decode(QJniObject::callStaticMethod<jint>(lockAdmin, "state",
+        "(Landroid/content/Context;)I", context.object<jobject>())).value_or(LockState::Unknown);
+#elif defined(Q_OS_WIN)
+    switch (Win::lockState()) {
+    case Win::LockState::Locked: return LockState::Locked;
+    case Win::LockState::Unlocked: return LockState::Unlocked;
+    case Win::LockState::Unknown: break;
+    }
+#endif
+    return LockState::Unknown;
+}
+
+QVariantMap DeviceCompanion::statusRoute(const QString &id) const {
+    if (id.isEmpty()) return {};
+    for (const auto &entry : peerHub_->deviceSessionRoutes()) {
+        const auto route = entry.toMap();
+        if (route.value("lockStateProbe").toBool()
+            && pairing_->verifiedPeer(route.value("fingerprint").toByteArray()) == id) return route;
+    }
+    return {};
+}
+
+LockState DeviceCompanion::remoteLockState(const QString &id, const QVariantMap &route) const {
+    const auto found = lockRecords_.constFind(id);
+    if (route.isEmpty() || found == lockRecords_.cend() || !found->age.isValid()) return LockState::Unknown;
+    return NearlineDeviceLock::visibleState(found->state, found->age.elapsed(), found->route == route);
+}
+
+void DeviceCompanion::rememberLockState(const QString &id, const QVariantMap &route, LockState state) {
+    if (id.isEmpty() || route.isEmpty() || statusRoute(id) != route) return;
+    const auto previous = remoteLockState(id, route);
+    auto &record = lockRecords_[id];
+    record.route = route;
+    record.state = state;
+    record.age.start();
+    if (previous != state) emit changed();
+}
+
+void DeviceCompanion::watchLockStatus(bool watch) {
+    if (watchLockStatus_ == watch) return;
+    watchLockStatus_ = watch;
+    lockPollAge_.invalidate();
+    if (!watch) {
+        lockProbeWire_.stop();
+        lockRecords_.clear();
+        emit changed();
+    } else {
+        pollLockStates();
+    }
+}
+
+void DeviceCompanion::pollLockStates() {
+    if (!watchLockStatus_ || !supported() || !wantsListener_) return;
+    if (lockPollAge_.isValid() && lockPollAge_.elapsed() < 1400) return;
+    lockPollAge_.start();
+#ifdef Q_OS_ANDROID
+    if (QGuiApplication::applicationState() == Qt::ApplicationActive) {
+        const auto context = QNativeInterface::QAndroidApplication::context();
+        const bool flag = context.isValid() && QJniObject::callStaticMethod<jboolean>(lockAdmin, "allowed",
+            "(Landroid/content/Context;)Z", context.object<jobject>());
+        if (flag != androidLockAllowed_) { androidLockAllowed_ = flag; emit changed(); }
+    }
+#endif
+    QList<QPair<QString, QVariantMap>> candidates;
+    for (const auto &entry : pairing_->devices()) {
+        const auto id = entry.toMap().value("device_id").toString();
+        const auto route = statusRoute(id);
+        if (!route.isEmpty()) candidates.append({id, route});
+    }
+    bool discarded = false;
+    for (auto it = lockRecords_.begin(); it != lockRecords_.end();) {
+        if (it->route != statusRoute(it.key())
+                || (it->state != LockState::Unknown
+                    && remoteLockState(it.key(), it->route) == LockState::Unknown)) {
+            it = lockRecords_.erase(it);
+            discarded = true;
+        } else ++it;
+    }
+    if (discarded) emit changed();
+    if (candidates.isEmpty() || !lockProbeId_.isEmpty()
+            || QGuiApplication::applicationState() != Qt::ApplicationActive) return;
+    lockPollIndex_ %= candidates.size();
+    const auto &next = candidates.at(lockPollIndex_++);
+    lockProbeId_ = next.first;
+    lockProbeRoute_ = next.second;
+    if (!lockProbeWire_.probeLockState(QHostAddress(lockProbeRoute_.value("address").toString()),
+            quint16(lockProbeRoute_.value("port").toUInt()), lockProbeRoute_.value("fingerprint").toByteArray())) {
+        lockProbeId_.clear();
+        lockProbeRoute_.clear();
+    }
+}
+
 bool DeviceCompanion::requestLock(const QString &id) {
     for (const auto &entry : pairing_->devices()) {
         const auto row = entry.toMap();
-        if (row.value("device_id").toString() == id && row.value("device_type") == "pc")
+        if (row.value("device_id").toString() != id) continue;
+        const auto type = row.value("device_type").toString();
+        if (type == "pc") return startSession(id, Policy::Lock);
+        if (type != "phone") return false;
+        const auto route = statusRoute(id);
+        if (NearlineDeviceLock::canRequest(remoteLockState(id, route), !route.isEmpty())) {
+            // A probe never acted on the device. Stop our probe before asking
+            // for a separately approved lock on the regular session channel.
+            lockProbeWire_.stop();
             return startSession(id, Policy::Lock);
+        }
     }
     return false;
+}
+
+void DeviceCompanion::setAndroidLockPermission(bool enable) {
+#ifdef Q_OS_ANDROID
+    if (state_ != "idle" || QGuiApplication::applicationState() != Qt::ApplicationActive) return;
+    QNativeInterface::QAndroidApplication::runOnAndroidMainThread([enable]() -> QVariant {
+        const auto context = QNativeInterface::QAndroidApplication::context();
+        if (context.isValid()) QJniObject::callStaticMethod<jboolean>(lockAdmin,
+                enable ? "openPermission" : "removePermission",
+                "(Landroid/content/Context;)Z", context.object<jobject>());
+        return {};
+    });
+#else
+    Q_UNUSED(enable);
+#endif
 }
 
 bool DeviceCompanion::startTouchpad(const QString &id) {
@@ -392,7 +590,7 @@ bool DeviceCompanion::startSession(const QString &id, quint32 caps) {
 }
 
 void DeviceCompanion::approve(bool control) {
-    if (state_ != "offer") return;
+    if (state_ != "offer" || requestedExtendedDisplay()) return;
     if (requestedStorage()) {
         if (!control) { stop(); return; }
 #ifdef Q_OS_ANDROID
@@ -432,12 +630,23 @@ void DeviceCompanion::approve(bool control) {
         return;
     }
     if (requestedLock()) {
-        if (!control || !windows_.start(false, false, true)
-            || !wire_.approveLocally(Policy::Lock)) { stop(); return; }
-        if (!windows_.lock()) {
+        if (!control || QGuiApplication::applicationState() != Qt::ApplicationActive
+                || localLockState() != LockState::Unlocked) { stop(); return; }
+#ifdef Q_OS_ANDROID
+        const auto context = QNativeInterface::QAndroidApplication::context();
+        if (!context.isValid() || !QJniObject::callStaticMethod<jboolean>(lockAdmin, "allowed",
+                "(Landroid/content/Context;)Z", context.object<jobject>())
+                || !wire_.approveLocally(Policy::Lock)) { stop(); return; }
+        const bool accepted = QJniObject::callStaticMethod<jboolean>(lockAdmin, "requestLock",
+            "(Landroid/content/Context;)Z", context.object<jobject>());
+#else
+        if (!windows_.start(false, false, true) || !wire_.approveLocally(Policy::Lock)) { stop(); return; }
+        const bool accepted = windows_.lock();
+#endif
+        if (!accepted) {
             (void)wire_.sendLockResult(false);
             lockAge_.restart();
-            setState("lockReported", tr("Windows did not accept the lock request."));
+            setState("lockReported", tr("The device did not accept the lock request."));
         }
         return;
     }
@@ -484,6 +693,8 @@ void DeviceCompanion::stop() { wire_.stop(); }
 
 void DeviceCompanion::disable() {
     wantsListener_ = false;
+    lockProbeWire_.stop();
+    lockRecords_.clear();
     peerHub_->setDeviceSessionPort(0);
     wire_.stopListening();
     tick_.stop();
@@ -504,6 +715,7 @@ void DeviceCompanion::tick() {
         }
     }
     if (!peerHub_->active() && state_ != "idle") { stop(); return; }
+    pollLockStates();
     if ((state_ == "storageSharing" || state_ == "storageBrowsing") && storageAge_.elapsed() >= 10 * 60 * 1000) {
         stop(); return;
     }
@@ -536,11 +748,11 @@ void DeviceCompanion::tick() {
     }
     if (state_ == "waitingLock" && lockAge_.elapsed() >= 7000) { stop(); return; }
     if (state_ == "locking") {
-        const bool confirmed = Win::lockState() == Win::LockState::Locked;
+        const bool confirmed = localLockState() == LockState::Locked;
         if (confirmed || lockAge_.elapsed() >= 4200) {
             (void)wire_.sendLockResult(confirmed);
             lockAge_.restart();
-            setState("lockReported", confirmed ? tr("PC locked.") : tr("Windows did not confirm the lock."));
+            setState("lockReported", confirmed ? tr("Device locked.") : tr("The device did not confirm the lock."));
         }
         return;
     }
@@ -550,7 +762,7 @@ void DeviceCompanion::tick() {
         return;
     }
 #ifdef Q_OS_ANDROID
-    const bool inputEnabled = QJniObject::callStaticMethod<jboolean>(input, "enabled", "()Z");
+    const bool inputEnabled = QJniObject::callStaticMethod<jboolean>(input, "controlEnabled", "()Z");
     if (androidInputEnabled_ != inputEnabled) {
         androidInputEnabled_ = inputEnabled;
         emit changed();
@@ -562,7 +774,7 @@ void DeviceCompanion::tick() {
                 androidStarted_ = true;
                 if (androidWantsControl_) {
                     androidApprovalAge_.restart();
-                    setState("androidInputApproval", tr("Choose and approve one Android app locally before allowing input."));
+                    setState("androidInputApproval", tr("Approve control on this phone. You can stop anytime from the screen-sharing notification."));
                 } else if (!wire_.approveLocally(Policy::Screen)) stop();
             } else if (androidApprovalAge_.elapsed() > 50000
                        || (!projectionState && androidApprovalAge_.elapsed() > 1500)) stop();
@@ -592,7 +804,12 @@ void DeviceCompanion::tick() {
     if (state_ == "pointerSharing" && !windows_.pointerActive()) { stop(); return; }
     if (state_ == "sharing") {
         const auto frame = windows_.frame();
-        if (frame.isNull()) { stop(); return; }
+        if (frame.isNull()) {
+            const bool wasExtended = granted_ == Policy::ExtendedDisplay;
+            stop();
+            if (wasExtended) setState("idle", tr("The selected extended display is no longer available. Sharing stopped."));
+            return;
+        }
         QByteArray jpeg;
         QBuffer out(&jpeg);
         if (out.open(QIODevice::WriteOnly) && frame.save(&out, "JPEG", 65)) wire_.sendFrame(jpeg);
@@ -665,9 +882,24 @@ void DeviceCompanion::receive(quint32 cap, const QJsonObject &args) {
     if (state_ != "sharing" || cap != Policy::Control || !(granted_ & Policy::Control)) return;
     const auto kind = args.value("kind").toString();
 #ifdef Q_OS_ANDROID
-    if (kind == "tap")
+    if (kind == "tap" && args.size() == 3)
         (void)QJniObject::callStaticMethod<jboolean>(input, "tap", "(JDD)Z",
             jlong(androidSession_), jdouble(args.value("x").toDouble(-1)), jdouble(args.value("y").toDouble(-1)));
+    else if (kind == "swipe" && args.size() == 5)
+        (void)QJniObject::callStaticMethod<jboolean>(input, "swipe", "(JDDDD)Z", jlong(androidSession_),
+            jdouble(args.value("x1").toDouble(-1)), jdouble(args.value("y1").toDouble(-1)),
+            jdouble(args.value("x2").toDouble(-1)), jdouble(args.value("y2").toDouble(-1)));
+    else if (kind == "navigate" && args.size() == 2) {
+        const auto action = args.value("action").toInt(-1);
+        if (action >= 0 && action <= 2)
+            (void)QJniObject::callStaticMethod<jboolean>(input, "navigate", "(JI)Z",
+                jlong(androidSession_), jint(action));
+    } else if (kind == "text" && args.size() == 2) {
+        const auto text = args.value("text").toString();
+        if (!text.isEmpty() && text.size() <= 160)
+            (void)QJniObject::callStaticMethod<jboolean>(input, "typeText", "(JLjava/lang/String;)Z",
+                jlong(androidSession_), QJniObject::fromString(text).object<jstring>());
+    }
 #else
     if (kind == "tap") (void)windows_.click(args.value("x").toDouble(-1), args.value("y").toDouble(-1), Win::Button::Left);
     else if (kind == "key") {
@@ -701,8 +933,20 @@ bool DeviceCompanion::key(int index) {
         && wire_.sendInput(Policy::Control, {{"kind", "key"}, {"index", index}});
 }
 
+bool DeviceCompanion::androidNavigate(int action) {
+    return controlling() && androidTarget_ && action >= 0 && action <= 2
+        && wire_.sendInput(Policy::Control, {{"kind", "navigate"}, {"action", action}});
+}
+
+bool DeviceCompanion::androidSwipe(double x1, double y1, double x2, double y2) {
+    const auto inFrame = [](double n) { return std::isfinite(n) && n >= 0 && n < 1; };
+    return controlling() && androidTarget_ && inFrame(x1) && inFrame(y1) && inFrame(x2) && inFrame(y2)
+        && (std::abs(x1 - x2) >= 0.03 || std::abs(y1 - y2) >= 0.03)
+        && wire_.sendInput(Policy::Control, {{"kind", "swipe"}, {"x1", x1}, {"y1", y1}, {"x2", x2}, {"y2", y2}});
+}
+
 bool DeviceCompanion::typeText(const QString &text) {
-    return controlling() && !androidTarget_ && !text.isEmpty() && text.size() <= 160
+    return controlling() && !text.isEmpty() && text.size() <= 160
         && wire_.sendInput(Policy::Control, {{"kind", "text"}, {"text", text}});
 }
 
@@ -765,6 +1009,9 @@ void DeviceCompanion::serveStorage(const QJsonObject &request) {
 
 bool DeviceCompanion::sendStorage(const QString &action, const QJsonObject &args) {
     if (state_ != "storageBrowsing" || !storageAction_.isEmpty()) return false;
+    // A comparison refers to one immutable browsing snapshot, not a later response.
+    clearStorageComparison();
+    if (action == "list" || action == "enter" || action == "back") storageListingReady_ = false;
     auto request = args;
     request.insert("action", action);
     if (!wire_.sendStorageRequest(request)) { stop(); return false; }
@@ -779,6 +1026,107 @@ void DeviceCompanion::storageEnter(const QString &name) { sendStorage("enter", {
 void DeviceCompanion::storageBack() { sendStorage("back"); }
 void DeviceCompanion::storageCreateFolder(const QString &name) { sendStorage("mkdir", {{"name", name}}); }
 void DeviceCompanion::storageRemove(const QString &name) { sendStorage("remove", {{"name", name}}); }
+
+void DeviceCompanion::clearStorageComparison()
+{
+#ifdef Q_OS_ANDROID
+    if (storageCompareAndroidPending_) {
+        QJniObject::callStaticMethod<void>(activity, "cancelComparisonFolder", "(J)V", jlong(storageComparisonToken_));
+        storageCompareAndroidPending_ = false;
+    }
+#endif
+    ++storageComparisonToken_;
+    storageComparisonAge_.invalidate();
+    if (storageComparisonState_.isEmpty() && storageComparisonRows_.isEmpty()) return;
+    storageComparisonRows_.clear();
+    storageComparisonState_.clear();
+    emit storageComparisonChanged();
+}
+
+void DeviceCompanion::finishStorageComparison(quint64 token, const QVariantList &local, bool partial, bool available)
+{
+    if (storageComparisonToken_ != token || !storageComparisonAvailable()) return;
+    storageComparisonAge_.invalidate();
+    const auto here = NearlineFolderCompare::fromRows(local, partial);
+    const auto there = NearlineFolderCompare::fromRows(storageRows_, storageListingPartial_);
+    storageComparisonRows_ = available ? NearlineFolderCompare::compare(here, there) : QVariantList{};
+    storageComparisonState_ = !available || !here.available || !there.available ? "unavailable"
+        : (here.partial || there.partial ? "partial" : "ready");
+    emit storageComparisonChanged();
+}
+
+void DeviceCompanion::compareStorageFolder(const QUrl &folder)
+{
+#ifndef Q_OS_ANDROID
+    if (!storageComparisonAvailable() || !folder.isLocalFile()) return;
+    const auto path = folder.toLocalFile();
+    clearStorageComparison();
+    const auto token = storageComparisonToken_;
+    storageComparisonState_ = "working";
+    emit storageComparisonChanged();
+    auto *self = this;
+    QMetaObject::invokeMethod(storageWorker_, [self, token, path] {
+        // The companion destructor waits for the storage thread; delivery is
+        // context-bound, so callbacks cannot run after the companion is gone.
+        const auto snapshot = NearlineFolderCompare::readLocal(path);
+        QVariantList rows;
+        for (auto it = snapshot.entries.cbegin(); it != snapshot.entries.cend(); ++it)
+            rows.append(QVariantMap{{"name", it.key()}, {"directory", it->directory}, {"size", it->size}});
+        QMetaObject::invokeMethod(self, [self, token, rows = std::move(rows),
+                                          partial = snapshot.partial, available = snapshot.available] {
+            self->finishStorageComparison(token, rows, partial, available);
+        }, Qt::QueuedConnection);
+    }, Qt::QueuedConnection);
+#else
+    Q_UNUSED(folder)
+#endif
+}
+
+void DeviceCompanion::pickAndroidStorageComparisonFolder()
+{
+#ifdef Q_OS_ANDROID
+    if (!storageComparisonAvailable()) return;
+    clearStorageComparison();
+    const auto token = storageComparisonToken_;
+    storageCompareAndroidPending_ = QJniObject::callStaticMethod<jboolean>(
+        activity, "requestComparisonFolder", "(J)Z", jlong(token));
+    if (!storageCompareAndroidPending_) { finishStorageComparison(token, {}, false, false); return; }
+    storageComparisonState_ = "working";
+    storageComparisonAge_.start();
+    emit storageComparisonChanged();
+    pollStorageComparisonFolder(token);
+#endif
+}
+
+void DeviceCompanion::pollStorageComparisonFolder(quint64 token)
+{
+#ifdef Q_OS_ANDROID
+    if (storageComparisonToken_ != token || !storageCompareAndroidPending_) return;
+    const auto reply = QJniObject::callStaticObjectMethod(activity, "takeComparisonFolder", "(J)[B", jlong(token));
+    if (!reply.isValid()) {
+        if (storageComparisonAge_.isValid() && storageComparisonAge_.elapsed() < 60 * 1000) {
+            QTimer::singleShot(200, this, [this, token] { pollStorageComparisonFolder(token); });
+        } else {
+            QJniObject::callStaticMethod<void>(activity, "cancelComparisonFolder", "(J)V", jlong(token));
+            storageCompareAndroidPending_ = false;
+            finishStorageComparison(token, {}, false, false);
+        }
+        return;
+    }
+    storageCompareAndroidPending_ = false;
+    QJniEnvironment jni;
+    const auto array = reply.object<jbyteArray>();
+    const auto size = jni->GetArrayLength(array);
+    if (size <= 0 || size > 384 * 1024) { finishStorageComparison(token, {}, false, false); return; }
+    QByteArray bytes(size, char(0));
+    jni->GetByteArrayRegion(array, 0, size, reinterpret_cast<jbyte *>(bytes.data()));
+    const auto value = QJsonDocument::fromJson(bytes).object();
+    const auto rows = value.value("entries");
+    finishStorageComparison(token, rows.toArray().toVariantList(), value.value("partial").toBool(), rows.isArray());
+#else
+    Q_UNUSED(token)
+#endif
+}
 
 void DeviceCompanion::storageDownload(const QString &name) {
     if (state_ != "storageBrowsing" || storageBusy() || name.isEmpty() || name.size() > 180
@@ -860,12 +1208,15 @@ void DeviceCompanion::receiveStorage(const QJsonObject &response) {
         return;
     }
     if (action == "list" || action == "enter" || action == "back") {
-        const auto rows = response.value("rows").toArray();
-        if (rows.size() > 120) { stop(); return; }
+        const auto rowsValue = response.value("rows");
+        const auto rows = rowsValue.toArray();
+        if (!rowsValue.isArray() || rows.size() > NearlineFolderCompare::EntryLimit) { stop(); return; }
         storageRows_ = rows.toVariantList();
         storageLocation_ = response.value("location").toString().left(2300);
         storageCanGoBack_ = response.value("back").toBool();
-        if (response.value("truncated").toBool())
+        storageListingReady_ = !storageLocation_.isEmpty();
+        storageListingPartial_ = response.value("truncated").toBool();
+        if (storageListingPartial_)
             setState("storageBrowsing", tr("This preview shows up to 120 entries per folder."));
     } else if (action == "read-open") {
         storageRemaining_ = response.value("size").toInteger(-1);
@@ -900,6 +1251,8 @@ void DeviceCompanion::receiveStorage(const QJsonObject &response) {
 
 void DeviceCompanion::resetStorage() {
     ++storageEpoch_;
+    clearStorageComparison();
+    storageListingPartial_ = storageListingReady_ = false;
 #ifdef Q_OS_ANDROID
     if (requestedStorage() && storageAndroidSession_)
         QJniObject::callStaticMethod<void>(activity, "stopDeviceStorage", "(J)V", jlong(storageAndroidSession_));

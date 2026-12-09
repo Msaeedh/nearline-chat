@@ -19,7 +19,9 @@ Popup {
     padding: 12
     closePolicy: Popup.NoAutoClose
     background: Rectangle { radius: 12; color: devicePanel.app.sidebar; border.color: devicePanel.app.divider }
+    onOpened: bridge.watchLockStatus(true)
     onClosed: {
+        bridge.watchLockStatus(false)
         remoteText.clear()
         bridge.stop()
     }
@@ -53,10 +55,18 @@ Popup {
             visible: devicePanel.bridge.state === "idle"
             NLButton {
                 visible: Qt.platform.os === "android"
-                text: qsTr("Open Android input permission settings")
+                text: qsTr("Open Android accessibility settings")
                 base: devicePanel.app.raised; ink: devicePanel.app.ink
                 stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
                 onClicked: devicePanel.bridge.openAndroidInputSettings()
+            }
+            NLButton {
+                visible: Qt.platform.os === "android"
+                text: devicePanel.bridge.androidLockAllowed ? qsTr("Disable Android lock permission")
+                                                         : qsTr("Enable Android lock permission")
+                base: devicePanel.app.raised; ink: devicePanel.app.ink
+                stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
+                onClicked: devicePanel.bridge.setAndroidLockPermission(!devicePanel.bridge.androidLockAllowed)
             }
         }
 
@@ -133,6 +143,15 @@ Popup {
                         color: devicePanel.app.ink
                         elide: Text.ElideRight
                     }
+                    Label {
+                        Layout.fillWidth: true
+                        text: !connectionRow.modelData.localSessionAvailable ? qsTr("Not reachable · Lock status unknown")
+                            : connectionRow.modelData.lockState === 1 ? qsTr("Locked")
+                            : connectionRow.modelData.lockState === 2 ? qsTr("Unlocked")
+                            : qsTr("Lock status unknown")
+                        color: devicePanel.app.hint
+                        elide: Text.ElideRight
+                    }
                     RowLayout {
                         Layout.fillWidth: true
                         NLButton {
@@ -182,6 +201,14 @@ Popup {
                         }
                     }
                     NLButton {
+                        text: qsTr("View extended display")
+                        visible: Qt.platform.os === "android" && connectionRow.modelData.device_type === "pc"
+                        enabled: connectionRow.modelData.localSessionAvailable
+                        base: devicePanel.app.raised; ink: devicePanel.app.ink
+                        stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
+                        onClicked: devicePanel.bridge.requestExtendedDisplay(connectionRow.modelData.device_id)
+                    }
+                    NLButton {
                         text: qsTr("Browse approved folder")
                         enabled: connectionRow.modelData.localSessionAvailable
                         base: devicePanel.app.raised; ink: devicePanel.app.ink
@@ -196,8 +223,8 @@ Popup {
                         onClicked: devicePanel.bridge.requestAudio(connectionRow.modelData.device_id)
                     }
                     NLButton {
-                        text: qsTr("Request PC lock")
-                        visible: connectionRow.modelData.device_type === "pc"
+                        text: connectionRow.modelData.device_type === "phone" ? qsTr("Request phone lock") : qsTr("Request PC lock")
+                        visible: connectionRow.modelData.device_type === "pc" || connectionRow.modelData.canRequestPhoneLock === true
                         enabled: connectionRow.modelData.localSessionAvailable
                         base: devicePanel.app.raised; ink: devicePanel.app.ink
                         stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
@@ -207,10 +234,36 @@ Popup {
             }
         }
 
+        ColumnLayout {
+            Layout.fillWidth: true
+            visible: devicePanel.bridge.state === "offer" && devicePanel.bridge.requestedExtendedDisplay
+            Basic.ComboBox {
+                id: extendedDisplayPicker
+                Layout.fillWidth: true
+                model: devicePanel.bridge.extendedDisplays
+                textRole: "label"
+                valueRole: "token"
+                Accessible.name: qsTr("Extended display to share")
+                palette.text: devicePanel.app.ink
+                palette.buttonText: devicePanel.app.ink
+                palette.base: devicePanel.app.sidebar
+                palette.button: devicePanel.app.raised
+                palette.highlight: devicePanel.app.accent
+                palette.highlightedText: devicePanel.app.accentInk
+            }
+            NLButton {
+                text: qsTr("Share this display only")
+                enabled: extendedDisplayPicker.currentIndex >= 0
+                base: devicePanel.app.raised; ink: devicePanel.app.ink
+                stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
+                onClicked: devicePanel.bridge.approveExtendedDisplay(extendedDisplayPicker.currentValue)
+            }
+        }
+
         RowLayout {
             visible: devicePanel.bridge.state === "offer"
             NLButton {
-                visible: !devicePanel.bridge.requestedPointer && !devicePanel.bridge.requestedLock && !devicePanel.bridge.requestedWakeSetup && !devicePanel.bridge.requestedAudio && !devicePanel.bridge.requestedStorage
+                visible: !devicePanel.bridge.requestedExtendedDisplay && !devicePanel.bridge.requestedPointer && !devicePanel.bridge.requestedLock && !devicePanel.bridge.requestedWakeSetup && !devicePanel.bridge.requestedAudio && !devicePanel.bridge.requestedStorage
                 text: qsTr("Share screen only")
                 base: devicePanel.app.raised; ink: devicePanel.app.ink
                 stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
@@ -241,8 +294,8 @@ Popup {
                 onClicked: devicePanel.bridge.approve(true)
             }
             NLButton {
-                text: qsTr("Lock this PC now")
-                visible: Qt.platform.os === "windows" && devicePanel.bridge.requestedLock
+                text: Qt.platform.os === "android" ? qsTr("Lock this phone now") : qsTr("Lock this PC now")
+                visible: (Qt.platform.os === "windows" || Qt.platform.os === "android") && devicePanel.bridge.requestedLock
                 base: devicePanel.app.raised; ink: devicePanel.app.ink
                 stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
                 onClicked: devicePanel.bridge.approve(true)
@@ -266,7 +319,7 @@ Popup {
 
         NLButton {
             visible: devicePanel.bridge.state === "androidInputApproval"
-            text: qsTr("Choose app and approve taps")
+            text: qsTr("Review phone control request")
             base: devicePanel.app.raised; ink: devicePanel.app.ink
             stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
             onClicked: devicePanel.bridge.chooseAndroidInputApp()
@@ -275,7 +328,7 @@ Popup {
             visible: devicePanel.bridge.controlling && devicePanel.bridge.androidTarget
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
-            text: qsTr("Android input is limited to taps in the locally approved app. Keyboard and system controls are unavailable.")
+            text: qsTr("Tap or drag across the screen. Android can block input on protected screens or in unsupported text fields.")
             color: devicePanel.app.hint
         }
 
@@ -302,6 +355,7 @@ Popup {
 
         Image {
             id: remoteImage
+            objectName: "linkedRemoteImage"
             Layout.fillWidth: true
             Layout.fillHeight: true
             visible: devicePanel.bridge.state === "viewing"
@@ -309,7 +363,13 @@ Popup {
             source: devicePanel.bridge.imageUrl
             cache: false
             asynchronous: true
+            retainWhileLoading: true
             focus: devicePanel.bridge.controlling
+            function normalized(point) {
+                if (paintedWidth <= 0 || paintedHeight <= 0) return Qt.point(-1, -1)
+                return Qt.point((point.x - (width - paintedWidth) / 2) / paintedWidth,
+                                (point.y - (height - paintedHeight) / 2) / paintedHeight)
+            }
             Keys.onPressed: function(event) {
                 if (!devicePanel.bridge.controlling) return
                 const keys = [Qt.Key_Backspace, Qt.Key_Tab, Qt.Key_Return, Qt.Key_Escape,
@@ -324,18 +384,58 @@ Popup {
                 if (index >= 0) event.accepted = devicePanel.bridge.key(index)
             }
             TapHandler {
-                enabled: devicePanel.bridge.controlling && remoteImage.status === Image.Ready
+                enabled: devicePanel.bridge.controlling && remoteImage.paintedWidth > 0
                 onTapped: function(point) {
-                    const x = (point.position.x - (remoteImage.width - remoteImage.paintedWidth) / 2)
-                        / remoteImage.paintedWidth
-                    const y = (point.position.y - (remoteImage.height - remoteImage.paintedHeight) / 2)
-                        / remoteImage.paintedHeight
-                    if (devicePanel.bridge.tap(x, y)) remoteImage.forceActiveFocus()
+                    const position = remoteImage.normalized(point.position)
+                    if (devicePanel.bridge.tap(position.x, position.y)) remoteImage.forceActiveFocus()
+                }
+            }
+            DragHandler {
+                id: remoteSwipe
+                target: null
+                enabled: devicePanel.bridge.controlling && devicePanel.bridge.androidTarget
+                         && remoteImage.paintedWidth > 0
+                property point swipeStart
+                property point swipeEnd
+                onActiveChanged: {
+                    if (active) {
+                        swipeStart = remoteImage.normalized(centroid.pressPosition)
+                        swipeEnd = remoteImage.normalized(centroid.position)
+                    }
+                }
+                onTranslationChanged: {
+                    if (active) swipeEnd = remoteImage.normalized(centroid.position)
+                }
+                onGrabChanged: function(transition) {
+                    if (transition === PointerDevice.UngrabExclusive && enabled)
+                        devicePanel.bridge.androidSwipe(swipeStart.x, swipeStart.y, swipeEnd.x, swipeEnd.y)
                 }
             }
         }
         RowLayout {
-            visible: devicePanel.bridge.controlling && !devicePanel.bridge.androidTarget
+            visible: devicePanel.bridge.controlling && devicePanel.bridge.androidTarget
+            NLButton {
+                text: qsTr("Back")
+                base: devicePanel.app.raised; ink: devicePanel.app.ink
+                stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
+                onClicked: devicePanel.bridge.androidNavigate(0)
+            }
+            NLButton {
+                text: qsTr("Home")
+                base: devicePanel.app.raised; ink: devicePanel.app.ink
+                stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
+                onClicked: devicePanel.bridge.androidNavigate(1)
+            }
+            NLButton {
+                text: qsTr("Recents")
+                objectName: "linkedPhoneRecents"
+                base: devicePanel.app.raised; ink: devicePanel.app.ink
+                stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
+                onClicked: devicePanel.bridge.androidNavigate(2)
+            }
+        }
+        RowLayout {
+            visible: devicePanel.bridge.controlling
             Layout.fillWidth: true
             TextField {
                 id: remoteText

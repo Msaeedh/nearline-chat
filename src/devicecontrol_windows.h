@@ -1,6 +1,8 @@
 #pragma once
 
 #include <QImage>
+#include <QRect>
+#include <QVariantList>
 #include <QString>
 
 namespace NearlineDeviceSession {
@@ -27,13 +29,15 @@ public:
     // Capabilities stay disabled until a successful start. Control requires
     // view. Lock may be independently approved without exposing the screen.
     [[nodiscard]] bool start(bool allowView, bool allowControl, bool allowLock, bool allowPointer = false);
+    [[nodiscard]] static QVariantList extendedDisplays();
+    [[nodiscard]] bool startExtendedDisplay(const QString &displayToken);
     [[nodiscard]] bool pointerActive();
     [[nodiscard]] bool pointerMove(int dx, int dy);
     [[nodiscard]] bool pointerClick(bool right);
     [[nodiscard]] bool pointerScroll(int steps);
     void stop();
 
-    // Capture only the current primary display at a bounded output size.
+    // Capture the approved extended display or the ordinary session’s primary display.
     // Returns a null image when unavailable or when the session is not approved.
     [[nodiscard]] QImage frame();
 
@@ -58,6 +62,9 @@ private:
     bool pointer_ = false;
 #if defined(Q_OS_WIN)
     void *sessionWindow_ = nullptr;
+    QString extendedToken_;
+    quintptr extendedMonitor_ = 0;
+    QRect extendedGeometry_;
 #endif
 };
 

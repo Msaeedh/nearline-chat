@@ -364,8 +364,22 @@ public final class NearlineActivity extends QtActivity {
         return storageWorkerThread() && NearlineLinkedStorage.endTransfer(id);
     }
 
+    public static boolean requestComparisonFolder(long token) {
+        final NearlineActivity foreground = resumed.get();
+        return foreground != null && NearlineFolderCompare.request(foreground, token);
+    }
+
+    public static byte[] takeComparisonFolder(long token) {
+        return NearlineFolderCompare.take(token);
+    }
+
+    public static void cancelComparisonFolder(long token) {
+        NearlineFolderCompare.cancel(token);
+    }
+
     @Override
     public void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (NearlineFolderCompare.handleResult(this, requestCode, resultCode, data)) return;
         synchronized (LINKED_STORAGE_REQUEST_LOCK) {
             if (NearlineLinkedStorage.handleResult(this, requestCode, resultCode, data)) return;
         }

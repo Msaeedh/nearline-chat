@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(NearlineChat VERSION 1.6.1 LANGUAGES CXX)
+project(NearlineChat VERSION 1.6.2 LANGUAGES CXX)
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network Multimedia QuickDialogs2)
 qt_standard_project_setup(REQUIRES 6.8)
@@ -52,7 +52,7 @@ target_compile_definitions(NearlineChat PRIVATE NEARLINE_APP_VERSION="${PROJECT_
 set_target_properties(NearlineChat PROPERTIES WIN32_EXECUTABLE ON MACOSX_BUNDLE ON)
 if(WIN32)
     find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets)
-    target_link_libraries(NearlineChat PRIVATE Qt6::Widgets User32 Wtsapi32 Ole32 Advapi32 Shell32 Uuid)
+    target_link_libraries(NearlineChat PRIVATE Qt6::Widgets User32 Gdi32 Wtsapi32 Ole32 Advapi32 Shell32 Uuid)
     target_sources(NearlineChat PRIVATE src/linkedstorage_windows.cpp src/linkedstorage_windows.h)
     enable_language(RC)
     configure_file(packaging/windows/nearline.rc.in nearline.rc @ONLY)
@@ -87,6 +87,28 @@ qt_finalize_executable(NearlineChat)
 
 include(CTest)
 if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
+    add_executable(NearlineAndroidControlUiTest tests/android_control_qml_test.cpp)
+    target_link_libraries(NearlineAndroidControlUiTest PRIVATE Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::QuickDialogs2)
+    qt_add_resources(NearlineAndroidControlUiTest nearline_android_control_test_qml PREFIX "/nearline" FILES
+        tests/AndroidControlFixture.qml qml/DeviceConnections.qml qml/LinkedStorageBrowser.qml
+        qml/PhoneTouchpad.qml qml/NLButton.qml qml/wallpapers/dark.png)
+    add_test(NAME nearline-qml-android-control COMMAND NearlineAndroidControlUiTest)
+    set_tests_properties(nearline-qml-android-control PROPERTIES TIMEOUT 20
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
+
+    add_executable(NearlineLinkedFolderCompareTest tests/linkedfoldercompare_test.cpp)
+    target_include_directories(NearlineLinkedFolderCompareTest PRIVATE src)
+    target_link_libraries(NearlineLinkedFolderCompareTest PRIVATE Qt6::Core)
+    add_test(NAME nearline-linked-folder-compare COMMAND NearlineLinkedFolderCompareTest)
+
+    add_executable(NearlineLinkedStorageBrowserQmlTest tests/linkedstoragebrowser_qml_test.cpp)
+    target_link_libraries(NearlineLinkedStorageBrowserQmlTest PRIVATE Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::QuickDialogs2)
+    qt_add_resources(NearlineLinkedStorageBrowserQmlTest nearline_linked_storage_browser_qml PREFIX "/nearline" FILES
+        tests/LinkedStorageBrowserFixture.qml qml/LinkedStorageBrowser.qml qml/NLButton.qml)
+    add_test(NAME nearline-qml-linked-storage-browser COMMAND NearlineLinkedStorageBrowserQmlTest)
+    set_tests_properties(nearline-qml-linked-storage-browser PROPERTIES TIMEOUT 20
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
+
     add_executable(NearlinePhoneTouchpadTest tests/phone_touchpad_test.cpp)
     target_link_libraries(NearlinePhoneTouchpadTest PRIVATE Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2)
     qt_add_resources(NearlinePhoneTouchpadTest nearline_phone_touchpad_test_qml PREFIX "/nearline" FILES
@@ -99,7 +121,7 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
     if(WIN32)
         add_executable(NearlineWindowsDeviceGuardTest
             release-dev/devicecontrol_windows_guard_test.cpp src/devicecontrol_windows.cpp)
-        target_link_libraries(NearlineWindowsDeviceGuardTest PRIVATE Qt6::Core Qt6::Gui User32 Wtsapi32)
+        target_link_libraries(NearlineWindowsDeviceGuardTest PRIVATE Qt6::Core Qt6::Gui User32 Gdi32 Wtsapi32)
         add_test(NAME nearline-windows-device-guard COMMAND NearlineWindowsDeviceGuardTest)
     endif()
     add_executable(NearlineLocalTaskStoreTest tests/taskstore_nearby_test.cpp src/taskstore.cpp src/taskstore.h)
@@ -233,6 +255,7 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             add_executable(NearlineLocalPairingSmoke tests/localpairing_smoke.cpp
                 src/localpairing.cpp src/localpairing.h src/localtasksync.cpp src/localtasksync.h
+                src/devicesessionwire.cpp src/devicesessionwire.h
                 src/taskstore.cpp src/taskstore.h src/accountclient.cpp src/accountclient.h)
             target_compile_definitions(NearlineLocalPairingSmoke PRIVATE NEARLINE_PAIRING_LOOPBACK_FIXTURE)
             target_link_libraries(NearlineLocalPairingSmoke PRIVATE nearline-network)

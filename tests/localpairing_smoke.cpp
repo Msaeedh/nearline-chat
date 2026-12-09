@@ -1,6 +1,7 @@
 #include "localpairing.h"
 #include "localtasksync.h"
 #include "taskstore.h"
+#include "devicesessionwire.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -62,6 +63,60 @@ int main(int argc, char **argv) {
         });
         poll.start();
         QTimer::singleShot(11000, &app, [&] { app.exit(20); });
+        return app.exec();
+    }
+    if (args[3] == "lock") {
+        using LockState = NearlineDeviceLock::State;
+        using namespace NearlineDeviceLock;
+        const auto peerPin = QByteArray::fromHex(fileRead(other + ".pin"));
+        if (pairing.verifiedPeer(peerPin) != other) return 21;
+        if (visibleState(LockState::Unlocked, 11999, true) != LockState::Unlocked
+                || visibleState(LockState::Unlocked, 12000, true) != LockState::Unknown
+                || visibleState(LockState::Unlocked, 0, false) != LockState::Unknown
+                || canRequest(LockState::Unknown, true) || canRequest(LockState::Locked, true)
+                || canRequest(LockState::Unlocked, false) || !canRequest(LockState::Unlocked, true)
+                || decode(3) || decode(-1)) return 22;
+        DeviceSessionWire wire(&pairing);
+        const LockState states[] = {LockState::Unknown, LockState::Unlocked, LockState::Locked};
+        int count = 0;
+        bool inFlight = false, didReply = false;
+        QObject::connect(&wire, &DeviceSessionWire::incomingOffer, &app, [&] { app.exit(23); });
+        QObject::connect(&wire, &DeviceSessionWire::sessionStarted, &app, [&] { app.exit(24); });
+        QObject::connect(&wire, &DeviceSessionWire::lockProbeRequested, &app, [&] {
+            if (!phone || count >= 3 || !wire.sendLockState(states[count++])) app.exit(25);
+        });
+        QObject::connect(&wire, &DeviceSessionWire::lockStateReceived, &app, [&](LockState state) {
+            if (phone || count >= 3 || state != states[count]
+                    || wire.peerFingerprint() != peerPin) { app.exit(26); return; }
+            ++count;
+            didReply = true;
+        });
+        QObject::connect(&wire, &DeviceSessionWire::lockProbeFinished, &app, [&] {
+            if (phone || !inFlight || !didReply) { app.exit(27); return; }
+            inFlight = didReply = false;
+            if (count == 3) {
+                if (!fileWrite("lock-ready", "ok")) { app.exit(28); return; }
+                app.exit(0);
+            }
+        });
+        if (phone && (!wire.listenForOffers() || !fileWrite("lock-port", QByteArray::number(wire.port()))))
+            return 29;
+        QTimer poll;
+        poll.setInterval(75);
+        QObject::connect(&poll, &QTimer::timeout, &app, [&] {
+            if (phone) {
+                if (fileRead("lock-ready") == "ok") app.exit(count == 3 ? 0 : 30);
+            } else if (count < 3 && !inFlight) {
+                const auto port = fileRead("lock-port").toInt();
+                if (port <= 0) return;
+                const QHostAddress address(QHostAddress::LocalHost);
+                if (wire.probeLockState(address, quint16(port), QByteArray(32, 'x'))
+                    || !wire.probeLockState(address, quint16(port), peerPin)) { app.exit(31); return; }
+                inFlight = true;
+            }
+        });
+        poll.start();
+        QTimer::singleShot(10000, &app, [&] { app.exit(32); });
         return app.exec();
     }
     if (args[3] == "reload") {

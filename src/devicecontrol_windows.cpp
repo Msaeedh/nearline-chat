@@ -6,6 +6,7 @@
 #include <QPixmap>
 #include <QScreen>
 #include <QThread>
+#include <QVariantMap>
 
 #include <cmath>
 #include <vector>
@@ -25,6 +26,167 @@ bool guiThread()
 {
     auto *app = qobject_cast<QGuiApplication *>(QCoreApplication::instance());
     return app && QThread::currentThread() == app->thread();
+}
+
+struct DisplayTarget {
+    QString token;
+    QString label;
+    HMONITOR monitor = nullptr;
+    QRect geometry;
+};
+
+struct MonitorInfo {
+    HMONITOR monitor = nullptr;
+    QString deviceName;
+    QRect geometry;
+    bool primary = false;
+};
+
+BOOL CALLBACK listMonitor(HMONITOR monitor, HDC, LPRECT, LPARAM listPointer)
+{
+    auto &list = *reinterpret_cast<QList<MonitorInfo> *>(listPointer);
+    MONITORINFOEXW info{};
+    info.cbSize = sizeof(info);
+    if (!GetMonitorInfoW(monitor, reinterpret_cast<MONITORINFO *>(&info))) return FALSE;
+    const auto &r = info.rcMonitor;
+    list.append(MonitorInfo{monitor, QString::fromWCharArray(info.szDevice),
+                            QRect(int(r.left), int(r.top), int(r.right - r.left), int(r.bottom - r.top)),
+                            (info.dwFlags & MONITORINFOF_PRIMARY) != 0});
+    return TRUE;
+}
+
+bool sameAdapter(const LUID &a, const LUID &b)
+{
+    return a.HighPart == b.HighPart && a.LowPart == b.LowPart;
+}
+
+QList<DisplayTarget> distinctExtendedDisplays()
+{
+    if (!guiThread()) return {};
+    QList<MonitorInfo> monitors;
+    if (!EnumDisplayMonitors(nullptr, nullptr, listMonitor, reinterpret_cast<LPARAM>(&monitors))) return {};
+    QRect primaryGeometry;
+    for (const auto &monitor : monitors) {
+        if (!monitor.primary) continue;
+        if (!primaryGeometry.isEmpty()) return {};
+        primaryGeometry = monitor.geometry;
+    }
+    if (primaryGeometry.isEmpty()) return {};
+
+    constexpr UINT32 maxPaths = 128;
+    constexpr UINT32 maxModes = 1024;
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths;
+    bool complete = false;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        UINT32 pathCount = 0, modeCount = 0;
+        if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &pathCount, &modeCount) != ERROR_SUCCESS
+            || !pathCount || pathCount > maxPaths || !modeCount || modeCount > maxModes) return {};
+        paths.resize(pathCount);
+        std::vector<DISPLAYCONFIG_MODE_INFO> modes(modeCount);
+        const auto status = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &pathCount, paths.data(),
+                                                &modeCount, modes.data(), nullptr);
+        if (status == ERROR_INSUFFICIENT_BUFFER) continue;
+        if (status != ERROR_SUCCESS) return {};
+        paths.resize(pathCount);
+        complete = true;
+        break;
+    }
+    if (!complete) return {};
+
+    QList<DisplayTarget> result;
+    for (const auto &path : paths) {
+        const auto &source = path.sourceInfo;
+        const auto &target = path.targetInfo;
+        if (!(path.flags & DISPLAYCONFIG_PATH_ACTIVE) || !target.targetAvailable) continue;
+        // A cloned desktop source drives more than one active target.
+        int sourceUses = 0, targetUses = 0;
+        for (const auto &other : paths) {
+            if (!(other.flags & DISPLAYCONFIG_PATH_ACTIVE)) continue;
+            if (source.id == other.sourceInfo.id && sameAdapter(source.adapterId, other.sourceInfo.adapterId))
+                ++sourceUses;
+            if (target.id == other.targetInfo.id && sameAdapter(target.adapterId, other.targetInfo.adapterId))
+                ++targetUses;
+        }
+        if (sourceUses != 1 || targetUses != 1) continue;
+
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME sourceName{};
+        sourceName.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        sourceName.header.size = sizeof(sourceName);
+        sourceName.header.adapterId = source.adapterId;
+        sourceName.header.id = source.id;
+        if (DisplayConfigGetDeviceInfo(&sourceName.header) != ERROR_SUCCESS) continue;
+        const auto displayName = QString::fromWCharArray(sourceName.viewGdiDeviceName);
+        if (displayName.isEmpty()) continue;
+
+        const MonitorInfo *match = nullptr;
+        bool ambiguous = false;
+        for (const auto &monitor : monitors) {
+            if (monitor.deviceName.compare(displayName, Qt::CaseInsensitive) != 0) continue;
+            if (match) { ambiguous = true; break; }
+            match = &monitor;
+        }
+        if (!match || ambiguous || match->primary || match->geometry.isEmpty()
+            || primaryGeometry.intersects(match->geometry)) continue;
+        bool overlapsAnother = false;
+        for (const auto &other : monitors)
+            overlapsAnother |= other.monitor != match->monitor && other.geometry.intersects(match->geometry);
+        if (overlapsAnother) continue;
+
+        DISPLAYCONFIG_TARGET_DEVICE_NAME targetName{};
+        targetName.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+        targetName.header.size = sizeof(targetName);
+        targetName.header.adapterId = target.adapterId;
+        targetName.header.id = target.id;
+        const auto named = DisplayConfigGetDeviceInfo(&targetName.header) == ERROR_SUCCESS;
+        const auto friendlyName = named ? QString::fromWCharArray(targetName.monitorFriendlyDeviceName) : QString();
+        const auto monitorPath = named ? QString::fromWCharArray(targetName.monitorDevicePath) : QString();
+        const QString token = QStringLiteral("%1:%2:%3/%4:%5:%6/%7/%8")
+                                  .arg(source.adapterId.HighPart).arg(source.adapterId.LowPart).arg(source.id)
+                                  .arg(target.adapterId.HighPart).arg(target.adapterId.LowPart).arg(target.id)
+                                  .arg(displayName).arg(monitorPath);
+        const auto &g = match->geometry;
+        auto label = QStringLiteral("%1 • %2 × %3 (%4, %5)").arg(displayName).arg(g.width()).arg(g.height()).arg(g.x()).arg(g.y());
+        if (!friendlyName.isEmpty()) label.prepend(friendlyName + QStringLiteral(" • "));
+        result.append(DisplayTarget{token, label, match->monitor, match->geometry});
+    }
+    return result;
+}
+
+QImage readExtendedFrame(const QRect &source)
+{
+    // Null-window DC spans the virtual desktop. Capture only the checked
+    // native rectangle; do not let the driver pick an implicit primary target.
+    QSize output = source.size();
+    if (output.width() > 1280 || output.height() > 720) output.scale(1280, 720, Qt::KeepAspectRatio);
+    if (output.isEmpty()) return {};
+    const auto desktop = GetDC(nullptr);
+    if (!desktop) return {};
+    const auto bitmapDc = CreateCompatibleDC(desktop);
+    BITMAPINFO dib{};
+    dib.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    dib.bmiHeader.biWidth = output.width();
+    dib.bmiHeader.biHeight = -output.height(); // top-down DIB
+    dib.bmiHeader.biPlanes = 1;
+    dib.bmiHeader.biBitCount = 32;
+    dib.bmiHeader.biCompression = BI_RGB;
+    void *pixels = nullptr;
+    const auto bitmap = bitmapDc ? CreateDIBSection(bitmapDc, &dib, DIB_RGB_COLORS, &pixels, nullptr, 0) : nullptr;
+    const auto previous = bitmap ? SelectObject(bitmapDc, bitmap) : nullptr;
+    QImage frame;
+    if (previous && previous != HGDI_ERROR && pixels) {
+        SetStretchBltMode(bitmapDc, COLORONCOLOR);
+        if (StretchBlt(bitmapDc, 0, 0, output.width(), output.height(), desktop,
+                       source.x(), source.y(), source.width(), source.height(), SRCCOPY | CAPTUREBLT)) {
+            GdiFlush();
+            frame = QImage(static_cast<const uchar *>(pixels), output.width(), output.height(),
+                           output.width() * 4, QImage::Format_RGB32).copy();
+        }
+        SelectObject(bitmapDc, previous);
+    }
+    if (bitmap) DeleteObject(bitmap);
+    if (bitmapDc) DeleteDC(bitmapDc);
+    ReleaseDC(nullptr, desktop);
+    return frame;
 }
 
 using LockState = NearlineDeviceSession::WindowsDeviceControl::LockState;
@@ -219,9 +381,34 @@ bool WindowsDeviceControl::start(bool allowView, bool allowControl, bool allowLo
     return true;
 }
 
+QVariantList WindowsDeviceControl::extendedDisplays()
+{
+    QVariantList list;
+    for (const auto &target : distinctExtendedDisplays())
+        list.append(QVariantMap{{QStringLiteral("label"), target.label}, {QStringLiteral("token"), target.token}});
+    return list;
+}
+
+bool WindowsDeviceControl::startExtendedDisplay(const QString &displayToken)
+{
+    if (displayToken.isEmpty() || !start(true, false, false)) return false;
+    for (const auto &target : distinctExtendedDisplays()) {
+        if (target.token != displayToken) continue;
+        extendedToken_ = target.token;
+        extendedMonitor_ = reinterpret_cast<quintptr>(target.monitor);
+        extendedGeometry_ = target.geometry;
+        return true;
+    }
+    stop();
+    return false;
+}
+
 void WindowsDeviceControl::stop()
 {
     view_ = control_ = lock_ = pointer_ = false;
+    extendedToken_.clear();
+    extendedMonitor_ = 0;
+    extendedGeometry_ = {};
     if (const auto window = static_cast<HWND>(sessionWindow_)) {
         sessionWindow_ = nullptr;
         SetWindowLongPtrW(window, GWLP_USERDATA, 0);
@@ -235,13 +422,23 @@ QImage WindowsDeviceControl::frame()
 {
     if (!view_ || !checkUnlocked())
         return {};
+    if (!extendedToken_.isEmpty()) {
+        const auto allowed = [this] {
+            for (const auto &target : distinctExtendedDisplays()) {
+                if (target.token == extendedToken_ && reinterpret_cast<quintptr>(target.monitor) == extendedMonitor_
+                    && target.geometry == extendedGeometry_) return true;
+            }
+            return false;
+        };
+        if (!allowed()) return {};
+        const auto image = readExtendedFrame(extendedGeometry_);
+        // Do not deliver a capture across a desktop-lock or topology race.
+        return !image.isNull() && checkUnlocked() && allowed() ? image : QImage();
+    }
     auto *screen = QGuiApplication::primaryScreen();
-    if (!screen)
-        return {};
+    if (!screen) return {};
     const auto pixmap = screen->grabWindow(0);
-    // Drop a capture if locking or entering a protected desktop raced us.
-    if (pixmap.isNull() || !checkUnlocked())
-        return {};
+    if (pixmap.isNull() || !checkUnlocked()) return {};
     QImage image = pixmap.toImage();
     if (image.width() > 1280 || image.height() > 720)
         image = image.scaled(1280, 720, Qt::KeepAspectRatio, Qt::SmoothTransformation);
@@ -374,6 +571,8 @@ bool WindowsDeviceControl::pointerClick(bool) { return false; }
 bool WindowsDeviceControl::pointerScroll(int) { return false; }
 void WindowsDeviceControl::stop() {}
 bool WindowsDeviceControl::checkUnlocked() { return false; }
+QVariantList WindowsDeviceControl::extendedDisplays() { return {}; }
+bool WindowsDeviceControl::startExtendedDisplay(const QString &) { return false; }
 QImage WindowsDeviceControl::frame() { return {}; }
 bool WindowsDeviceControl::move(double, double) { return false; }
 bool WindowsDeviceControl::click(double, double, Button) { return false; }

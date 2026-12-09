@@ -57,6 +57,18 @@ int main() {
     pointer.stop();
     assert(!pointer.authorize(peer, P::Pointer, 2, now));
 
+    P extended("account", "this-pc");
+    assert(!extended.offer(wrong, P::ExtendedDisplay, now));
+    assert(!extended.offer(peer, P::ExtendedDisplay | P::Screen, now));
+    assert(!extended.offer(peer, P::ExtendedDisplay | P::Control, now));
+    assert(extended.offer(peer, P::ExtendedDisplay, now));
+    assert(!extended.approve(peer, P::Screen, now));
+    assert(!extended.approve(duplicate, P::ExtendedDisplay, now));
+    assert(extended.approve(peer, P::ExtendedDisplay, now));
+    assert(!extended.authorize(peer, P::Control, 1, now));
+    assert(!extended.authorize(peer, P::Pointer, 1, now));
+    assert(!extended.authorize(peer, P::Clipboard, 1, now));
+
     P late("account", "this-pc");
     assert(late.offer(peer, P::Screen, now));
     assert(!late.approve(peer, P::Screen, now + std::chrono::seconds(60)));

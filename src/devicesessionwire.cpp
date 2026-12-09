@@ -31,7 +31,7 @@ DeviceSessionWire::DeviceSessionWire(LocalPairing *pairing, QObject *parent)
         if (!socket_) return;
         if ((phase_ != WaitingTls && !samePeer())
                 || (sessionAge_.isValid() && sessionAge_.elapsed() >= 2 * 60 * 60 * 1000)
-                || (phase_ != Active && phaseAge_.elapsed() >= 60000)) stop();
+                || (phase_ != Active && phaseAge_.elapsed() >= (lockProbe_ ? 3500 : 60000))) stop();
     });
 }
 
@@ -42,6 +42,10 @@ DeviceSessionWire::~DeviceSessionWire() {
 }
 
 bool DeviceSessionWire::onLan(const QHostAddress &remote, const QHostAddress &local) {
+#ifdef NEARLINE_PAIRING_LOOPBACK_FIXTURE
+    // Compiled exclusively into the isolated two-process test binary.
+    if (remote.isLoopback()) return local.isNull() || local.isLoopback();
+#endif
     if (!PrivateHost::allowed(remote) || PrivateHost::vpn(remote) || remote.isLoopback()) return false;
     for (const auto &iface : QNetworkInterface::allInterfaces()) {
         const auto flags = iface.flags();
@@ -77,17 +81,28 @@ bool DeviceSessionWire::validCaps(quint32 c) {
         && (!(c & SessionPolicy::Audio) || c == SessionPolicy::Audio)
         && (!(c & SessionPolicy::WakeSetup) || c == SessionPolicy::WakeSetup)
         && (!(c & SessionPolicy::Lock) || c == SessionPolicy::Lock)
+        && (!(c & SessionPolicy::ExtendedDisplay) || c == SessionPolicy::ExtendedDisplay)
         && (!(c & SessionPolicy::Control) || (c & SessionPolicy::Screen))
         && (!(c & SessionPolicy::Clipboard) || (c & SessionPolicy::Control));
 }
 
 bool DeviceSessionWire::connectToDevice(const QHostAddress &address, quint16 port,
                                        const QByteArray &peerPin, quint32 caps) {
-    if (socket_ || !port || !validCaps(caps) || !onLan(address)
+    return connectImpl(address, port, peerPin, caps, false);
+}
+
+bool DeviceSessionWire::probeLockState(const QHostAddress &address, quint16 port, const QByteArray &peerPin) {
+    return connectImpl(address, port, peerPin, 0, true);
+}
+
+bool DeviceSessionWire::connectImpl(const QHostAddress &address, quint16 port,
+                                    const QByteArray &peerPin, quint32 caps, bool probe) {
+    if (socket_ || !port || (!probe && !validCaps(caps)) || !onLan(address)
         || pairing_->verifiedPeer(peerPin).isEmpty()) return false;
     auto *socket = NearlineSecurity::newDirectSocket(this, peerPin);
     if (!socket) return false;
     offered_ = caps;
+    lockProbe_ = probe;
     if (!attachSocket(socket, false)) { socket->deleteLater(); return false; }
     connect(socket, &QSslSocket::encrypted, this, &DeviceSessionWire::onEncrypted);
     socket->connectToHostEncrypted(address.toString(), port);
@@ -98,6 +113,7 @@ bool DeviceSessionWire::connectToDevice(const QHostAddress &address, quint16 por
 bool DeviceSessionWire::attachSocket(QSslSocket *socket, bool incoming) {
     if (socket_ || !socket) return false;
     incoming_ = incoming;
+    if (incoming) lockProbe_ = false;
     socket_ = socket;
     socket->setParent(this);
     socket->setReadBufferSize(maxMedia + 5);
@@ -120,7 +136,11 @@ void DeviceSessionWire::onEncrypted() {
     policy_ = std::make_unique<Policy>(identity_.account, ownPin_.toHex().toStdString());
     phase_ = incoming_ ? AwaitOffer : AwaitAnswer;
     phaseAge_.restart();
-    if (!incoming_ && !sendControl({{"op", "offer"}, {"caps", int(offered_)}})) { stop(); return; }
+    if (!incoming_) {
+        const QJsonObject request = lockProbe_ ? QJsonObject{{"op", "lock-state"}}
+                                              : QJsonObject{{"op", "offer"}, {"caps", int(offered_)}};
+        if (!sendControl(request)) { stop(); return; }
+    }
     onReadable();
 }
 
@@ -159,7 +179,7 @@ void DeviceSessionWire::onReadable() {
         if (!size || (kind != 'C' && kind != 'F' && kind != 'A') || (kind == 'C' && size > maxControl)
                 || (kind == 'A' && (incoming_ || phase_ != Active || granted_ != SessionPolicy::Audio || size > 16389))
                 || size > maxMedia
-                || (kind == 'F' && (incoming_ || phase_ != Active || !(granted_ & SessionPolicy::Screen)))) {
+                || (kind == 'F' && (incoming_ || phase_ != Active || !(granted_ & (SessionPolicy::Screen | SessionPolicy::ExtendedDisplay))))) {
             stop(); return;
         }
         const qsizetype remaining = qsizetype(size) + 5 - pending_.size();
@@ -187,7 +207,7 @@ bool DeviceSessionWire::consume(char kind, const QByteArray &payload) {
         return true;
     }
     if (kind == 'F') {
-        if (incoming_ || phase_ != Active || !(granted_ & SessionPolicy::Screen)) return false;
+        if (incoming_ || phase_ != Active || !(granted_ & (SessionPolicy::Screen | SessionPolicy::ExtendedDisplay))) return false;
         emit frameReceived(payload);
         return true;
     }
@@ -196,6 +216,22 @@ bool DeviceSessionWire::consume(char kind, const QByteArray &payload) {
     const auto value = doc.object();
     const auto op = value.value("op").toString();
     if (op == "stop" && value.size() == 1) return false;
+    if (phase_ == AwaitOffer && incoming_ && op == "lock-state" && value.size() == 1) {
+        lockProbe_ = true;
+        phase_ = ProbeDone;
+        phaseAge_.restart();
+        emit lockProbeRequested();
+        return true;
+    }
+    if (phase_ == AwaitAnswer && !incoming_ && lockProbe_) {
+        if (op != "lock-state-result" || value.size() != 2) return false;
+        const auto state = NearlineDeviceLock::decode(value.value("state").toInt(-1));
+        if (!state) return false;
+        phase_ = ProbeDone;
+        emit lockStateReceived(*state);
+        stop();
+        return true;
+    }
     const quint32 caps = quint32(value.value("caps").toInt());
     const auto now = Policy::Clock::now();
     if (phase_ == AwaitOffer && op == "offer" && value.size() == 2 && validCaps(caps)
@@ -278,6 +314,12 @@ bool DeviceSessionWire::sendWakeSetup(const QJsonObject &endpoint) {
     return phase_ == Active && incoming_ && granted_ == SessionPolicy::WakeSetup
         && sendControl({{"op", "wake-setup"}, {"endpoint", endpoint}});
 }
+bool DeviceSessionWire::sendLockState(NearlineDeviceLock::State state) {
+    if (phase_ != ProbeDone || !incoming_ || !lockProbe_ || !socket_) return false;
+    if (!sendControl({{"op", "lock-state-result"}, {"state", int(state)}})) return false;
+    socket_->disconnectFromHost(); // Flush the bounded TLS response before closing.
+    return true;
+}
 bool DeviceSessionWire::sendLockResult(bool confirmed) {
     return phase_ == Active && incoming_ && granted_ == SessionPolicy::Lock
         && sendControl({{"op", "lock-result"}, {"confirmed", confirmed}});
@@ -307,12 +349,14 @@ bool DeviceSessionWire::sendPlayback(const QByteArray &pcm, int rate, int channe
 }
 
 bool DeviceSessionWire::sendFrame(const QByteArray &jpeg) {
-    return phase_ == Active && incoming_ && (granted_ & SessionPolicy::Screen) && sendRecord('F', jpeg);
+    return phase_ == Active && incoming_ && (granted_ & (SessionPolicy::Screen | SessionPolicy::ExtendedDisplay)) && sendRecord('F', jpeg);
 }
 
 void DeviceSessionWire::stop() {
     if (phase_ == Idle) return;
+    const bool wasProbe = lockProbe_, requestedProbe = wasProbe && !incoming_;
     phase_ = Idle;
+    lockProbe_ = false;
     auto *socket = socket_.data();
     socket_.clear();
     if (socket) {
@@ -332,5 +376,6 @@ void DeviceSessionWire::stop() {
     inputRate_.invalidate();
     inputsPerSecond_ = 0;
     if (!server_.isListening()) watchdog_.stop();
-    emit sessionStopped();
+    if (requestedProbe) emit lockProbeFinished();
+    else if (!wasProbe) emit sessionStopped();
 }

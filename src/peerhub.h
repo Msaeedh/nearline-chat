@@ -171,6 +171,7 @@ private:
         bool interactions = false;
         quint16 transferPort = 0;
         quint16 deviceSessionPort = 0, offlinePairPort = 0, nearbyTaskPort = 0;
+        bool lockStateProbe = false;
         QByteArray avatarHash, advertisedCertificate;
         QByteArray trustedAvatarHash, cachedAvatar, cachedAvatarHash;
         QString appVersion, verifiedPairingName, verifiedPairingType;

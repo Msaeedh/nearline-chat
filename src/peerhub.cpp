@@ -491,7 +491,8 @@ QVariantList PeerHub::deviceSessionRoutes() const {
                 || !localAddress(peer.address) || !PrivateHost::allowed(peer.address)
                 || peer.advertisedCertificate.size() != 32) continue;
         result.push_back(QVariantMap{{"address", peer.address.toString()},
-            {"port", peer.deviceSessionPort}, {"fingerprint", peer.advertisedCertificate}});
+            {"port", peer.deviceSessionPort}, {"fingerprint", peer.advertisedCertificate},
+            {"lockStateProbe", peer.lockStateProbe}});
     }
     return result;
 }
@@ -878,6 +879,12 @@ QJsonObject PeerHub::discoveryAnnouncement() const {
     fitPort("lp", offlinePairPort_);
     fitPort("tp", nearbyTaskPort_);
     fitPort("deviceSessionPort", deviceSessionPort_);
+    if (announcement.contains("deviceSessionPort")) {
+        // Discovery advertises support, never actual lock state.
+        announcement.insert("lsp", true);
+        if (QJsonDocument(announcement).toJson(QJsonDocument::Compact).size() > kMaxDiscovery)
+            announcement.remove("lsp");
+    }
     return announcement;
 }
 QByteArray PeerHub::discoveryStamp() const {
@@ -1051,6 +1058,7 @@ bool PeerHub::observePeer(const QJsonObject &json, const QHostAddress &sender,
         return value > 0 && value <= 65535 ? quint16(value) : 0;
     };
     const auto offlinePairPort = readPort("lp"), nearbyTaskPort = readPort("tp");
+    const bool lockStateProbe = deviceSessionPort && json.value("lsp").toBool();
     const auto announcedPhoto = validAvatarDigest(json.value("avatarVersion"));
     const bool interactions = json.value("interactions").toInt() == kInteractionProtocolVersion;
     const bool mutation = json.value("messageMutation").toBool() && interactions;
@@ -1059,6 +1067,7 @@ bool PeerHub::observePeer(const QJsonObject &json, const QHostAddress &sender,
         || found->avatarHash != announcedPhoto || becameOnline || found->name != name
         || found->transferPort != transferPort || found->deviceSessionPort != deviceSessionPort || found->interactions != interactions
         || found->offlinePairPort != offlinePairPort || found->nearbyTaskPort != nearbyTaskPort
+        || found->lockStateProbe != lockStateProbe
         || found->messageMutation != mutation || endpointChanged;
     found->name = name;
     found->deviceType = type;
@@ -1075,6 +1084,7 @@ bool PeerHub::observePeer(const QJsonObject &json, const QHostAddress &sender,
     found->messageMutation = mutation;
     found->transferPort = transferPort;
     found->deviceSessionPort = deviceSessionPort;
+    found->lockStateProbe = lockStateProbe;
     found->offlinePairPort = offlinePairPort;
     found->nearbyTaskPort = nearbyTaskPort;
     found->avatarHash = announcedPhoto;

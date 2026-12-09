@@ -15,6 +15,7 @@ ColumnLayout {
     // The bridge clears its live rows on disconnect and authorizes every action.
     readonly property string location: bridge.storageLocation || ""
     readonly property bool busy: bridge.storageBusy
+    readonly property string comparisonState: bridge.storageComparisonState || ""
     property string dialogLocation: ""
     property string pendingRemoval: ""
     spacing: 7
@@ -30,6 +31,7 @@ ColumnLayout {
 
     function dismissTransientControls() {
         uploadDialog.close()
+        compareDialog.close()
         createDialog.close()
         removeDialog.close()
         folderName.clear()
@@ -45,7 +47,10 @@ ColumnLayout {
         return qsTr("%1 GB").arg((size / 1073741824).toFixed(1))
     }
 
-    onVisibleChanged: if (!visible) dismissTransientControls()
+    onVisibleChanged: if (!visible) {
+        dismissTransientControls()
+        if (bridge && typeof bridge.clearStorageComparison === "function") bridge.clearStorageComparison()
+    }
     onLocationChanged: if (dialogLocation !== location) dismissTransientControls()
 
     component StorageButton: NLButton {
@@ -98,12 +103,117 @@ ColumnLayout {
             }
         }
         StorageButton {
+            objectName: "compareLinkedFolderButton"
+            text: qsTr("Compare folders")
+            enabled: browser.bridge.storageComparisonAvailable && browser.comparisonState !== "working"
+            onClicked: {
+                if (Qt.platform.os === "android") browser.bridge.pickAndroidStorageComparisonFolder()
+                else {
+                    browser.dialogLocation = browser.location
+                    compareDialog.open()
+                }
+            }
+        }
+        StorageButton {
             text: qsTr("New folder")
             enabled: !browser.busy
             onClicked: {
                 browser.dialogLocation = browser.location
                 folderName.clear()
                 createDialog.open()
+            }
+        }
+    }
+
+    function comparisonLabel(status) {
+        switch (status) {
+        case "onlyLocal": return qsTr("Only on this device")
+        case "onlyRemote": return qsTr("Only on the linked device")
+        case "notListedLocal": return qsTr("Not shown by the local listing")
+        case "notListedRemote": return qsTr("Not shown by the linked device")
+        case "differentType": return qsTr("Different item types")
+        case "differentSize": return qsTr("Different file sizes")
+        case "sameSize": return qsTr("Same size · contents not checked")
+        case "bothFolders": return qsTr("Folder on both sides · not scanned")
+        default: return qsTr("Size unavailable")
+        }
+    }
+
+    RowLayout {
+        Layout.fillWidth: true
+        visible: browser.comparisonState !== ""
+        Label {
+            Layout.fillWidth: true
+            color: browser.app.ink
+            wrapMode: Text.WordWrap
+            text: browser.comparisonState === "working" ? qsTr("Waiting for folder selection or reading file details…")
+                  : browser.comparisonState === "unavailable" ? qsTr("No readable folder selected.")
+                  : browser.comparisonState === "partial" ? qsTr("One listing is incomplete. Names, types and sizes only; files and subfolders were not opened.")
+                  : qsTr("Names, types and sizes only. Files and subfolders were not opened.")
+        }
+        StorageButton {
+            text: qsTr("Back to files")
+            onClicked: browser.bridge.clearStorageComparison()
+        }
+    }
+
+    ListView {
+        id: results
+        objectName: "linkedFolderComparisonList"
+        Layout.fillWidth: true
+        Layout.fillHeight: visible
+        Layout.minimumHeight: visible ? 76 : 0
+        visible: browser.visible && (browser.comparisonState === "ready" || browser.comparisonState === "partial")
+        model: visible ? browser.bridge.storageComparisonRows : []
+        spacing: 4
+        clip: true
+        ScrollBar.vertical: ScrollBar {}
+
+        Label {
+            anchors.centerIn: parent
+            visible: results.count === 0
+            text: qsTr("No comparable items.")
+            color: browser.app.hint
+        }
+
+        delegate: Rectangle {
+            id: entry
+            required property var modelData
+            width: results.width - 9
+            height: details.implicitHeight + 12
+            radius: 8
+            color: browser.app.sidebar
+            border.color: browser.app.divider
+
+            ColumnLayout {
+                id: details
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 6
+                spacing: 3
+                Label {
+                    Layout.fillWidth: true
+                    color: browser.app.ink
+                    text: String(entry.modelData.name || "")
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                }
+                Label {
+                    Layout.fillWidth: true
+                    color: browser.app.hint
+                    text: browser.comparisonLabel(String(entry.modelData.status || ""))
+                    wrapMode: Text.WordWrap
+                }
+                Label {
+                    Layout.fillWidth: true
+                    visible: Number(entry.modelData.localBytes) >= 0 && Number(entry.modelData.remoteBytes) >= 0
+                    color: browser.app.hint
+                    text: qsTr("This device: %1 · Linked device: %2")
+                          .arg(browser.formatSize(Number(entry.modelData.localBytes)))
+                          .arg(browser.formatSize(Number(entry.modelData.remoteBytes)))
+                    wrapMode: Text.WordWrap
+                }
             }
         }
     }
@@ -116,7 +226,8 @@ ColumnLayout {
         Layout.minimumHeight: 76
         spacing: 4
         clip: true
-        model: browser.visible ? browser.bridge.storageRows : []
+        visible: browser.comparisonState === ""
+        model: visible && browser.visible ? browser.bridge.storageRows : []
         ScrollBar.vertical: ScrollBar {}
 
         Label {
@@ -169,6 +280,13 @@ ColumnLayout {
                 }
             }
         }
+    }
+
+    NativeDialogs.FolderDialog {
+        id: compareDialog
+        title: qsTr("Choose a folder on this device to compare without changing files")
+        onAccepted: if (browser.stillHere() && String(selectedFolder).length > 0)
+            browser.bridge.compareStorageFolder(selectedFolder)
     }
 
     NativeDialogs.FileDialog {

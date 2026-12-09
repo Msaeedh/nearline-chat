@@ -5,10 +5,10 @@ import android.accessibilityservice.GestureDescription;
 import android.app.Activity;
 import android.app.KeyguardManager;
 import android.content.Context;
-import android.content.pm.ApplicationInfo;
 import android.graphics.Path;
 import android.graphics.Rect;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
@@ -21,11 +21,13 @@ import android.view.accessibility.AccessibilityWindowInfo;
 
 /**
  * Local Android input adapter for a verified, expressly approved Nearline
- * session. Never call grant from network code. No text injection or arbitrary
- * key/action execution. Only a locally selected non-system app can get input.
+ * session. A local grant permits navigation between normal app windows.
+ * Android 14+ is required for an OS-enforced secure-window check: a
+ * per-window screenshot probe is discarded locally and never transmitted.
  */
 public final class NearlineApprovedInput extends AccessibilityService {
-    public static final int TAP = 1, SWIPE = 2, BACK = 3, HOME = 4;
+    private static final int TAP = 1, SWIPE = 2, BACK = 3, HOME = 4, RECENTS = 5, TEXT = 6;
+    private static final long PROBE_TIMEOUT_MS = 850L;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final Object LOCK = new Object();
     private static final long GRANT_MS = 5 * 60 * 1000L;
@@ -34,9 +36,9 @@ public final class NearlineApprovedInput extends AccessibilityService {
     private static long lockToken;
     private static long lockUntil;
     private static long until;
-    private static String targetApp = "";
+    private static long commandSerial;
+    private static long windowEpoch;
     private static boolean queued;
-    private static int expectedRotation;
 
     /** Read-only status, independent of Accessibility: -1 unknown, 0 unlocked, 1 locked. */
     public static int lockStatus(Context context) {
@@ -46,16 +48,14 @@ public final class NearlineApprovedInput extends AccessibilityService {
 
     public static boolean enabled() { return service != null; }
 
-    /** Only after the local target user chooses the named app and presses Allow control. */
-    public static boolean grant(Activity activity, long session, String localPackage, int rotation) {
-        if (Looper.myLooper() != Looper.getMainLooper() || session <= 0 || service == null ||
-                !usable(activity) || rotation < 0 || rotation > 3 ||
-                !geometryMatches(activity, session) || !selectable(activity, localPackage)) return false;
+    /** Only after the local target user accepts this session in the local dialog. */
+    public static boolean grant(Activity activity, long session) {
+        if (Build.VERSION.SDK_INT < 34 || Looper.myLooper() != Looper.getMainLooper() ||
+                session <= 0 || service == null || !usable(activity) ||
+                !geometryMatches(activity, session)) return false;
         synchronized (LOCK) {
             clearLocked();
             token = session;
-            targetApp = localPackage;
-            expectedRotation = rotation;
             until = SystemClock.elapsedRealtime() + GRANT_MS;
         }
         MAIN.postDelayed(() -> {
@@ -72,16 +72,31 @@ public final class NearlineApprovedInput extends AccessibilityService {
         }
     }
 
+    public static boolean controlEnabled() { return Build.VERSION.SDK_INT >= 34 && service != null; }
+
+    private static boolean normalized(double value) {
+        return Double.isFinite(value) && value >= 0.0 && value < 1.0;
+    }
+
     public static boolean tap(long session, double x, double y) {
-        final NearlineApprovedInput input = service;
-        if (input == null || !Double.isFinite(x) || !Double.isFinite(y)
-                || x < 0 || x >= 1 || y < 0 || y >= 1) return false;
-        WindowManager manager = input.getSystemService(WindowManager.class);
-        if (manager == null) return false;
-        DisplayMetrics display = new DisplayMetrics();
-        manager.getDefaultDisplay().getRealMetrics(display);
-        return command(session, TAP, (int) (x * display.widthPixels),
-                       (int) (y * display.heightPixels), 0, 0, 0);
+        return normalized(x) && normalized(y) && command(session, TAP, x, y, x, y, null);
+    }
+
+    public static boolean swipe(long session, double x1, double y1, double x2, double y2) {
+        return normalized(x1) && normalized(y1) && normalized(x2) && normalized(y2)
+            && (Math.abs(x1 - x2) >= 0.03 || Math.abs(y1 - y2) >= 0.03)
+            && command(session, SWIPE, x1, y1, x2, y2, null);
+    }
+
+    public static boolean navigate(long session, int action) {
+        return action >= 0 && action <= 2 && command(session, BACK + action, 0, 0, 0, 0, null);
+    }
+
+    public static boolean typeText(long session, String text) {
+        if (text == null || text.isEmpty() || text.length() > 160) return false;
+        for (int i = 0; i < text.length(); ++i)
+            if (Character.isISOControl(text.charAt(i))) return false;
+        return command(session, TEXT, 0, 0, 0, 0, text);
     }
 
     public static void revoke(long session) {
@@ -91,32 +106,39 @@ public final class NearlineApprovedInput extends AccessibilityService {
         }
     }
 
-    /** Queue one request; true means scheduled, not that Android performed the action. */
-    public static boolean command(long session, int action, int x1, int y1, int x2, int y2,
-                                  int durationMs) {
-        if (action < TAP || action > HOME) return false;
+    /** At most one active probe/input; true means scheduled, not performed. */
+    private static boolean command(long session, int action, double ax, double ay, double bx, double by,
+                                   String text) {
+        final long serial;
         synchronized (LOCK) {
-            if (queued || !validLocked(session) || service == null) return false;
+            if (Build.VERSION.SDK_INT < 34 || queued || !validLocked(session) || service == null) return false;
             queued = true;
+            serial = ++commandSerial;
         }
-        return MAIN.post(() -> {
+        final boolean posted = MAIN.post(() -> {
             synchronized (LOCK) {
-                if (token != session) return;
-                queued = false;
+                if (token != session || commandSerial != serial || !queued) return;
                 NearlineApprovedInput target = service;
-                if (target == null || !validLocked(session) || !usable(target) || !geometryMatches(target, session)) {
+                if (target == null || !target.commandValid(session, serial)) {
                     clearLocked();
                     return;
                 }
                 try {
-                    target.apply(action, x1, y1, x2, y2, durationMs);
+                    target.probeThenApply(session, serial, action, ax, ay, bx, by, text);
                 } catch (RuntimeException transition) {
-                    // Android may change windows or disable the service between
-                    // querying and dispatching. Do not retry on a new surface.
-                    clearLocked();
+                    queued = false;
                 }
             }
         });
+        if (posted) MAIN.postDelayed(() -> {
+            synchronized (LOCK) {
+                if (token == session && commandSerial == serial) queued = false;
+            }
+        }, PROBE_TIMEOUT_MS);
+        else synchronized (LOCK) {
+            if (token == session && commandSerial == serial) queued = false;
+        }
+        return posted;
     }
 
     /** Only the local approval UI calls this after accepting a separate Lock request. */
@@ -164,19 +186,6 @@ public final class NearlineApprovedInput extends AccessibilityService {
         return manager != null && manager.isInteractive() && lockStatus(context) == 0;
     }
 
-    static boolean selectable(Context context, String packageName) {
-        if (packageName == null || packageName.isEmpty() || packageName.length() > 200 ||
-                packageName.equals(context.getPackageName())) return false;
-        try {
-            // Never drive permission controllers, setup, launchers, settings,
-            // or other system packages from this adapter.
-            ApplicationInfo info = context.getPackageManager().getApplicationInfo(packageName, 0);
-            return (info.flags & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0;
-        } catch (Exception notVisible) {
-            return false;
-        }
-    }
-
     private static boolean validLocked(long session) {
         return session > 0 && session == token && SystemClock.elapsedRealtime() < until &&
             NearlineProjection.fullDisplayActive(session);
@@ -185,69 +194,160 @@ public final class NearlineApprovedInput extends AccessibilityService {
     private static void clearLocked() {
         token = until = 0;
         queued = false;
-        targetApp = "";
+        ++commandSerial;
+    }
+
+    private boolean commandValid(long session, long serial) {
+        return queued && service == this && commandSerial == serial && validLocked(session) &&
+            usable(this) && geometryMatches(this, session);
     }
 
     @SuppressWarnings("deprecation") // Explicitly recycle for pre-API-33 devices.
-    private void apply(int action, int x1, int y1, int x2, int y2, int durationMs) {
+    private void probeThenApply(long session, long serial, int action, double ax, double ay,
+                                double bx, double by, String text) {
+        final long initialEpoch = windowEpoch;
+        final int windowId;
+        final String packageName;
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) { queued = false; return; }
+        try {
+            if (!eligible(root)) { queued = false; return; }
+            windowId = root.getWindowId();
+            packageName = root.getPackageName().toString();
+        } finally { root.recycle(); }
+        // Android refuses this call on FLAG_SECURE windows. The buffer is used
+        // only as the OS decision, immediately closed, and never shared/stored.
+        takeScreenshotOfWindow(windowId, this::postProbeCallback, new TakeScreenshotCallback() {
+            @Override public void onSuccess(ScreenshotResult result) {
+                result.getHardwareBuffer().close();
+                synchronized (LOCK) {
+                    if (!commandValid(session, serial) || windowEpoch != initialEpoch) {
+                        if (commandSerial == serial) queued = false;
+                        return;
+                    }
+                    try {
+                        apply(action, windowId, packageName, ax, ay, bx, by, text);
+                    } catch (RuntimeException ignored) {
+                        // Never re-run input on another window after a race.
+                    } finally {
+                        queued = false;
+                    }
+                }
+            }
+            @Override public void onFailure(int reason) {
+                synchronized (LOCK) {
+                    if (commandSerial == serial) queued = false;
+                }
+            }
+        });
+    }
+
+    private void postProbeCallback(Runnable callback) { MAIN.post(callback); }
+
+    @SuppressWarnings("deprecation")
+    private boolean eligible(AccessibilityNodeInfo root) {
+        if (root.getPackageName() == null || root.isPassword() ||
+                root.isAccessibilityDataSensitive()) return false;
+        // Android's permission-management surface is a local authorization
+        // boundary, not a configurable app/content list.
+        String name = root.getPackageName().toString();
+        if ("com.android.permissioncontroller".equals(name) ||
+                "com.google.android.permissioncontroller".equals(name)) return false;
+        AccessibilityWindowInfo w = root.getWindow();
+        if (w == null) return false;
+        try {
+            if (!w.isActive() || w.getType() != AccessibilityWindowInfo.TYPE_APPLICATION ||
+                    w.getDisplayId() != android.view.Display.DEFAULT_DISPLAY) return false;
+        } finally { w.recycle(); }
+        AccessibilityNodeInfo focus = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        if (focus == null) return true;
+        try { return !focus.isPassword() && !focus.isAccessibilityDataSensitive(); }
+        finally { focus.recycle(); }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void apply(int action, int windowId, String packageName, double ax, double ay,
+                       double bx, double by, String text) {
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null) return;
         try {
-            AccessibilityWindowInfo active = root.getWindow();
-            if (active == null) return;
-            try {
-                if (active.getType() != AccessibilityWindowInfo.TYPE_APPLICATION ||
-                        !active.isActive() || !targetApp.contentEquals(root.getPackageName()) ||
-                        root.isPassword()) return;
-            } finally { active.recycle(); }
-            AccessibilityNodeInfo focus = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-            if (focus != null) {
-                try { if (focus.isPassword()) return; }
-                finally { focus.recycle(); }
-            }
-            WindowManager manager = getSystemService(WindowManager.class);
-            if (manager == null || manager.getDefaultDisplay().getRotation() != expectedRotation) return;
-            if (action == BACK || action == HOME) {
-                performGlobalAction(action == BACK ? GLOBAL_ACTION_BACK : GLOBAL_ACTION_HOME);
+            if (!eligible(root) || root.getWindowId() != windowId ||
+                    !packageName.contentEquals(root.getPackageName())) return;
+            if (action == BACK || action == HOME || action == RECENTS) {
+                performGlobalAction(action == BACK ? GLOBAL_ACTION_BACK :
+                    action == HOME ? GLOBAL_ACTION_HOME : GLOBAL_ACTION_RECENTS);
                 return;
             }
+            if (action == TEXT) { insertText(root, text); return; }
+            WindowManager manager = getSystemService(WindowManager.class);
+            if (manager == null) return;
             DisplayMetrics display = new DisplayMetrics();
             manager.getDefaultDisplay().getRealMetrics(display);
+            final int x1 = (int) (ax * display.widthPixels), y1 = (int) (ay * display.heightPixels);
+            final int x2 = (int) (bx * display.widthPixels), y2 = (int) (by * display.heightPixels);
             Rect safe = new Rect();
             root.getBoundsInScreen(safe);
             int edge = Math.max(12, Math.round(24 * display.density));
-            if (!safe.intersect(edge, edge, display.widthPixels - edge, display.heightPixels - edge)) return;
-            final int rootWindow = root.getWindowId();
-            boolean foundRoot = false;
+            if (!safe.intersect(edge, edge, display.widthPixels - edge, display.heightPixels - edge) ||
+                    !safe.contains(x1, y1) || !safe.contains(x2, y2)) return;
+            Rect pathBounds = new Rect(Math.min(x1, x2), Math.min(y1, y2),
+                                        Math.max(x1, x2) + 1, Math.max(y1, y2) + 1);
+            boolean foundRoot = false, obstructed = false;
             for (AccessibilityWindowInfo window : getWindows()) {
                 try {
-                    if (window.getId() == rootWindow) {
-                        foundRoot = true;
-                    } else if (window.isActive() || window.isFocused() || !foundRoot) {
+                    if (window.getId() == windowId) foundRoot = true;
+                    else if (!foundRoot || window.isActive() || window.isFocused()) {
                         Rect other = new Rect();
                         window.getBoundsInScreen(other);
-                        if (other.contains(x1, y1) || (action == SWIPE && other.contains(x2, y2))) return;
+                        if (Rect.intersects(pathBounds, other)) obstructed = true;
                     }
                 } finally { window.recycle(); }
             }
-            if (!foundRoot) return;
-            if (!safe.contains(x1, y1) || (action == SWIPE && !safe.contains(x2, y2))) return;
+            if (!foundRoot || obstructed) return;
             Path path = new Path();
             path.moveTo(x1, y1);
             if (action == SWIPE) path.lineTo(x2, y2);
-            // Bound any gesture already dispatched before a revocation.
-            long duration = action == TAP ? 35 : Math.max(65, Math.min(280, durationMs));
             dispatchGesture(new GestureDescription.Builder()
-                .addStroke(new GestureDescription.StrokeDescription(path, 0, duration))
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, action == TAP ? 35 : 180))
                 .build(), null, MAIN);
         } finally { root.recycle(); }
     }
 
+    @SuppressWarnings("deprecation")
+    private void insertText(AccessibilityNodeInfo root, String text) {
+        AccessibilityNodeInfo field = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        if (field == null) return;
+        try {
+            if (field.getWindowId() != root.getWindowId() || !field.isEditable() ||
+                    !field.isEnabled() || !field.isVisibleToUser() || field.isPassword() ||
+                    field.isAccessibilityDataSensitive()) return;
+            CharSequence existing = field.isShowingHintText() ? "" : field.getText();
+            String old = existing == null ? "" : existing.toString();
+            if (old.length() + text.length() > 4096) return;
+            int first = old.isEmpty() ? 0 : field.getTextSelectionStart();
+            int last = old.isEmpty() ? 0 : field.getTextSelectionEnd();
+            if (first < 0 || last < 0 || first > old.length() || last > old.length()) return;
+            int lo = Math.min(first, last), hi = Math.max(first, last);
+            Bundle value = new Bundle();
+            value.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                                   old.substring(0, lo) + text + old.substring(hi));
+            if (field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, value)) {
+                Bundle cursor = new Bundle();
+                cursor.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, lo + text.length());
+                cursor.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, lo + text.length());
+                field.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, cursor);
+            }
+        } finally { field.recycle(); }
+    }
+
     @Override public void onServiceConnected() { service = this; }
     @Override public void onAccessibilityEvent(AccessibilityEvent event) {
-        if (lockStatus(this) != 0) synchronized (LOCK) {
-            lockToken = lockUntil = 0;
-            clearLocked();
+        synchronized (LOCK) {
+            ++windowEpoch;
+            if (lockStatus(this) != 0) {
+                lockToken = lockUntil = 0;
+                clearLocked();
+            }
         }
     }
     @Override public void onInterrupt() {

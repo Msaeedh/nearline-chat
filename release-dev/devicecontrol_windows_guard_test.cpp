@@ -12,6 +12,9 @@ int main(int argc, char **argv)
     WindowsDeviceControl backend;
     if (backend.start(true, true, true) ||
         WindowsDeviceControl::lockState() != WindowsDeviceControl::LockState::Unknown ||
+        !WindowsDeviceControl::extendedDisplays().isEmpty() ||
+        backend.startExtendedDisplay(QString()) ||
+        backend.startExtendedDisplay(QStringLiteral("not an approved native display")) ||
         backend.start(false, false, false, true) || backend.pointerActive() ||
         backend.pointerMove(1, 1) || backend.pointerClick(false) || backend.pointerScroll(1) ||
         !backend.frame().isNull() || backend.lock() ||

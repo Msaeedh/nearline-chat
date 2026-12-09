@@ -1,6 +1,8 @@
 #pragma once
 
 #include <QObject>
+#include <QHash>
+#include <QVariantMap>
 #include <QAudioSink>
 #include <QIODevice>
 #include <QThread>
@@ -29,15 +31,21 @@ class DeviceCompanion final : public QObject {
     Q_PROPERTY(QString storageLocation READ storageLocation NOTIFY changed)
     Q_PROPERTY(bool storageBusy READ storageBusy NOTIFY changed)
     Q_PROPERTY(bool storageCanGoBack READ storageCanGoBack NOTIFY changed)
+    Q_PROPERTY(bool storageComparisonAvailable READ storageComparisonAvailable NOTIFY changed)
+    Q_PROPERTY(QVariantList storageComparisonRows READ storageComparisonRows NOTIFY storageComparisonChanged)
+    Q_PROPERTY(QString storageComparisonState READ storageComparisonState NOTIFY storageComparisonChanged)
     Q_PROPERTY(bool requestedClipboard READ requestedClipboard NOTIFY changed)
     Q_PROPERTY(bool clipboardEnabled READ clipboardEnabled WRITE setClipboardEnabled NOTIFY changed)
     Q_PROPERTY(bool requestedAudio READ requestedAudio NOTIFY changed)
     Q_PROPERTY(bool requestedWakeSetup READ requestedWakeSetup NOTIFY changed)
     Q_PROPERTY(bool requestedLock READ requestedLock NOTIFY changed)
+    Q_PROPERTY(bool androidLockAllowed READ androidLockAllowed NOTIFY changed)
     Q_PROPERTY(bool requestedPointer READ requestedPointer NOTIFY changed)
     Q_PROPERTY(bool requestedControl READ requestedControl NOTIFY changed)
     Q_PROPERTY(bool androidInputEnabled READ androidInputEnabled NOTIFY changed)
     Q_PROPERTY(bool androidTarget READ androidTarget NOTIFY changed)
+    Q_PROPERTY(bool requestedExtendedDisplay READ requestedExtendedDisplay NOTIFY changed)
+    Q_PROPERTY(QVariantList extendedDisplays READ extendedDisplays NOTIFY changed)
     Q_PROPERTY(bool controlling READ controlling NOTIFY changed)
     Q_PROPERTY(QString imageUrl READ imageUrl NOTIFY frameChanged)
 public:
@@ -58,6 +66,14 @@ public:
     Q_INVOKABLE void storageUpload(const QUrl &source);
     Q_INVOKABLE void storageCreateFolder(const QString &name);
     Q_INVOKABLE void storageRemove(const QString &name);
+    bool storageComparisonAvailable() const {
+        return state_ == "storageBrowsing" && !storageBusy() && storageListingReady_;
+    }
+    QVariantList storageComparisonRows() const { return storageComparisonRows_; }
+    QString storageComparisonState() const { return storageComparisonState_; }
+    Q_INVOKABLE void pickAndroidStorageComparisonFolder();
+    Q_INVOKABLE void compareStorageFolder(const QUrl &folder);
+    Q_INVOKABLE void clearStorageComparison();
     bool listening() const { return wire_.port() != 0; }
     QString state() const { return state_; }
     QString message() const { return message_; }
@@ -74,12 +90,19 @@ public:
     bool androidTarget() const { return androidTarget_; }
     bool controlling() const { return state_ == "viewing" && (granted_ & Policy::Control); }
     QString imageUrl() const { return imageUrl_; }
+    bool requestedExtendedDisplay() const { return requested_ == Policy::ExtendedDisplay; }
+    QVariantList extendedDisplays() const { return extendedDisplayOptions_; }
+    Q_INVOKABLE bool requestExtendedDisplay(const QString &id);
+    Q_INVOKABLE void approveExtendedDisplay(const QString &token);
     Q_INVOKABLE bool enableIncoming();
     Q_INVOKABLE bool requestAudio(const QString &id);
     Q_INVOKABLE bool configureWake(const QString &id);
     Q_INVOKABLE bool wakePc(const QString &id);
     Q_INVOKABLE void forgetWake(const QString &id);
     Q_INVOKABLE bool requestLock(const QString &id);
+    Q_INVOKABLE void watchLockStatus(bool watch);
+    Q_INVOKABLE void setAndroidLockPermission(bool enable);
+    bool androidLockAllowed() const { return androidLockAllowed_; }
     Q_INVOKABLE bool startTouchpad(const QString &id);
     Q_INVOKABLE bool touchpadMove(int dx, int dy);
     Q_INVOKABLE bool touchpadClick(bool right);
@@ -92,10 +115,13 @@ public:
     Q_INVOKABLE void disable();
     Q_INVOKABLE bool tap(double x, double y);
     Q_INVOKABLE bool key(int code);
+    Q_INVOKABLE bool androidNavigate(int action);
+    Q_INVOKABLE bool androidSwipe(double x1, double y1, double x2, double y2);
     Q_INVOKABLE bool typeText(const QString &text);
 signals:
     void changed();
     void frameChanged();
+    void storageComparisonChanged();
 private:
     using Policy = NearlineDeviceSession::Policy;
     QString wakeKey(const QString &id) const;
@@ -109,11 +135,29 @@ private:
     bool sendStorage(const QString &action, const QJsonObject &args = {});
     void nextUpload();
     void resetStorage();
+    void pollStorageComparisonFolder(quint64 token);
+    void finishStorageComparison(quint64 token, const QVariantList &local, bool partial, bool available);
     void playAudio(const QByteArray &pcm, int rate, int channels);
     void setState(const QString &state, const QString &message);
+    static NearlineDeviceLock::State localLockState();
+    QVariantMap statusRoute(const QString &id) const;
+    NearlineDeviceLock::State remoteLockState(const QString &id, const QVariantMap &route) const;
+    void pollLockStates();
+    void rememberLockState(const QString &id, const QVariantMap &route, NearlineDeviceLock::State state);
     LocalPairing *pairing_;
     PeerHub *peerHub_;
-    DeviceSessionWire wire_;
+    DeviceSessionWire wire_, lockProbeWire_;
+    struct LockRecord {
+        QVariantMap route;
+        NearlineDeviceLock::State state = NearlineDeviceLock::State::Unknown;
+        QElapsedTimer age;
+    };
+    QHash<QString, LockRecord> lockRecords_;
+    QElapsedTimer lockPollAge_;
+    QString lockProbeId_;
+    QVariantMap lockProbeRoute_;
+    int lockPollIndex_ = 0;
+    bool watchLockStatus_ = false, androidLockAllowed_ = false;
     NearlineDeviceSession::WindowsDeviceControl windows_;
     QTimer tick_, audioTimer_;
     Nearline::WindowsPlaybackCapture audioCapture_;
@@ -128,6 +172,11 @@ private:
     bool storageServing_ = false, storageCanGoBack_ = false;
     QString storageLocation_, storageAction_, storageDestination_;
     QVariantList storageRows_;
+    bool storageListingPartial_ = false, storageListingReady_ = false, storageCompareAndroidPending_ = false;
+    quint64 storageComparisonToken_ = 0;
+    QElapsedTimer storageComparisonAge_;
+    QVariantList storageComparisonRows_;
+    QString storageComparisonState_;
     std::unique_ptr<QFile> storageUpload_;
     std::unique_ptr<QTemporaryFile> storageDownload_;
     QElapsedTimer storageAge_, storageRequestAge_;
@@ -142,5 +191,6 @@ private:
     qint64 androidSession_ = 0;
     QString state_ = QStringLiteral("idle");
     QString message_;
+    QVariantList extendedDisplayOptions_;
     QString imageUrl_;
 };
