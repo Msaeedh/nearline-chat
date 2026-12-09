@@ -1,0 +1,262 @@
+#include "devicesessionwire.h"
+#include "accountclient.h"
+#include "privatehost.h"
+
+#include <QJsonDocument>
+#include <QNetworkInterface>
+#include <QSslSocket>
+#include <QtEndian>
+#include <limits>
+
+using SessionPolicy = NearlineDeviceSession::Policy;
+
+DeviceSessionWire::DeviceSessionWire(AccountClient *account, QObject *parent)
+    : QObject(parent), account_(account) {
+    NearlineSecurity::configureDirectServer(server_, this);
+    server_.setMaxPendingConnections(3);
+    connect(&server_, &QSslServer::pendingConnectionAvailable, this, [this] {
+        while (server_.hasPendingConnections()) {
+            auto *socket = qobject_cast<QSslSocket *>(server_.nextPendingConnection());
+            if (!socket) continue;
+            if (!attachSocket(socket, true)) { socket->abort(); socket->deleteLater(); continue; }
+            onEncrypted();
+        }
+    });
+    watchdog_.setInterval(500);
+    connect(&watchdog_, &QTimer::timeout, this, [this] {
+        if (!account_->hasVerifiedLanIdentity(NearlineSecurity::deviceFingerprint())) {
+            stopListening();
+            return;
+        }
+        if (!socket_) return;
+        if ((phase_ != WaitingTls && !samePeer())
+                || (sessionAge_.isValid() && sessionAge_.elapsed() >= 2 * 60 * 60 * 1000)
+                || (phase_ != Active && phaseAge_.elapsed() >= 60000)) stop();
+    });
+}
+
+DeviceSessionWire::~DeviceSessionWire() {
+    // All socket signals are canceled before deleting child objects.
+    if (socket_) QObject::disconnect(socket_, nullptr, this, nullptr);
+    server_.close();
+}
+
+bool DeviceSessionWire::onLan(const QHostAddress &remote, const QHostAddress &local) {
+    if (!PrivateHost::allowed(remote) || remote.isLoopback()) return false;
+    for (const auto &iface : QNetworkInterface::allInterfaces()) {
+        const auto flags = iface.flags();
+        if (!flags.testFlag(QNetworkInterface::IsUp) || !flags.testFlag(QNetworkInterface::IsRunning)
+                || flags.testFlag(QNetworkInterface::IsLoopBack) || flags.testFlag(QNetworkInterface::IsPointToPoint)) continue;
+        if (iface.type() != QNetworkInterface::Ethernet && iface.type() != QNetworkInterface::Wifi) continue;
+        for (const auto &entry : iface.addressEntries()) {
+            if (entry.ip().protocol() != QAbstractSocket::IPv4Protocol || entry.prefixLength() <= 0
+                    || remote == entry.ip() || remote == entry.broadcast()) continue;
+            if (!local.isNull() && local != entry.ip()) continue;
+            if (remote.isInSubnet(entry.ip(), entry.prefixLength())) return true;
+        }
+    }
+    return false;
+}
+
+bool DeviceSessionWire::listenForOffers() {
+    if (!account_->hasVerifiedLanIdentity(NearlineSecurity::deviceFingerprint())) return false;
+    if (!server_.isListening() && !server_.listen(QHostAddress::AnyIPv4, 0)) return false;
+    watchdog_.start();
+    return true;
+}
+
+void DeviceSessionWire::stopListening() {
+    server_.close();
+    stop();
+    watchdog_.stop();
+}
+
+bool DeviceSessionWire::validCaps(quint32 c) {
+    return c && !(c & ~SessionPolicy::All)
+        && (!(c & SessionPolicy::Control) || (c & SessionPolicy::Screen))
+        && (!(c & SessionPolicy::Clipboard) || (c & SessionPolicy::Control));
+}
+
+bool DeviceSessionWire::connectToDevice(const QHostAddress &address, quint16 port,
+                                       const QByteArray &peerPin, quint32 caps) {
+    const auto own = NearlineSecurity::deviceFingerprint();
+    if (socket_ || !port || !validCaps(caps) || !onLan(address)
+        || account_->verifiedLanPeer(own, peerPin).isEmpty()) return false;
+    auto *socket = NearlineSecurity::newDirectSocket(this, peerPin);
+    if (!socket) return false;
+    offered_ = caps;
+    if (!attachSocket(socket, false)) { socket->deleteLater(); return false; }
+    connect(socket, &QSslSocket::encrypted, this, &DeviceSessionWire::onEncrypted);
+    socket->connectToHostEncrypted(address.toString(), port);
+    watchdog_.start();
+    return true;
+}
+
+bool DeviceSessionWire::attachSocket(QSslSocket *socket, bool incoming) {
+    if (socket_ || !socket) return false;
+    incoming_ = incoming;
+    socket_ = socket;
+    socket->setParent(this);
+    socket->setReadBufferSize(maxMedia + 5);
+    phase_ = WaitingTls;
+    phaseAge_.start();
+    connect(socket, &QSslSocket::readyRead, this, &DeviceSessionWire::onReadable);
+    connect(socket, &QSslSocket::disconnected, this, &DeviceSessionWire::stop);
+    connect(socket, &QSslSocket::errorOccurred, this, &DeviceSessionWire::stop);
+    return true;
+}
+
+void DeviceSessionWire::onEncrypted() {
+    if (!socket_ || !socket_->isEncrypted() || !onLan(socket_->peerAddress(), socket_->localAddress())
+        || !NearlineSecurity::validLocalCertificate(socket_->peerCertificate())) { stop(); return; }
+    ownPin_ = NearlineSecurity::deviceFingerprint();
+    peerPin_ = NearlineSecurity::fingerprint(socket_->peerCertificate());
+    peerId_ = account_->verifiedLanPeer(ownPin_, peerPin_);
+    if (peerId_.isEmpty()) { stop(); return; }
+    identity_ = {account_->accountId().toStdString(), peerId_.toStdString(), peerPin_.toHex().toStdString()};
+    policy_ = std::make_unique<Policy>(identity_.account, account_->deviceId().toStdString());
+    phase_ = incoming_ ? AwaitOffer : AwaitAnswer;
+    phaseAge_.restart();
+    if (!incoming_ && !sendControl({{"op", "offer"}, {"caps", int(offered_)}})) { stop(); return; }
+    onReadable();
+}
+
+bool DeviceSessionWire::samePeer() const {
+    return socket_ && socket_->isEncrypted() && !peerId_.isEmpty() && account_->accountId().toStdString() == identity_.account
+        && account_->verifiedLanPeer(ownPin_, peerPin_) == peerId_;
+}
+
+bool DeviceSessionWire::sendRecord(char kind, const QByteArray &payload) {
+    if (!samePeer() || payload.isEmpty() || payload.size() > (kind == 'F' ? maxMedia : maxControl)
+        || socket_->bytesToWrite() > maxMedia) return false;
+    QByteArray record(5, '\0');
+    qToBigEndian<quint32>(payload.size(), reinterpret_cast<uchar *>(record.data()));
+    record[4] = kind;
+    record += payload;
+    return socket_->write(record) == record.size();
+}
+
+bool DeviceSessionWire::sendControl(const QJsonObject &object) {
+    return sendRecord('C', QJsonDocument(object).toJson(QJsonDocument::Compact));
+}
+
+void DeviceSessionWire::onReadable() {
+    if (phase_ == WaitingTls) return;
+    if (!samePeer()) { stop(); return; }
+    // Read one bounded record at a time; partial frames stay in a capped buffer.
+    while (socket_) {
+        if (pending_.size() < 5) {
+            const auto part = socket_->read(5 - pending_.size());
+            if (part.isEmpty()) return;
+            pending_ += part;
+            if (pending_.size() < 5) return;
+        }
+        const char kind = pending_.at(4);
+        const auto size = qFromBigEndian<quint32>(reinterpret_cast<const uchar *>(pending_.constData()));
+        if (!size || (kind != 'C' && kind != 'F') || (kind == 'C' && size > maxControl)
+                || size > maxMedia
+                || (kind == 'F' && (incoming_ || phase_ != Active || !(granted_ & SessionPolicy::Screen)))) {
+            stop(); return;
+        }
+        const qsizetype remaining = qsizetype(size) + 5 - pending_.size();
+        if (remaining > 0) {
+            const auto part = socket_->read(remaining);
+            if (part.isEmpty()) return;
+            pending_ += part;
+            if (pending_.size() < qsizetype(size) + 5) return;
+        }
+        const auto payload = pending_.mid(5);
+        pending_.clear();
+        if (!consume(kind, payload)) { stop(); return; }
+    }
+}
+
+bool DeviceSessionWire::consume(char kind, const QByteArray &payload) {
+    if (!samePeer()) return false;
+    if (kind == 'F') {
+        if (incoming_ || phase_ != Active || !(granted_ & SessionPolicy::Screen)) return false;
+        emit frameReceived(payload);
+        return true;
+    }
+    const auto doc = QJsonDocument::fromJson(payload);
+    if (!doc.isObject()) return false;
+    const auto value = doc.object();
+    const auto op = value.value("op").toString();
+    if (op == "stop" && value.size() == 1) return false;
+    const quint32 caps = quint32(value.value("caps").toInt());
+    const auto now = Policy::Clock::now();
+    if (phase_ == AwaitOffer && op == "offer" && value.size() == 2 && validCaps(caps)
+            && policy_->offer(identity_, caps, now)) {
+        phase_ = AwaitApproval;
+        offered_ = caps;
+        emit incomingOffer(peerId_, caps);
+        return true;
+    }
+    if (phase_ == AwaitAnswer && op == "allow" && value.size() == 2 && validCaps(caps)
+            && (caps & offered_) == caps) {
+        granted_ = caps;
+        phase_ = Active;
+        sessionAge_.start();
+        emit sessionStarted(caps, false);
+        return true;
+    }
+    if (phase_ != Active || !incoming_ || op != "input" || value.size() != 4
+        || !value.value("args").isObject() || !caps || (caps & (caps - 1)) || !(caps & (SessionPolicy::Control | SessionPolicy::Lock)))
+        return false;
+    const auto raw = value.value("seq").toString();
+    bool ok = false;
+    const auto seq = raw.toULongLong(&ok);
+    if (!ok || raw != QString::number(seq)
+            || !policy_->authorize(identity_, static_cast<SessionPolicy::Capability>(caps), seq, now)) return false;
+    if (!inputRate_.isValid() || inputRate_.elapsed() >= 1000) { inputRate_.start(); inputsPerSecond_ = 0; }
+    if (++inputsPerSecond_ > 90) return false;
+    emit inputReceived(caps, value.value("args").toObject());
+    return true;
+}
+
+bool DeviceSessionWire::approveLocally(quint32 caps) {
+    if (phase_ != AwaitApproval || !samePeer() || !validCaps(caps)
+        || !policy_->approve(identity_, caps, Policy::Clock::now())) return false;
+    if (!sendControl({{"op", "allow"}, {"caps", int(caps)}})) { stop(); return false; }
+    granted_ = caps;
+    phase_ = Active;
+    sessionAge_.start();
+    emit sessionStarted(caps, true);
+    return true;
+}
+
+bool DeviceSessionWire::sendInput(quint32 capability, const QJsonObject &arguments) {
+    if (phase_ != Active || incoming_ || !capability || (capability & (capability - 1))
+            || !(capability & (SessionPolicy::Control | SessionPolicy::Lock))
+            || !(granted_ & capability) || sequence_ == std::numeric_limits<quint64>::max()) return false;
+    return sendControl({{"op", "input"}, {"caps", int(capability)}, {"seq", QString::number(++sequence_)}, {"args", arguments}});
+}
+
+bool DeviceSessionWire::sendFrame(const QByteArray &jpeg) {
+    return phase_ == Active && incoming_ && (granted_ & SessionPolicy::Screen) && sendRecord('F', jpeg);
+}
+
+void DeviceSessionWire::stop() {
+    if (phase_ == Idle) return;
+    phase_ = Idle;
+    auto *socket = socket_.data();
+    socket_.clear();
+    if (socket) {
+        QObject::disconnect(socket, nullptr, this, nullptr);
+        socket->abort();
+        socket->deleteLater();
+    }
+    if (policy_) policy_->stop();
+    policy_.reset();
+    pending_.clear();
+    peerPin_.clear();
+    peerId_.clear();
+    ownPin_.clear();
+    sequence_ = 0;
+    offered_ = granted_ = 0;
+    sessionAge_.invalidate();
+    inputRate_.invalidate();
+    inputsPerSecond_ = 0;
+    if (!server_.isListening()) watchdog_.stop();
+    emit sessionStopped();
+}

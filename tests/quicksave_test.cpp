@@ -1,0 +1,83 @@
+#include "../src/attachments.h"
+
+#include <QDir>
+#include <QEventLoop>
+#include <QFile>
+#include <QGuiApplication>
+#include <QStandardPaths>
+#include <QTemporaryDir>
+#include <QTimer>
+#include <cstdio>
+
+#define CHECK(condition) do { if (!(condition)) { \
+    std::fprintf(stderr, "Quick save check failed at %d: %s\n", __LINE__, #condition); return 1; \
+} } while (false)
+
+int main(int argc, char **argv) {
+    // Limit this execution test to Linux, where Qt honors an isolated XDG
+    // destinations file. Never write into a real user's Downloads in CI.
+    QTemporaryDir fixture;
+    CHECK(fixture.isValid());
+    QDir directory(fixture.path());
+    CHECK(directory.mkpath("config"));
+    QFile xdg(directory.filePath("config/user-dirs.dirs"));
+    CHECK(xdg.open(QIODevice::WriteOnly));
+    const auto source = QStringLiteral("XDG_DOWNLOAD_DIR=\"%1/Downloads\"\nXDG_MUSIC_DIR=\"%1/Music\"\nXDG_VIDEOS_DIR=\"%1/Videos\"\n")
+        .arg(directory.path()).toUtf8();
+    CHECK(xdg.write(source) == source.size());
+    xdg.close();
+    qputenv("XDG_CONFIG_HOME", directory.filePath("config").toLocal8Bit());
+    qputenv("XDG_DATA_HOME", directory.filePath("data").toLocal8Bit());
+    qputenv("XDG_CACHE_HOME", directory.filePath("cache").toLocal8Bit());
+    QGuiApplication app(argc, argv);
+    CHECK(QStandardPaths::writableLocation(QStandardPaths::DownloadLocation) == directory.filePath("Downloads"));
+    CHECK(QStandardPaths::writableLocation(QStandardPaths::MusicLocation) == directory.filePath("Music"));
+    CHECK(QStandardPaths::writableLocation(QStandardPaths::MoviesLocation) == directory.filePath("Videos"));
+
+    Attachments attachments;
+    auto save = [&](const QVariantMap &payload) {
+        QEventLoop loop;
+        QString message;
+        const auto connection = QObject::connect(&attachments, &Attachments::quickSaveFinished, &loop,
+            [&](const QString &result) { message = result; loop.quit(); });
+        if (attachments.quickSave(payload)) {
+            QTimer::singleShot(4000, &loop, &QEventLoop::quit);
+            loop.exec();
+        }
+        QObject::disconnect(connection);
+        return message;
+    };
+    const auto read = [&](const QString &relative) {
+        QFile file(directory.filePath(relative));
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+    };
+    const QByteArray text("Nearline document test bytes");
+    const auto report = QStringLiteral("گزارش.pdf");
+    const QVariantMap document{{"kind", "file"}, {"name", report}, {"data", QString::fromLatin1(text.toBase64())}};
+    CHECK(attachments.quickSaveLabel(document) == QStringLiteral("Save to Downloads"));
+    CHECK(save(document) == QStringLiteral("Saved to Downloads."));
+    CHECK(read(QStringLiteral("Downloads/") + report) == text);
+    const QByteArray revised("different document bytes");
+    auto duplicate = document;
+    duplicate["data"] = QString::fromLatin1(revised.toBase64());
+    CHECK(save(duplicate) == QStringLiteral("Saved to Downloads."));
+    CHECK(read(QStringLiteral("Downloads/گزارش (1).pdf")) == revised);
+    CHECK(read(QStringLiteral("Downloads/") + report) == text);
+
+    const QByteArray folderAudio("synthetic audio bytes for routing only");
+    QFile archived(directory.filePath("incoming.bin"));
+    CHECK(archived.open(QIODevice::WriteOnly) && archived.write(folderAudio) == folderAudio.size());
+    archived.close();
+    const QVariantMap music{{"kind", "file"}, {"filename", "clip.M4A"}, {"archivePath", archived.fileName()}};
+    CHECK(attachments.quickSaveLabel(music) == QStringLiteral("Save to Music"));
+    CHECK(save(music) == QStringLiteral("Saved to Music."));
+    CHECK(read("Music/clip.M4A") == folderAudio);
+    const QVariantMap video{{"kind", "file"}, {"name", "movie.mp4"}, {"data", QString::fromLatin1(text.toBase64())}};
+    CHECK(attachments.quickSaveLabel(video) == QStringLiteral("Save to Videos"));
+    CHECK(save(video) == QStringLiteral("Saved to Videos."));
+    CHECK(read("Videos/movie.mp4") == text);
+    CHECK(save({{"kind", "file"}, {"name", "broken.zip"}, {"data", "not-base64"}})
+        == QStringLiteral("Could not save this attachment."));
+    CHECK(!QFile::exists(directory.filePath("Downloads/broken.zip")));
+    return 0;
+}

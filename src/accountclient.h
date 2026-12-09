@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QHash>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
@@ -64,6 +65,12 @@ public:
     void receiveNearbyPairing(const QString &peerId, const QString &name,
                               const QString &url, const QString &invite);
     void nearbyPairingDelivered(const QString &peerId, bool ok);
+    // Native device-session code only. Call enrollment after explicit local
+    // opt-in, using the installation's LAN TLS certificate fingerprint.
+    bool registerLanIdentity(const QByteArray &fingerprint);
+    bool hasVerifiedLanIdentity(const QByteArray &fingerprint) const;
+    QString verifiedLanPeer(const QByteArray &localFingerprint,
+                            const QByteArray &authenticatedPeerFingerprint) const;
     QVariantList pendingPairings() const { return pendingPairings_; }
     QVariantList messages() const;
     bool accountReplySupported() const { return authenticated() && accountReplySupported_; }
@@ -183,6 +190,10 @@ private:
     bool claimNearby_ = false;
     qint64 pairCodeExpires_ = 0, claimExpires_ = 0;
     QVariantList devices_, pendingPairings_;
+    QHash<QString, QByteArray> lanIdentityPins_;
+    QElapsedTimer lanRosterAge_;
+    qint64 rosterRevision_ = -1;
+    bool lanIdentityRegistrationActive_ = false;
     QVariantMap contactDetails_;
     QHash<QString, QJsonObject> contacts_, journal_;
     QSet<QString> activeReadAcks_;

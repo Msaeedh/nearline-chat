@@ -9,18 +9,20 @@ Item {
     required property bool windowActive
     required property color accent
     required property color surface
+    property string conversation: ""
     readonly property bool desktop: Qt.platform.os !== "android" && Qt.platform.os !== "ios"
     property bool scrolling: false
     property point anchorPoint: Qt.point(0, 0)
     property real pointerY: 0
     anchors.fill: history
-    visible: desktop && windowActive && history.visible && history.count > 0
+    visible: desktop && windowActive && history.visible && history.opacity > 0 && history.count > 0
     z: 2
     Accessible.ignored: true
 
     function stop() { scrolling = false }
 
     onVisibleChanged: if (!visible) stop()
+    onConversationChanged: stop()
 
     TapHandler {
         acceptedDevices: PointerDevice.Mouse

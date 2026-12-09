@@ -1,6 +1,7 @@
 #include <functional>
 
 #include <QCoreApplication>
+#include <QColor>
 #include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QMouseEvent>
@@ -199,6 +200,11 @@ int main(int argc, char **argv) {
     CHECK(await([&] { return !opened(); }));
     CHECK(window->property("savedName").toString() == "clip.wav");
     CHECK(openMenu("messageMenuTarget_voice"));
+    CHECK(await([&] { return control("messageMenuQuickSave") && control("messageMenuQuickSave")->isEnabled(); }));
+    CHECK(control("messageMenuQuickSave")->property("text").toString() == "Save to Music");
+    CHECK(click("messageMenuQuickSave") && await([&] { return !opened(); }));
+    CHECK(window->property("quickSavedName").toString() == "clip.wav");
+    CHECK(openMenu("messageMenuTarget_voice"));
     window->setProperty("conversation", "room:another");
     CHECK(await([&] { return !opened(); }) && count() == 3);
     // Right-click enters selection; ordinary clicks add rows. Mixed ownership
@@ -248,7 +254,19 @@ int main(int argc, char **argv) {
     auto *combo = control("conversationSearchTypes");
     auto *comboSurface = combo->property("background").value<QObject *>();
     CHECK(comboSurface && comboSurface->property("color") == window->property("raised"));
+    // Changing the active theme while the search popup is open updates the
+    // closed field, menu surface, and row immediately.
+    CHECK(window->setProperty("raised", QColor("#091b0a")));
+    CHECK(window->setProperty("sidebar", QColor("#010f00")));
+    CHECK(window->setProperty("ink", QColor("#ebffeb")));
+    CHECK(await([&] { return comboSurface->property("color").value<QColor>() == QColor("#091b0a"); }));
     CHECK(click("conversationSearchTypes") && await([&] { return control("conversationSearchType_2"); }));
+    auto *menu = combo->property("popup").value<QObject *>();
+    auto *menuSurface = menu ? menu->property("background").value<QObject *>() : nullptr;
+    auto *menuRow = control("conversationSearchType_2");
+    auto *menuText = menuRow ? menuRow->property("contentItem").value<QObject *>() : nullptr;
+    CHECK(menuSurface && menuSurface->property("color").value<QColor>() == QColor("#010f00"));
+    CHECK(menuText && menuText->property("color").value<QColor>() == QColor("#ebffeb"));
     CHECK(click("conversationSearchType_2"));
     CHECK(await([&] { return combo->property("currentIndex").toInt() == 2; }));
     CHECK(QMetaObject::invokeMethod(search, "close"));

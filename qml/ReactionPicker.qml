@@ -15,6 +15,9 @@ Popup {
     required property var submitReaction
     required property var copyText
     required property var saveAttachment
+    property var quickSaveAttachment: null
+    property var quickSaveLabel: null
+    readonly property string saveTargetLabel: media && quickSaveLabel ? quickSaveLabel(target) : ""
     property var replyToMessage: null
     property var setPinned: null
     property var deleteHere: null
@@ -143,6 +146,18 @@ Popup {
             onClicked: {
                 picker.copyText(picker.target.text)
                 picker.close()
+            }
+        }
+        Choice {
+            objectName: "messageMenuQuickSave"
+            visible: picker.page === "actions" && picker.media && !!picker.quickSaveAttachment && picker.saveTargetLabel.length > 0
+            enabled: picker.storedMedia
+            text: picker.saveTargetLabel
+            Layout.fillWidth: true
+            onClicked: {
+                const row = picker.target
+                picker.close()
+                picker.quickSaveAttachment(row)
             }
         }
         Choice {

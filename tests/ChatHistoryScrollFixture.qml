@@ -10,6 +10,7 @@ Window {
     property string conversation: "one"
     property var rows: []
     property int jumps: 0
+    property int delegateGeneration: 0
     ListView {
         id: list
         objectName: "history"
@@ -21,12 +22,24 @@ Window {
         spacing: 7
         clip: true
         boundsBehavior: Flickable.StopAtBounds
-        model: scroll.displayedRows
+        opacity: scroll.canShowTimeline ? 1 : 0
+        model: scroll.historyModel
         delegate: Rectangle {
-            required property var modelData
+            required property var messageRowData
             width: list.width
-            height: modelData.height || 37
+            height: messageRowData.height || 37
+            property int serial: 0
+            Component.onCompleted: serial = ++win.delegateGeneration
         }
+    }
+    ChatAutoscroll {
+        id: autoscroll
+        objectName: "autoScroll"
+        history: list
+        conversation: scroll.displayedConversation
+        windowActive: win.active
+        accent: "#209060"
+        surface: "#111917"
     }
     ChatHistoryScroll {
         id: scroll
@@ -41,6 +54,10 @@ Window {
         list.forceLayout()
         list.contentY = list.itemAtIndex(index).y - offset
         list.forceLayout()
+    }
+    function delegateSerial(index) {
+        const item = list.itemAtIndex(index)
+        return item ? item.serial : -1
     }
     function visibleId() {
         const point = scroll.getPosition()

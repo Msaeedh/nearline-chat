@@ -24,6 +24,7 @@ ApplicationWindow {
     property int delegateGeneration: 0
     property string copiedText: ""
     property string savedName: ""
+    property string quickSavedName: ""
     property alias timeline: messages
     function formattedDuration(seconds) {
         return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0")
@@ -121,6 +122,8 @@ ApplicationWindow {
         blockedReason: win.reason
         copyText: text => win.copiedText = text
         saveAttachment: payload => win.savedName = payload.name
+        quickSaveAttachment: row => win.quickSavedName = row.name
+        quickSaveLabel: row => row.kind === "voice" ? "Save to Music" : "Save to Downloads"
         submitReaction: (id, emoji) => {
             ++win.attempts
             win.submittedId = id

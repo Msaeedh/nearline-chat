@@ -258,6 +258,16 @@ Popup {
                             }
                         }
                         FileAction {
+                            readonly property string quickLabel: attachments.quickSaveLabel(card.modelData)
+                            visible: card.available && quickLabel.length > 0
+                            text: quickLabel
+                            onClicked: {
+                                const payload = sheet.payloadFor(card.modelData)
+                                if (payload && payload.kind) attachments.quickSave(payload)
+                                else sheet.notice = qsTr("This file is unavailable.")
+                            }
+                        }
+                        FileAction {
                             visible: card.available
                             text: qsTr("Save as…")
                             enabled: card.available

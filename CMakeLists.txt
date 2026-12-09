@@ -40,6 +40,7 @@ endif()
 
 qt_add_executable(NearlineChat MANUAL_FINALIZATION src/main.cpp src/preferences.h src/attachments.cpp src/attachments.h
     src/accountclient.cpp src/accountclient.h
+    src/devicesessionwire.cpp src/devicesessionwire.h src/devicecontrol_windows.cpp src/devicecontrol_windows.h
     src/voiceclient.cpp src/voiceclient.h src/microphoneaccess.cpp src/microphoneaccess.h src/notices.cpp src/notices.h src/invites.cpp src/invites.h
     src/devicehost.cpp src/devicehost.h src/thirdparty/qrcodegen/qrcodegen.cpp)
 target_link_libraries(NearlineChat PRIVATE nearline-network nearline-quirc Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2
@@ -48,7 +49,7 @@ target_compile_definitions(NearlineChat PRIVATE NEARLINE_APP_VERSION="${PROJECT_
 set_target_properties(NearlineChat PROPERTIES WIN32_EXECUTABLE ON MACOSX_BUNDLE ON)
 if(WIN32)
     find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets)
-    target_link_libraries(NearlineChat PRIVATE Qt6::Widgets)
+    target_link_libraries(NearlineChat PRIVATE Qt6::Widgets User32 Wtsapi32)
     enable_language(RC)
     configure_file(packaging/windows/nearline.rc.in nearline.rc @ONLY)
     target_sources(NearlineChat PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/nearline.rc")
@@ -140,6 +141,14 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
     set_tests_properties(nearline-qml-linked-account PROPERTIES TIMEOUT 15
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
 
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(NearlineQuickSaveTest tests/quicksave_test.cpp src/attachments.cpp src/attachments.h
+            src/microphoneaccess.cpp src/microphoneaccess.h)
+        target_link_libraries(NearlineQuickSaveTest PRIVATE Qt6::Gui Qt6::Multimedia)
+        add_test(NAME nearline-quick-save COMMAND NearlineQuickSaveTest)
+        set_tests_properties(nearline-quick-save PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 20)
+    endif()
     add_test(NAME nearline-qml-save-as COMMAND NearlineChat --smoke --save-as-preview)
     set_tests_properties(nearline-qml-save-as PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 15)
@@ -163,7 +172,7 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
         target_compile_options(NearlineChatScrollTest PRIVATE /utf-8)
     endif()
     qt_add_resources(NearlineChatScrollTest nearline_chat_scroll_test_qml PREFIX "/nearline" FILES
-        tests/ChatHistoryScrollFixture.qml qml/ChatHistoryScroll.qml qml/NLButton.qml qml/ChatIconButton.qml)
+        tests/ChatHistoryScrollFixture.qml qml/ChatHistoryScroll.qml qml/ChatAutoscroll.qml qml/NLButton.qml qml/ChatIconButton.qml)
     add_test(NAME nearline-qml-chat-scroll COMMAND NearlineChatScrollTest)
     set_tests_properties(nearline-qml-chat-scroll PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 15)

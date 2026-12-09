@@ -197,6 +197,18 @@ Item {
         input.text = plain
         return true
     }
+    function pasteComposerPhoto() {
+        const payload = attachments.prepareClipboardPhoto(4 * 1024 * 1024)
+        if (!payload.kind && !payload.clipboardImage) return false
+        if (!payload.kind) sendNotice = qsTr("Nearline could not read this clipboard image. Try attaching it as a file.")
+        else if (!mayPickRoomFiles) sendNotice = qsTr("Reconnect to the room or send or discard the current attachment first.")
+        else {
+            fileDraftRoom = roomId
+            roomFiles = [payload]
+            sendNotice = ""
+        }
+        return true
+    }
     function stageRoomFiles(urls, destination, dropped) {
         if (!destination.length || destination !== roomId || !canAttachRoom) {
             sendNotice = relay.roomFilesSupported
@@ -343,7 +355,10 @@ Item {
             return
         }
         clearReply()
-        input.clear()
+        loadingDraft = true
+        roomEditing.clearSent()
+        prefs.saveConversationDraft("room:" + destination, "")
+        loadingDraft = false
         sendNotice = ""
     }
     Timer {
@@ -759,7 +774,8 @@ Item {
                 objectName: "roomChatTimeline"
                 anchors.fill: parent
                 visible: view.inRoom && !view.showingPeople
-                model: roomHistoryScroll.displayedRows
+                opacity: roomHistoryScroll.canShowTimeline ? 1 : 0
+                model: roomHistoryScroll.historyModel
                 clip: true
                 spacing: view.prefs.compactMessages ? 2 : 5
                 topMargin: 4
@@ -768,7 +784,8 @@ Item {
                 ScrollBar.vertical: ScrollBar {}
                 delegate: Item {
                     id: message
-                    required property var modelData
+                    required property var messageRowData
+                    readonly property var modelData: messageRowData
                     width: ListView.view.width
                     height: bubble.implicitHeight + roomDivider.height
                     UnreadDivider {
@@ -915,6 +932,7 @@ Item {
             ChatAutoscroll {
                 id: roomAutoscroll
                 history: timeline
+                conversation: roomHistoryScroll.displayedConversation
                 windowActive: view.app.active
                 accent: view.app.accent
                 surface: view.app.sidebar
@@ -1003,6 +1021,15 @@ Item {
                 Accessible.name: qsTr("Discard attachment")
                 onClicked: { view.discardRoomFiles(); view.sendNotice = "" }
             }
+            Image {
+                source: (view.roomFiles.length === 1 && view.roomFiles[0].clipboardPreview) || ""
+                visible: source.toString().length > 0
+                Layout.preferredWidth: 42
+                Layout.preferredHeight: 36
+                sourceSize: Qt.size(84, 72)
+                fillMode: Image.PreserveAspectFit
+                cache: false
+            }
             Quiet {
                 Layout.fillWidth: true
                 elide: Text.ElideRight
@@ -1042,6 +1069,19 @@ Item {
                     }
                     TextField {
                         id: input
+                        persistentSelection: true
+                        Keys.onShortcutOverride: event => {
+                            if (event.matches(StandardKey.Paste)) event.accepted = true
+                        }
+                        Keys.onPressed: event => {
+                            if (event.matches(StandardKey.Paste)) { roomEditing.paste(); event.accepted = true }
+                        }
+                        ComposerEditingMenu {
+                            id: roomEditing
+                            field: input
+                            app: view.app
+                            pastePhoto: view.pasteComposerPhoto
+                        }
                         onTextChanged: if (!view.loadingDraft && view.roomStateKey.length && view.roomId === view.visibleDraftId)
                             preferences.saveConversationDraft(view.roomStateKey, text)
                         objectName: "roomMessageInput"

@@ -605,9 +605,11 @@ ApplicationWindow {
         const sent = activeReplyDraft ? mesh.sendReply(text, activeReplyDraft.messageId) : mesh.send(text)
         if (sent) {
             clearDirectReply()
-            composer.clear()
+            restoringDraft = true
+            directEditing.clearSent()
+            preferences.saveConversationDraft(directChatStateKey, "")
+            restoringDraft = false
             composerNotice = ""
-            stash()
         } else {
             composerNotice = mesh.statusText || qsTr("This message could not be sent.")
         }
@@ -644,6 +646,19 @@ ApplicationWindow {
         filePickFor = ""
         if (error) composerNotice = error
         else if (urls.length) stageAttachmentFiles(urls, destination, false)
+    }
+    function pasteComposerPhoto() {
+        const payload = attachments.prepareClipboardPhoto(4 * 1024 * 1024)
+        if (!payload.kind && !payload.clipboardImage) return false
+        if (!payload.kind) composerNotice = qsTr("Nearline could not read this clipboard image. Try attaching it as a file.")
+        else if (!canAttach || activeAttachment || filePickFor.length || attachments.fileStageBlockedByAudio())
+            composerNotice = qsTr("Send or discard the current attachment first.")
+        else {
+            attachmentOwner = conversationKey
+            fileBatch = [payload]
+            composerNotice = ""
+        }
+        return true
     }
     function stageAttachmentFiles(urls, destination, dropped) {
         if (!canAttach || destination !== conversationKey || !destination.length) {
@@ -1915,14 +1930,16 @@ ApplicationWindow {
                                     // Leave the last bubble clear of the floating jump control.
                                     bottomMargin: 52
                                     spacing: preferences.compactMessages ? 2 : 5
-                                    model: directHistoryScroll.displayedRows
+                                    opacity: directHistoryScroll.canShowTimeline ? 1 : 0
+                                    model: directHistoryScroll.historyModel
                                     clip: true
                                     boundsBehavior: Flickable.StopAtBounds
                                     ScrollBar.vertical: ScrollBar {}
 
                                     delegate: Item {
                                         id: messageRow
-                                        required property var modelData
+                                        required property var messageRowData
+                                        readonly property var modelData: messageRowData
                                         readonly property bool outbound: !!modelData.outgoing
                                         readonly property bool media: modelData.kind === "voice" || modelData.kind === "file"
                                         readonly property bool voice: modelData.kind === "voice"
@@ -2160,6 +2177,7 @@ ApplicationWindow {
                                 ChatAutoscroll {
                                     id: directAutoscroll
                                     history: chatList
+                                    conversation: directHistoryScroll.displayedConversation
                                     windowActive: win.active
                                     accent: win.accent
                                     surface: win.sidebar
@@ -2300,6 +2318,15 @@ ApplicationWindow {
                                             Layout.fillWidth: true
                                             text: qsTr("Recording · %1").arg(win.formattedDuration(attachments.recordingSeconds))
                                         }
+                                        Image {
+                                            source: (win.activeAttachment && win.activeAttachment.clipboardPreview) || ""
+                                            visible: source.toString().length > 0
+                                            Layout.preferredWidth: 42
+                                            Layout.preferredHeight: 36
+                                            sourceSize: Qt.size(84, 72)
+                                            fillMode: Image.PreserveAspectFit
+                                            cache: false
+                                        }
                                         SmallText {
                                             visible: !!win.activeAttachment
                                             Layout.fillWidth: true
@@ -2357,7 +2384,21 @@ ApplicationWindow {
                                                 }
                                                 TextField {
                                                     id: composer
+                                                    selectByMouse: true
+                                                    persistentSelection: true
                                                     onTextChanged: win.stash()
+                                                    Keys.onShortcutOverride: event => {
+                                                        if (event.matches(StandardKey.Paste)) event.accepted = true
+                                                    }
+                                                    Keys.onPressed: event => {
+                                                        if (event.matches(StandardKey.Paste)) { directEditing.paste(); event.accepted = true }
+                                                    }
+                                                    ComposerEditingMenu {
+                                                        id: directEditing
+                                                        field: composer
+                                                        app: win
+                                                        pastePhoto: win.pasteComposerPhoto
+                                                    }
                                                     objectName: "messageInput"
                                                     Layout.fillWidth: true
                                                     implicitHeight: Math.max(42, font.pixelSize + topPadding + bottomPadding + 3)
@@ -2731,6 +2772,8 @@ ApplicationWindow {
         copyText: text => notices.copyText(text)
         replyToMessage: row => roomWide ? roomWorkspace.chooseReply(row) : win.chooseDirectReply(row)
         saveAttachment: payload => win.saveAttachment(payload)
+        quickSaveAttachment: payload => attachments.quickSave(payload)
+        quickSaveLabel: payload => attachments.quickSaveLabel(payload)
         setPinned: (id, value) => (roomWide || win.internetMode)
             ? win.relay.setMessagePinnedHere(id, value, roomWide) : lanMesh.setMessagePinnedHere(id, value)
         isSharedPin: row => roomWorkspace.sharedPin(row)
@@ -3449,8 +3492,22 @@ ApplicationWindow {
         transferStore: localTransfers
         activeKey: roomWide ? win.openRoomId : win.conversationKey
     }
+    ToolTip {
+        id: quickSaveResult
+        parent: Overlay.overlay
+        x: Math.round((win.width - width) / 2)
+        y: Math.max(12, win.height - height - 25)
+        z: 100
+        contentItem: Label {
+            text: quickSaveResult.text
+            color: win.ink
+            wrapMode: Text.Wrap
+        }
+        background: Rectangle { radius: 8; color: win.raised; border.color: win.divider }
+    }
     Connections {
         target: attachments
+        function onQuickSaveFinished(message) { quickSaveResult.show(message, 3400) }
         function onSaveDestinationChosen(url, owner, error) {
             if (owner !== "chat") return
             if (win.savePayload && url.toString()) attachments.save(win.savePayload, url)

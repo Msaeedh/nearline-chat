@@ -54,7 +54,27 @@ Popup {
     }
     readonly property string draftKey: opened && inChat ? "account:" + account.selectedAccount : ""
     property bool loadingDraft: false
+    property string pendingLinkedComposeKey: ""
+    Timer {
+        id: linkedComposeDeadline
+        interval: 1200
+        onTriggered: {
+            const destination = sheet.pendingLinkedComposeKey
+            sheet.pendingLinkedComposeKey = ""
+            if (destination.length && destination === sheet.draftKey)
+                sheet.notice = qsTr("Finish composing with your keyboard, then tap Send again.")
+        }
+    }
+    function finishPendingLinkedCompose() {
+        if (!pendingLinkedComposeKey.length || composer.preeditText.length) return
+        const destination = pendingLinkedComposeKey
+        pendingLinkedComposeKey = ""
+        linkedComposeDeadline.stop()
+        if (destination === draftKey) submit()
+    }
     onDraftKeyChanged: {
+        pendingLinkedComposeKey = ""
+        linkedComposeDeadline.stop()
         if (!composer) return
         loadingDraft = true
         composer.text = draftKey.length ? app.chatState(draftKey).draft || "" : ""
@@ -96,7 +116,7 @@ Popup {
     readonly property bool inChat: page === 2 && (ownConversation || contact !== null) && account.authenticated
     readonly property bool haveVoice: ownsVoice && !!attachments.voiceDraft.kind
     readonly property bool canSend: inChat && !account.busy && !pickingFile &&
-        (outgoingFile || haveVoice || (ownsVoice && attachments.recording) || composer.text.trim().length > 0)
+        (outgoingFile || haveVoice || (ownsVoice && attachments.recording) || composer.text.trim().length > 0 || composer.preeditText.length > 0)
 
     readonly property var localDeviceMatches: (lanMesh.peers || []).filter(peer =>
         peer.online && peer.canPairNearby && peer.verifiedPairingName === lanMesh.displayName)
@@ -212,6 +232,18 @@ Popup {
         return true
     }
 
+    function pasteComposerPhoto() {
+        const payload = attachments.prepareClipboardPhoto(maxFile)
+        if (!payload.kind && !payload.clipboardImage) return false
+        if (!payload.kind) notice = qsTr("Nearline could not read this clipboard image. Try attaching it as a file.")
+        else if (!inChat || pickingFile || outgoingFile || ownsVoice || attachments.fileStageBlockedByAudio())
+            notice = qsTr("Send or discard the current attachment first.")
+        else {
+            outgoingFile = { payloads: [payload], id: account.selectedAccount, device: false }
+            notice = ""
+        }
+        return true
+    }
     function stageIncomingFiles(target, urls) {
         if (!account.authenticated || !urls.length || urls.length > 10
                 || !(account.contacts || []).some(contact => contact.account_id === target))
@@ -291,12 +323,28 @@ Popup {
         } else if (haveVoice) {
             sendVoice()
         } else {
+            if (composer.preeditText.length) {
+                pendingLinkedComposeKey = draftKey
+                linkedComposeDeadline.restart()
+                Qt.inputMethod.commit()
+                if (!composer.preeditText.length) Qt.callLater(sheet.finishPendingLinkedCompose)
+                return
+            }
+            if (pendingLinkedComposeKey.length) {
+                finishPendingLinkedCompose()
+                return
+            }
             const text = composer.text.trim()
+            if (!text.length) return
+            const sentDraftKey = draftKey
             const sent = activeLinkedQuote
                 ? account.sendReply(account.selectedAccount, text, activeLinkedQuote.id)
                 : account.sendText(account.selectedAccount, text)
             if (sent) {
-                composer.clear()
+                loadingDraft = true
+                linkedEditing.clearSent()
+                if (sentDraftKey.length) preferences.saveConversationDraft(sentDraftKey, "")
+                loadingDraft = false
                 clearLinkedQuote()
             }
         }
@@ -676,6 +724,12 @@ Popup {
         saveAttachment: row => {
             const payload = sheet.account.receivedPayload(row.id)
             if (payload.kind) sheet.app.saveAttachment(payload)
+            else sheet.notice = qsTr("This attachment is not available yet.")
+        }
+        quickSaveLabel: row => attachments.quickSaveLabel(row)
+        quickSaveAttachment: row => {
+            const payload = sheet.account.receivedPayload(row.id)
+            if (payload.kind) attachments.quickSave(payload)
             else sheet.notice = qsTr("This attachment is not available yet.")
         }
         setPinned: (id, value) => sheet.account.setMessagePinnedHere(id, value)
@@ -1244,10 +1298,19 @@ Popup {
                         ink: sheet.app.accent
                         stroke: sheet.app.divider
                         focusColor: sheet.app.accent
+                        onClicked: linkedAutoscroll.stop()
                         onReadBatch: (targetConversation, ids) => {
                             if (targetConversation === sheet.draftKey && sheet.inChat)
                                 sheet.account.markVisibleRead(sheet.account.selectedAccount, ids)
                         }
+                    }
+                    ChatAutoscroll {
+                        id: linkedAutoscroll
+                        history: timeline
+                        conversation: linkedHistoryScroll.displayedConversation
+                        windowActive: sheet.opened && sheet.inChat && sheet.app.active
+                        accent: sheet.app.accent
+                        surface: sheet.app.sidebar
                     }
                     ListView {
                     id: timeline
@@ -1257,11 +1320,13 @@ Popup {
                     spacing: 3
                     bottomMargin: 42
                     boundsBehavior: Flickable.StopAtBounds
-                    model: linkedHistoryScroll.displayedRows
+                    opacity: linkedHistoryScroll.canShowTimeline ? 1 : 0
+                    model: linkedHistoryScroll.historyModel
                     ScrollBar.vertical: ScrollBar {}
                     delegate: Item {
                         id: message
-                        required property var modelData
+                        required property var messageRowData
+                        readonly property var modelData: messageRowData
                         width: ListView.view.width
                         height: bubble.height + linkedDivider.height
                         UnreadDivider {
@@ -1371,6 +1436,15 @@ Popup {
                         required property var modelData
                         width: ListView.view.width
                         height: 44
+                        Image {
+                            source: (stagedRow.modelData.clipboardPreview) || ""
+                            visible: source.toString().length > 0
+                            Layout.preferredWidth: 42
+                            Layout.preferredHeight: 36
+                            sourceSize: Qt.size(84, 72)
+                            fillMode: Image.PreserveAspectFit
+                            cache: false
+                        }
                         Muted {
                             Layout.fillWidth: true
                             maximumLineCount: 1
@@ -1418,6 +1492,19 @@ Popup {
                     spacing: 2
                     Field {
                         id: composer
+                        persistentSelection: true
+                        Keys.onShortcutOverride: event => {
+                            if (event.matches(StandardKey.Paste)) event.accepted = true
+                        }
+                        Keys.onPressed: event => {
+                            if (event.matches(StandardKey.Paste)) { linkedEditing.paste(); event.accepted = true }
+                        }
+                        ComposerEditingMenu {
+                            id: linkedEditing
+                            field: composer
+                            app: sheet.app
+                            pastePhoto: sheet.pasteComposerPhoto
+                        }
                         onTextChanged: if (!sheet.loadingDraft && sheet.draftKey.length)
                             preferences.saveConversationDraft(sheet.draftKey, text)
                         objectName: "accountMessageInput"
@@ -1426,6 +1513,10 @@ Popup {
                         placeholderText: qsTr("Message")
                         maximumLength: 4000
                         onAccepted: if (preferences.sendOnEnter) sheet.submit()
+                        onPreeditTextChanged: {
+                            if (sheet.pendingLinkedComposeKey.length && !preeditText.length)
+                                Qt.callLater(sheet.finishPendingLinkedCompose)
+                        }
                     }
                     Icon {
                         glyph: "clip"

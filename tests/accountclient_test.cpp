@@ -100,6 +100,19 @@ int main(int argc, char **argv) {
         || !other->lookup(pc->accountId()) || !waitUntil([&] { return !other->busy(); }))
         return fail("Could not start a conversation with the shared account ID: " + other->statusText());
 
+    const QByteArray pcPin(32, 'p'), phonePin(32, 'm'), otherPin(32, 'x');
+    if (!pc->registerLanIdentity(pcPin) || !phone->registerLanIdentity(phonePin)
+        || !other->registerLanIdentity(otherPin)
+        || !waitUntil([&] {
+            return pc->verifiedLanPeer(pcPin, phonePin) == phone->deviceId()
+                && phone->verifiedLanPeer(phonePin, pcPin) == pc->deviceId()
+                && other->hasVerifiedLanIdentity(otherPin);
+        }, 15500)
+        || !pc->verifiedLanPeer(pcPin, otherPin).isEmpty()
+        || !pc->verifiedLanPeer(QByteArray(32, 'z'), phonePin).isEmpty()
+        || !other->verifiedLanPeer(otherPin, pcPin).isEmpty())
+        return fail("Authenticated private LAN identity bindings did not stay within the same account.");
+
     const auto text = QStringLiteral("یک پیام، دو دستگاه");
     if (!other->sendText(pc->accountId(), text)) return fail("Account message could not be queued.");
     if (!waitUntil([&] {
@@ -246,6 +259,8 @@ int main(int argc, char **argv) {
 
     if (!pc->revokeDevice(linkedId) || !waitUntil([&] { return !phone->authenticated(); }, 18000))
         return fail("Revoked device retained account access.");
+    if (!pc->verifiedLanPeer(pcPin, phonePin).isEmpty())
+        return fail("A revoked device retained its LAN certificate binding.");
     auto nearbyPhone = setup("nearby-phone", "phone");
     const auto accountName = QStringLiteral("مینا");
     QString reportedPhoneName = QStringLiteral("Different");

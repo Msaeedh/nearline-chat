@@ -49,6 +49,7 @@ public:
     Q_INVOKABLE QUrl sharedPhotoPreview(const QUrl &file) const;
     Q_INVOKABLE QVariantMap prepareFile(const QUrl &url);
     Q_INVOKABLE QVariantMap prepareFileWithLimit(const QUrl &url, int limit);
+    Q_INVOKABLE QVariantMap prepareClipboardPhoto(int limit);
     Q_INVOKABLE bool isLocalDropFile(const QUrl &url) const;
     Q_INVOKABLE bool fileStageBlockedByAudio() const { return recording_ || starting_ || permissionPending_; }
     bool microphoneNeedsSettings() const { return microphoneNeedsSettings_; }
@@ -68,6 +69,8 @@ public:
     }
     Q_INVOKABLE bool openInViewer(const QVariantMap &payload);
     Q_INVOKABLE bool save(const QVariantMap &payload, const QUrl &url);
+    Q_INVOKABLE QString quickSaveLabel(const QVariantMap &payload) const;
+    Q_INVOKABLE bool quickSave(const QVariantMap &payload);
     Q_INVOKABLE QString displaySize(const QVariantMap &payload) const;
     Q_INVOKABLE QUrl suggestedSaveUrl(const QString &name, const QUrl &folder) const;
     Q_INVOKABLE bool chooseSaveDestination(const QString &name, const QString &owner);
@@ -75,6 +78,7 @@ signals:
     void stateChanged();
     void playbackChanged();
     void recordingFinalized();
+    void quickSaveFinished(const QString &message);
     void saveDestinationChosen(const QUrl &url, const QString &owner, const QString &error);
     void chatFilesChosen(const QList<QUrl> &urls, const QString &error);
 private:
@@ -90,6 +94,7 @@ private:
     quint64 permissionGeneration_ = 0;
     bool recording_ = false;
     bool discard_ = false;
+    bool quickSaveBusy_ = false;
     QElapsedTimer elapsed_;
     QTimer tick_;
     QTimer chatPickerPoll_, savePickerPoll_;

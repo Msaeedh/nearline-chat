@@ -28,12 +28,17 @@ QVariantList rows(const QString &prefix, int count) {
         list << QVariantMap{{"messageId", prefix + QString::number(i)}, {"height", 24 + i % 5 * 9}};
     return list;
 }
-void mouseClick(QQuickWindow *window, const QPointF &position) {
+void mouseClick(QQuickWindow *window, const QPointF &position, Qt::MouseButton button = Qt::LeftButton) {
     const auto global = window->mapToGlobal(position.toPoint());
-    QMouseEvent down(QEvent::MouseButtonPress, position, global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent down(QEvent::MouseButtonPress, position, global, button, button, Qt::NoModifier);
     QCoreApplication::sendEvent(window, &down);
-    QMouseEvent up(QEvent::MouseButtonRelease, position, global, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QMouseEvent up(QEvent::MouseButtonRelease, position, global, button, Qt::NoButton, Qt::NoModifier);
     QCoreApplication::sendEvent(window, &up);
+}
+void mouseMove(QQuickWindow *window, const QPointF &position) {
+    const auto global = window->mapToGlobal(position.toPoint());
+    QMouseEvent move(QEvent::MouseMove, position, global, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(window, &move);
 }
 }
 #define CHECK(condition) do { if (!(condition)) { qCritical("Chat history scroll failed at line %d", __LINE__); return 1; } } while (false)
@@ -77,6 +82,20 @@ int main(int argc, char **argv) {
     };
     window->setProperty("rows", first);
     CHECK(await(receiptApplied) && anchored("a18", -12));
+    auto delegateSerial = [&] {
+        QVariant serial;
+        QMetaObject::invokeMethod(window, "delegateSerial", Q_RETURN_ARG(QVariant, serial), Q_ARG(QVariant, 18));
+        return serial.toInt();
+    };
+    const auto visibleDelegate = delegateSerial();
+    updated = first.at(18).toMap();
+    updated.insert("delivery", "seen");
+    first[18] = updated;
+    window->setProperty("rows", first);
+    CHECK(await([&] {
+        return scroll->property("displayedRows").toList()[18].toMap().value("delivery").toString() == "seen";
+    }));
+    CHECK(visibleDelegate > 0 && visibleDelegate == delegateSerial() && anchored("a18", -12));
     first << QVariantMap{{"messageId", "new-not-at-bottom"}, {"height", 76}};
     window->setProperty("rows", first);
     CHECK(await([&] { return count() == 50 && anchored("a18", -12); }));
@@ -132,5 +151,32 @@ int main(int argc, char **argv) {
     CHECK(await([&] { return count() == 0; }));
     window->setProperty("conversation", "unread");
     CHECK(await([&] { return boundary() == "u19" && anchored("u19", 0) && scroll->isVisible(); }));
+    // A cold conversation never shows the previous conversation's rows while
+    // awaiting its first batch, and it positions the batch at the unread marker.
+    window->setProperty("rows", QVariantList{});
+    window->setProperty("conversation", "delayed");
+    CHECK(await([&] { return count() == 0 && list->opacity() == 0; }));
+    window->setProperty("rows", unread);
+    CHECK(await([&] { return list->opacity() == 1 && anchored("u19", 0); }));
+
+    auto *autoscroll = window->findChild<QQuickItem *>("autoScroll");
+    CHECK(autoscroll);
+    window->requestActivate();
+    CHECK(await([&] { return autoscroll->isVisible(); }));
+    const auto origin = list->mapToScene(QPointF(list->width() * 0.6, list->height() * 0.5));
+    const auto before = list->property("contentY").toDouble();
+    mouseClick(window, origin, Qt::MiddleButton);
+    CHECK(await([&] { return autoscroll->property("scrolling").toBool(); }));
+    mouseMove(window, origin + QPointF(0, 80));
+    CHECK(await([&] { return list->property("contentY").toDouble() > before + 20; }));
+    const auto afterDown = list->property("contentY").toDouble();
+    mouseMove(window, origin - QPointF(0, 80));
+    CHECK(await([&] { return list->property("contentY").toDouble() < afterDown - 20; }));
+    mouseClick(window, origin, Qt::MiddleButton);
+    CHECK(await([&] { return !autoscroll->property("scrolling").toBool(); }));
+    CHECK(QMetaObject::invokeMethod(scroll, "jumpToLatest") && await(bottom));
+    window->setHeight(250);
+    window->setProperty("conversation", "switch-during-resize");
+    CHECK(await([&] { return count() == 48 && anchored("u19", 0); }));
     return 0;
 }

@@ -1,9 +1,8 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 
-// Own the displayed row snapshot so the viewport can be measured BEFORE
-// assigning a replacement QVariantList. A refresh can rebuild all delegates
-// even when the row count hasn't changed (e.g. delivery/read receipts).
+// Own the displayed row snapshot and expose a stable model for delegates.
+// A new QVariantList for a receipt must not rebuild the timeline.
 NLButton {
     id: control
     required property ListView history
@@ -11,6 +10,9 @@ NLButton {
     required property var rows
     property string displayedConversation: ""
     property var displayedRows: []
+    readonly property alias historyModel: stableRows
+    readonly property bool canShowTimeline: conversation === displayedConversation && !waitingForInitialRows
+    ListModel { id: stableRows; dynamicRoles: true }
     property var positions: new Map()
     property bool initialized: false
     property string unreadBoundary: ""
@@ -23,6 +25,7 @@ NLButton {
         || history.contentHeight + history.topMargin + history.bottomMargin <= history.height
     property var lastPosition: null
     property real viewportHeight: 0
+    property string viewportAdjustmentConversation: ""
 
     anchors.right: history.right
     anchors.rightMargin: 16
@@ -66,10 +69,14 @@ NLButton {
     function adjustToViewport() {
         const previousHeight = viewportHeight
         viewportHeight = history.height
-        if (!initialized || !previousHeight || !history.visible || !history.count || history.moving)
+        if (!initialized || !previousHeight || positioning || !canShowTimeline
+            || !history.visible || !history.count || history.moving)
             return
         const last = history.itemAtIndex(history.count - 1)
-        if (last && nearEnd(last, previousHeight)) Qt.callLater(maintainEnd)
+        if (last && nearEnd(last, previousHeight)) {
+            viewportAdjustmentConversation = displayedConversation
+            Qt.callLater(maintainEnd)
+        }
     }
 
     function nearEnd(last, height) {
@@ -77,7 +84,11 @@ NLButton {
     }
 
     function maintainEnd() {
-        if (history.visible && !history.moving)
+        // Layout work from a prior chat must not override first-unread placement.
+        const target = viewportAdjustmentConversation
+        viewportAdjustmentConversation = ""
+        if (target.length && target === conversation && target === displayedConversation
+            && canShowTimeline && !positioning && history.visible && !history.moving)
             jumpToLatest()
     }
 
@@ -120,6 +131,32 @@ NLButton {
         return null
     }
 
+    function replaceRows(nextRows, newConversation) {
+        if (newConversation) stableRows.clear()
+        const desired = new Set(nextRows.map(row => row.messageId))
+        for (let i = stableRows.count - 1; i >= 0; --i) {
+            if (!desired.has(stableRows.get(i).stableMessageId)) stableRows.remove(i)
+        }
+        for (let index = 0; index < nextRows.length; ++index) {
+            const row = nextRows[index]
+            const id = row.messageId
+            if (index >= stableRows.count) {
+                stableRows.append({stableMessageId: id, messageRowData: row})
+                continue
+            }
+            if (stableRows.get(index).stableMessageId !== id) {
+                let found = index + 1
+                while (found < stableRows.count && stableRows.get(found).stableMessageId !== id) ++found
+                if (found < stableRows.count) stableRows.move(found, index, 1)
+                else {
+                    stableRows.insert(index, {stableMessageId: id, messageRowData: row})
+                    continue
+                }
+            }
+            stableRows.setProperty(index, "messageRowData", row)
+        }
+    }
+
     function jumpToLatest() {
         lastPosition = {bottom: true}
         if (history.count) {
@@ -148,9 +185,13 @@ NLButton {
             jumpToLatest()
             return
         }
-        history.positionViewAtIndex(index, ListView.Beginning)
-        history.forceLayout()
-        const row = history.itemAtIndex(index)
+        let row = history.itemAtIndex(index)
+        // Avoid seeking to a new index when Qt kept the same delegate alive.
+        if (!row) {
+            history.positionViewAtIndex(index, ListView.Beginning)
+            history.forceLayout()
+            row = history.itemAtIndex(index)
+        }
         if (!row) {
             jumpToLatest()
             return
@@ -167,7 +208,9 @@ NLButton {
         const nextRows = nextConversation.length ? (rows || []) : []
         const previous = getPosition() || lastPosition
         positioning = true
-        if (displayedConversation !== nextConversation) {
+        const switching = displayedConversation !== nextConversation
+        if (switching) {
+            viewportAdjustmentConversation = ""
             if (displayedConversation.length && previous)
                 positions.set(displayedConversation, previous)
             waitingForInitialRows = nextConversation.length > 0
@@ -187,6 +230,7 @@ NLButton {
                 lastPosition = {id: unreadBoundary, offset: 0}
             }
         }
+        replaceRows(nextRows, switching)
         displayedRows = nextRows
         restore(lastPosition)
         positioning = false

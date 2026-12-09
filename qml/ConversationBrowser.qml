@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.Basic as Basic
 import QtQuick.Layouts
 
 Popup {
@@ -92,13 +93,22 @@ Popup {
                 placeholderTextColor: browser.app.hint
                 background: Rectangle { color: browser.app.raised; border.color: dateQuery.activeFocus ? browser.app.accent : browser.app.divider; radius: 8 }
             }
-            ComboBox {
+            // Use the customizable Basic control even if the packaged app
+            // selects a native style that paints its own palette.
+            Basic.ComboBox {
                 id: files
                 Layout.fillWidth: true
                 Accessible.name: qsTr("Attachment type")
                 model: [qsTr("All types"), qsTr("Photos"), qsTr("Files"), qsTr("Voice notes")]
                 objectName: "conversationSearchTypes"
                 hoverEnabled: true
+                palette.base: browser.app.raised
+                palette.button: browser.app.raised
+                palette.window: browser.app.sidebar
+                palette.text: browser.app.ink
+                palette.buttonText: browser.app.ink
+                palette.windowText: browser.app.ink
+                palette.highlight: browser.app.accent
                 leftPadding: mirrored ? 28 : 10
                 rightPadding: mirrored ? 10 : 28
                 topPadding: 8
@@ -124,7 +134,7 @@ Popup {
                     border.width: files.visualFocus ? 2 : 1
                     border.color: files.visualFocus || files.popup.visible ? browser.app.accent : browser.app.divider
                 }
-                popup: Popup {
+                popup: Basic.Popup {
                     y: files.height + 2
                     width: files.width
                     padding: 3
@@ -138,7 +148,7 @@ Popup {
                         boundsBehavior: Flickable.StopAtBounds
                     }
                 }
-                delegate: ItemDelegate {
+                delegate: Basic.ItemDelegate {
                     id: typeOption
                     required property int index
                     required property string modelData

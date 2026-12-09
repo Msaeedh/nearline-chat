@@ -39,6 +39,7 @@ IDENTIFIER_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 ITEM_RE = re.compile(r"[A-Za-z0-9_-]{1,80}")
 CODE_RE = re.compile(r"[A-HJ-NP-Z2-9]{12}")
 PIN_RE = re.compile(r"[0-9]{6}")
+FINGERPRINT_RE = re.compile(r"[0-9a-f]{64}")
 DEVICE_TYPES = ("pc", "phone")
 KINDS = ("text", "voice", "file")
 PAIR_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -53,6 +54,12 @@ CREATE TABLE IF NOT EXISTS devices(
  REFERENCES accounts(id) ON DELETE CASCADE,
  token BLOB UNIQUE NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL,
  version TEXT NOT NULL, seen INTEGER NOT NULL
+);
+-- Separate table keeps databases from prior releases compatible. Revoking a
+-- device deletes its binding without touching any other account's devices.
+CREATE TABLE IF NOT EXISTS device_lan_identity(
+ device TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+ fingerprint TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS pairing(
  code BLOB PRIMARY KEY, issuer TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
@@ -247,7 +254,8 @@ class AccountService:
         if op not in {"create", "pair/start", "pair/request", "pair/pending", "pair/approve",
                       "pair/claim", "pair/nearby/start", "pair/nearby/request", "pair/nearby/approve",
                       "pair/nearby/claim", "pair/nearby/cancel", "signout", "state", "profile", "route", "revoke", "lookup",
-                      "send", "sync", "ack", "retry", "heartbeat", "cancel", "mutate", "mutation/ack"}:
+                      "send", "sync", "ack", "retry", "heartbeat", "cancel", "mutate", "mutation/ack",
+                      "device/lan-identity"}:
             raise AccountError(404, "Account endpoint not found")
         now = int(self.clock())
         try:
@@ -271,6 +279,8 @@ class AccountService:
                 actor = self._authenticate(db, auth, now, body.get("version") if op in ("state", "heartbeat", "sync") else None)
                 if op == "state" or op == "heartbeat":
                     return self._state(db, actor["account"], now, private=True)
+                if op == "device/lan-identity":
+                    return self._bind_lan_identity(db, body, actor, now)
                 if op == "lookup":
                     aid = body.get("account_id")
                     if not _match(aid, IDENTIFIER_RE):
@@ -499,9 +509,33 @@ class AccountService:
                                  "online": now - d["seen"] < PRESENCE_SECONDS,
                                  "last_seen": d["seen"]} for d in devices]}
         if private:
+            identities = db.execute("""SELECT i.device,i.fingerprint FROM device_lan_identity AS i
+                JOIN devices AS d ON i.device=d.id WHERE d.account=?""", (aid,)).fetchall()
+            result["lan_identities"] = {row["device"]: row["fingerprint"] for row in identities}
             result["preferred_device"] = primary["id"] if primary else ""
             result["preferred_explicit"] = bool(a["preferred"])
         return result
+
+    def _bind_lan_identity(self, db, body, actor, now):
+        fingerprint = body.get("fingerprint")
+        # Never accept an account ID or a target device ID in this request;
+        # the authenticated credential can only register its own binding.
+        if set(body) != {"fingerprint"} or not _match(fingerprint, FINGERPRINT_RE):
+            raise AccountError(400, "Invalid local device identity")
+        old = db.execute("SELECT fingerprint FROM device_lan_identity WHERE device=?",
+                         (actor["id"],)).fetchone()
+        if old is not None and old["fingerprint"] != fingerprint:
+            raise AccountError(409, "Local identity changed; revoke and re-link this device")
+        if old is None:
+            duplicate = db.execute("""SELECT 1 FROM device_lan_identity AS i
+                JOIN devices AS d ON i.device=d.id WHERE d.account=? AND i.fingerprint=?""",
+                (actor["account"], fingerprint)).fetchone()
+            if duplicate:
+                raise AccountError(409, "Local identity already belongs to another device")
+            db.execute("INSERT INTO device_lan_identity(device,fingerprint) VALUES(?,?)",
+                       (actor["id"], fingerprint))
+            db.execute("UPDATE accounts SET revision=revision+1 WHERE id=?", (actor["account"],))
+        return self._state(db, actor["account"], now, private=True)
 
     def _profile(self, db, body, actor, now):
         name = _string(body.get("name"), 160, "profile name")

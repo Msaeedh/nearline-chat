@@ -110,6 +110,24 @@ public final class NearlineActivity extends QtActivity {
         }
     }
 
+    public static String clipboardImageUri() {
+        final NearlineActivity foreground = resumed.get();
+        if (foreground == null || !foreground.hasWindowFocus()) return "";
+        try {
+            android.content.ClipboardManager clipboard = (android.content.ClipboardManager)
+                    foreground.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (clipboard == null) return "";
+            android.content.ClipDescription description = clipboard.getPrimaryClipDescription();
+            if (description == null || !description.hasMimeType("image/*")) return "";
+            ClipData clip = clipboard.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) return "unreadable";
+            Uri uri = clip.getItemAt(0).getUri();
+            return uri != null && "content".equals(uri.getScheme()) ? uri.toString() : "unreadable";
+        } catch (RuntimeException denied) {
+            return "unreadable";
+        }
+    }
+
     public static void setNearbyMulticastEnabled(boolean enabled) {
         nearbyMulticastRequested = enabled;
         updateNearbyMulticastSoon();

@@ -6,6 +6,9 @@
 #include <QAudioInput>
 #include <QAudioOutput>
 #include <QCoreApplication>
+#include <QClipboard>
+#include <QGuiApplication>
+#include <QMimeData>
 #include <QFile>
 #include <QDir>
 #include <QFileInfo>
@@ -19,6 +22,8 @@
 #include <QSaveFile>
 #include <QDesktopServices>
 #include <QStandardPaths>
+#include <QThread>
+#include <QMimeDatabase>
 #include <QRegularExpression>
 #include <QHash>
 #include <QLocale>
@@ -91,6 +96,120 @@ QString exportName(const QString &candidate) {
     if (reserved.match(name).hasMatch()) name.prepend('_');
     return name;
 }
+struct QuickDestination {
+    QString key;
+    QString mime;
+    QStandardPaths::StandardLocation desktop;
+};
+
+QString attachmentName(const QVariantMap &payload) {
+    auto name = payload.value("name").toString();
+    if (name.isEmpty()) name = payload.value("filename").toString();
+    return exportName(name);
+}
+
+QuickDestination quickDestination(const QVariantMap &payload) {
+    const auto name = attachmentName(payload);
+    auto mime = QMimeDatabase().mimeTypeForFile(name, QMimeDatabase::MatchExtension).name();
+    if (mime.isEmpty()) mime = QStringLiteral("application/octet-stream");
+    const auto kind = payload.value("kind").toString();
+    if (name.endsWith(QStringLiteral(".m4a"), Qt::CaseInsensitive)) mime = QStringLiteral("audio/mp4");
+    if (kind == "voice" || kind == "room-voice" || mime.startsWith(QStringLiteral("audio/"))) {
+        if (!mime.startsWith(QStringLiteral("audio/"))) mime = QStringLiteral("audio/*");
+        return {QStringLiteral("music"), mime, QStandardPaths::MusicLocation};
+    }
+    if (mime.startsWith(QStringLiteral("video/")))
+        return {QStringLiteral("gallery"), mime, QStandardPaths::MoviesLocation};
+    return {QStringLiteral("downloads"), mime, QStandardPaths::DownloadLocation};
+}
+
+struct ExportSource {
+    QFile file;
+    QByteArray bytes;
+    qint64 count = 0;
+    bool changed = false;
+
+    explicit ExportSource(const QVariantMap &payload) {
+        const auto archived = payload.value("archivePath").toString();
+        const auto path = archived.isEmpty() ? payload.value("localCopy").toString() : archived;
+        if (archived.isEmpty() && payload.contains(QStringLiteral("localSourceModified"))) {
+            const QFileInfo original(path);
+            changed = !original.isFile() || original.size() != payload.value("localSourceLength").toLongLong()
+                || original.lastModified().toMSecsSinceEpoch() != payload.value("localSourceModified").toLongLong();
+            if (changed) return;
+        }
+        if (!path.isEmpty()) {
+            file.setFileName(path);
+            if (file.open(QIODevice::ReadOnly)) count = file.size();
+            if (count > 0) return;
+            file.close();
+        }
+        const auto kind = payload.value("kind").toString();
+        bytes = NearlineAttachment::decode(payload.value("data").toString(),
+            kind == "voice" || kind == "room-voice" ? NearlineAttachment::maxVoiceBytes : NearlineAttachment::maxBytes);
+        count = bytes.size();
+    }
+
+    bool copy(QIODevice &target, const QString &path) {
+        if (!file.isOpen()) return target.write(bytes) == bytes.size();
+        const auto original = QFileInfo(file.fileName()).canonicalFilePath();
+        if (path == file.fileName() || (!original.isEmpty() && QFileInfo(path).canonicalFilePath() == original)) return false;
+        qint64 total = 0;
+        while (total < count) {
+            const auto part = file.read(std::min<qint64>(256 * 1024, count - total));
+            if (part.isEmpty() || target.write(part) != part.size()) return false;
+            total += part.size();
+        }
+        return !file.error() && file.atEnd();
+    }
+};
+
+bool writeQuickSave(ExportSource &source, const QuickDestination &destination, const QString &name) {
+#ifdef Q_OS_ANDROID
+    const auto context = QNativeInterface::QAndroidApplication::context();
+    if (!context.isValid()) return false;
+    constexpr auto bridge = "com/saeed/nearlinechat/NearlineQuickSave";
+    const auto displayName = QJniObject::fromString(name);
+    const auto mime = QJniObject::fromString(destination.mime);
+    const auto category = QJniObject::fromString(destination.key);
+    const auto row = QJniObject::callStaticObjectMethod(bridge, "begin",
+        "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+        context.object(), displayName.object<jstring>(), mime.object<jstring>(), category.object<jstring>());
+    const auto url = row.toString();
+    if (!url.startsWith(QStringLiteral("content://media/"))) return false;
+    QFile target(url);
+    const bool copied = target.open(QIODevice::WriteOnly | QIODevice::Truncate) && source.copy(target, url) && target.flush();
+    target.close();
+    return QJniObject::callStaticMethod<jboolean>(bridge, "finish",
+        "(Landroid/content/Context;Ljava/lang/String;Z)Z", context.object(), row.object<jstring>(),
+        jboolean(copied && target.error() == QFileDevice::NoError));
+#else
+    const auto root = QStandardPaths::writableLocation(destination.desktop);
+    if (root.isEmpty() || !QDir().mkpath(root)) return false;
+    const auto dot = name.lastIndexOf('.');
+    const auto stem = dot > 0 ? name.left(dot) : name;
+    const auto suffix = dot > 0 ? name.mid(dot) : QString{};
+    for (int attempt = 0; attempt < 1000; ++attempt) {
+        const auto candidate = attempt > 0 ? stem + QStringLiteral(" (%1)").arg(attempt) + suffix : name;
+        const auto path = QDir(root).filePath(candidate);
+        QFile target(path);
+        // Do not truncate or overwrite files or follow existing symlinks,
+        // even when concurrent downloads pick the same name.
+        if (!target.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+            const QFileInfo occupied(path);
+            if (occupied.exists() || occupied.isSymLink()) continue;
+            return false;
+        }
+        const bool copied = source.copy(target, path) && target.flush();
+        target.close();
+        if (copied && target.error() == QFileDevice::NoError) return true;
+        target.remove();
+        return false;
+    }
+    return false;
+#endif
+}
+
 QByteArray readBounded(const QString &path, qsizetype limit = NearlineAttachment::maxBytes) {
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly)) return {};
@@ -305,6 +424,65 @@ QVariantMap Attachments::prepareFileWithLimit(const QUrl &url, int limit) {
     auto payload = packet(QStringLiteral("file"), originalName(url, path), bytes);
     payload.insert(QStringLiteral("size"), bytes.size());
     return payload;
+}
+
+QVariantMap Attachments::prepareClipboardPhoto(int limit) {
+    // Only called by an explicit Paste action in the focused app. Never
+    // follow a network or local file URL copied as ordinary text.
+    if (limit <= 0 || limit > NearlineAttachment::maxBytes) return {};
+    QImage photo;
+#ifdef Q_OS_ANDROID
+    const auto value = QJniObject::callStaticObjectMethod("com/saeed/nearlinechat/NearlineActivity",
+        "clipboardImageUri", "()Ljava/lang/String;").toString();
+    if (value == QStringLiteral("unreadable")) return {{"clipboardImage", true}};
+    const QUrl uri(value);
+    if (uri.scheme() == QStringLiteral("content")) {
+        const auto bytes = readBounded(filePath(uri), 20 * 1024 * 1024);
+        QBuffer source;
+        source.setData(bytes);
+        if (!source.open(QIODevice::ReadOnly)) return {{"clipboardImage", true}};
+        QImageReader reader(&source);
+        reader.setDecideFormatFromContent(true);
+        reader.setAutoTransform(true);
+        const auto size = reader.size();
+        if (size.isEmpty() || qint64(size.width()) * size.height() > 32'000'000)
+            return {{"clipboardImage", true}};
+        if (qMax(size.width(), size.height()) > 1920)
+            reader.setScaledSize(size.scaled(1920, 1920, Qt::KeepAspectRatio));
+        photo = reader.read();
+        if (photo.isNull()) return {{"clipboardImage", true}};
+    } else
+#endif
+    {
+        const auto clipboard = QGuiApplication::clipboard();
+        const auto *mime = clipboard ? clipboard->mimeData() : nullptr;
+        if (!mime || !mime->hasImage()) return {};
+        photo = clipboard->image();
+        if (photo.isNull() || qint64(photo.width()) * photo.height() > 32'000'000)
+            return {{"clipboardImage", true}};
+    }
+    if (qMax(photo.width(), photo.height()) > 1920)
+        photo = photo.scaled(1920, 1920, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    const bool alpha = photo.hasAlphaChannel();
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        QByteArray bytes;
+        QBuffer encoded(&bytes);
+        if (!encoded.open(QIODevice::WriteOnly)) break;
+        QImageWriter writer(&encoded, alpha ? QByteArrayLiteral("png") : QByteArrayLiteral("jpeg"));
+        if (!alpha) writer.setQuality(90);
+        if (writer.write(photo) && bytes.size() <= limit) {
+            auto payload = packet(QStringLiteral("file"), alpha ? QStringLiteral("Clipboard photo.png")
+                                                                : QStringLiteral("Clipboard photo.jpg"), bytes);
+            payload.insert(QStringLiteral("size"), bytes.size());
+            payload.insert(QStringLiteral("clipboardPreview"),
+                QString::fromLatin1(alpha ? "data:image/png;base64," : "data:image/jpeg;base64,")
+                    + payload.value(QStringLiteral("data")).toString());
+            return payload;
+        }
+        photo = photo.scaled(qMax(1, photo.width() * 3 / 4), qMax(1, photo.height() * 3 / 4),
+                             Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    }
+    return {{"clipboardImage", true}};
 }
 
 void Attachments::openMicrophoneSettings() {
@@ -670,47 +848,77 @@ bool Attachments::chooseSaveDestination(const QString &name, const QString &owne
 #endif
 }
 
+QString Attachments::quickSaveLabel(const QVariantMap &payload) const {
+#ifdef Q_OS_ANDROID
+    if (QNativeInterface::QAndroidApplication::sdkVersion() < 29) return {};
+#endif
+    const auto destination = quickDestination(payload);
+    if (destination.key == "music") return tr("Save to Music");
+    if (destination.key == "gallery") {
+#ifdef Q_OS_ANDROID
+        return tr("Save to Gallery");
+#else
+        return tr("Save to Videos");
+#endif
+    }
+    return tr("Save to Downloads");
+}
+
+bool Attachments::quickSave(const QVariantMap &payload) {
+    const auto label = quickSaveLabel(payload);
+    if (label.isEmpty() || quickSaveBusy_) {
+        emit quickSaveFinished(quickSaveBusy_ ? tr("Another attachment is being saved.") : tr("Use Save as on this device."));
+        return false;
+    }
+    quickSaveBusy_ = true;
+    const auto destination = quickDestination(payload);
+    const auto name = attachmentName(payload);
+    const auto result = std::make_shared<int>(0);
+    auto *worker = QThread::create([payload, name, destination, result] {
+        ExportSource source(payload);
+        *result = source.changed ? 2 : (source.count > 0 && writeQuickSave(source, destination, name) ? 1 : 0);
+    });
+    connect(worker, &QThread::finished, this, [this, result, destination] {
+        quickSaveBusy_ = false;
+        QString message;
+        if (*result == 2) message = tr("The original file has moved or changed.");
+        else if (*result != 1) message = tr("Could not save this attachment.");
+        else if (destination.key == "music") message = tr("Saved to Music.");
+        else if (destination.key == "gallery") {
+#ifdef Q_OS_ANDROID
+            message = tr("Saved to Gallery.");
+#else
+            message = tr("Saved to Videos.");
+#endif
+        } else message = tr("Saved to Downloads.");
+        emit quickSaveFinished(message);
+    });
+    connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+    worker->start();
+    return true;
+}
+
 bool Attachments::save(const QVariantMap &payload, const QUrl &url) {
     const auto path = filePath(url);
-    const auto archived = payload.value("archivePath").toString();
-    const auto localCopy = payload.value("localCopy").toString();
-    const auto sourcePath = !archived.isEmpty() ? archived : localCopy;
-    if (archived.isEmpty() && payload.contains(QStringLiteral("localSourceModified"))) {
-        const QFileInfo original(sourcePath);
-        if (original.size() != payload.value(QStringLiteral("localSourceLength")).toLongLong()
-            || original.lastModified().toMSecsSinceEpoch() != payload.value(QStringLiteral("localSourceModified")).toLongLong()) {
-            notice(tr("The original file has moved or changed."));
-            return false;
-        }
+    ExportSource source(payload);
+    if (source.changed) {
+        notice(tr("The original file has moved or changed."));
+        return false;
     }
-    QFile source(sourcePath);
-    const bool streamed = !sourcePath.isEmpty() && source.open(QIODevice::ReadOnly) && source.size() > 0;
-    const auto bytes = streamed ? QByteArray{} : NearlineAttachment::decode(payload.value("data").toString(),
-        payload.value("kind").toString() == "voice" ? NearlineAttachment::maxVoiceBytes : NearlineAttachment::maxBytes);
-    if (path.isEmpty() || (!streamed && bytes.isEmpty())) {
+    if (path.isEmpty() || source.count <= 0) {
         notice(tr("Choose a destination for an available attachment."));
         return false;
     }
-    const auto copy = [&](QIODevice &target) {
-        if (!streamed) return target.write(bytes) == bytes.size();
-        const auto original = QFileInfo(sourcePath).canonicalFilePath();
-        if (path == sourcePath || (!original.isEmpty() && QFileInfo(path).canonicalFilePath() == original)) return false;
-        while (!source.atEnd()) {
-            const QByteArray chunk = source.read(256 * 1024);
-            if (chunk.isEmpty() || target.write(chunk) != chunk.size()) return false;
-        }
-        return true;
-    };
     bool written = false;
 #ifdef Q_OS_ANDROID
     if (url.scheme() == QStringLiteral("content")) {
         QFile f(path);
-        written = f.open(QIODevice::WriteOnly | QIODevice::Truncate) && copy(f) && f.flush();
+        written = f.open(QIODevice::WriteOnly | QIODevice::Truncate) && source.copy(f, path) && f.flush();
     } else
 #endif
     {
         QSaveFile f(path);
-        written = f.open(QIODevice::WriteOnly) && copy(f) && f.commit();
+        written = f.open(QIODevice::WriteOnly) && source.copy(f, path) && f.commit();
     }
     notice(written ? tr("Attachment saved.") : tr("Could not save this attachment."));
     return written;

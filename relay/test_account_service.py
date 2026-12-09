@@ -86,6 +86,29 @@ class AccountHTTPTests(unittest.TestCase):
         return self.call("ack", {"id": mid, "from_account": sender["account_id"], "direction": direction,
                                  "read": read}, receiver, status=status)
 
+    def test_lan_identity_credential_binding_private_roster_and_revocation(self):
+        pc = self.create("Alice")
+        phone = self.pair(pc)
+        outsider = self.create("Bob")
+        a = "a" * 64
+        b = "b" * 64
+        self.call("device/lan-identity", {"fingerprint": a}, status=401)
+        self.call("device/lan-identity", {"fingerprint": a, "device_id": phone["device_id"]}, pc, status=400)
+        self.call("device/lan-identity", {"fingerprint": "bad"}, pc, status=400)
+        self.assertEqual(self.call("device/lan-identity", {"fingerprint": a}, pc)["lan_identities"],
+                         {pc["device_id"]: a})
+        self.call("device/lan-identity", {"fingerprint": a}, pc)  # idempotent
+        self.call("device/lan-identity", {"fingerprint": b}, pc, status=409)
+        self.call("device/lan-identity", {"fingerprint": a}, phone, status=409)
+        self.call("device/lan-identity", {"fingerprint": b}, phone)
+        linked = self.call("state", actor=pc)
+        self.assertEqual(linked["lan_identities"], {pc["device_id"]: a, phone["device_id"]: b})
+        self.assertEqual(self.call("state", actor=outsider)["lan_identities"], {})
+        self.assertNotIn("lan_identities", self.call("lookup", {"account_id": pc["account_id"]}, outsider))
+        self.call("revoke", {"device_id": phone["device_id"]}, pc)
+        self.assertEqual(self.call("state", actor=pc)["lan_identities"], {pc["device_id"]: a})
+        self.call("device/lan-identity", {"fingerprint": b}, phone, status=401)
+
     def test_linked_reply_stays_in_conversation(self):
         alice, bob, cara = (self.create(n) for n in ("Alice", "Bob", "Cara"))
         self.send(alice, bob, "quoted", "Original")

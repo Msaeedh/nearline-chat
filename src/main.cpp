@@ -15,6 +15,8 @@
 
 #include <QAction>
 #include <QCoreApplication>
+#include <QClipboard>
+#include <QKeyEvent>
 #include <QCryptographicHash>
 #include <QElapsedTimer>
 #include <QDebug>
@@ -1296,6 +1298,31 @@ int main(int argc, char **argv) {
                     || frame(toolbar).bottom() >= frame(profileHeader).top()) {
                     qCritical("Chat layout: the desktop shell did not keep its toolbar and profile beside the chat");
                     app.exit(37); return;
+                }
+                if (!capture) {
+                    const auto draftKey = QStringLiteral("peer:") + mesh.selectedPeerId();
+                    if (!input || !input->setProperty("text", QStringLiteral("first sent draft"))
+                        || !QMetaObject::invokeMethod(window, "sendFromComposer")
+                        || !input->property("text").toString().isEmpty()
+                        || !preferences.conversationState().value(draftKey).toMap().value("draft").toString().isEmpty()) {
+                        qCritical("Chat composer: an accepted send did not clear the field and stored draft");
+                        app.exit(85); return;
+                    }
+                    const auto sentCount = mesh.messages().size();
+                    if (!input->setProperty("text", QStringLiteral("preserve this draft"))) {
+                        app.exit(85); return;
+                    }
+                    input->forceActiveFocus();
+                    QGuiApplication::clipboard()->setImage(photo);
+                    QKeyEvent paste(QEvent::KeyPress, Qt::Key_V, Qt::ControlModifier, QStringLiteral("v"));
+                    QCoreApplication::sendEvent(window, &paste);
+                    QGuiApplication::clipboard()->clear();
+                    if (window->property("fileBatchCount").toInt() != 1
+                        || input->property("text").toString() != QStringLiteral("preserve this draft")
+                        || mesh.messages().size() != sentCount) {
+                        qCritical("Chat composer: Ctrl+V did not preview an image without sending or altering the draft");
+                        app.exit(86); return;
+                    }
                 }
                 app.exit(capture && !window->grabWindow().save(path) ? 39 : 0);
                 return;

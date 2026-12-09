@@ -590,8 +590,46 @@ QString displayAvatar(const QString &raw) {
 }
 }
 
+bool AccountClient::hasVerifiedLanIdentity(const QByteArray &fingerprint) const {
+    return enabled_ && authenticated() && !revoked_ && reachable_ && !fingerprint.isEmpty()
+        && lanRosterAge_.isValid() && lanRosterAge_.elapsed() < 25000
+        && lanIdentityPins_.value(deviceId_) == fingerprint;
+}
+
+QString AccountClient::verifiedLanPeer(const QByteArray &localFingerprint,
+                                     const QByteArray &authenticatedPeerFingerprint) const {
+    if (!hasVerifiedLanIdentity(localFingerprint)
+        || authenticatedPeerFingerprint.size() != 32) return {};
+    QString found;
+    for (auto it = lanIdentityPins_.cbegin(); it != lanIdentityPins_.cend(); ++it) {
+        if (it.value() != authenticatedPeerFingerprint) continue;
+        if (!found.isEmpty() || it.key() == deviceId_) return {};
+        found = it.key();
+    }
+    return found;
+}
+
+bool AccountClient::registerLanIdentity(const QByteArray &fingerprint) {
+    if (!enabled_ || !authenticated() || revoked_ || fingerprint.size() != 32
+        || lanIdentityRegistrationActive_) return false;
+    lanIdentityRegistrationActive_ = true;
+    post(QStringLiteral("device/lan-identity"), {{"fingerprint", QString::fromLatin1(fingerprint.toHex())}},
+         true, [this](const Response &r) {
+        lanIdentityRegistrationActive_ = false;
+        if (r.ok()) applyRoster(r.data);
+        else status_ = errorText(r);
+        emit changed();
+    });
+    return true;
+}
+
 void AccountClient::applyRoster(const QJsonObject &response) {
     if (response.value("account_id").toString() != accountId_) return;
+    const auto revision = response.value("revision").toInteger(-1);
+    // A poll starting before revoke can complete after the revoke response.
+    // Never let its older roster restore that device's certificate binding.
+    if (revision < rosterRevision_) return;
+    rosterRevision_ = revision;
     const auto profile = response.value("profile").toObject();
     const auto n = normalizedName(profile.value("name").toString());
     if (!n.isEmpty()) name_ = n;
@@ -609,6 +647,25 @@ void AccountClient::applyRoster(const QJsonObject &response) {
         if (list.size() >= 32) break;
     }
     devices_ = list;
+    lanIdentityPins_.clear();
+    lanRosterAge_.invalidate();
+    if (response.value("lan_identities").isObject()) {
+        const auto bindings = response.value("lan_identities").toObject();
+        QSet<QByteArray> uniquePins;
+        bool clean = bindings.size() <= list.size();
+        for (const auto &device : list) {
+            const auto id = device.toMap().value("device_id").toString();
+            if (!bindings.contains(id)) continue;
+            const auto hex = bindings.value(id).toString().toLatin1();
+            const auto pin = QByteArray::fromHex(hex);
+            if (hex.size() != 64 || pin.size() != 32 || pin.toHex() != hex
+                || uniquePins.contains(pin)) { clean = false; break; }
+            uniquePins.insert(pin);
+            lanIdentityPins_.insert(id, pin);
+        }
+        if (clean && lanIdentityPins_.size() == bindings.size()) lanRosterAge_.start();
+        else lanIdentityPins_.clear();
+    }
     const auto p = response.value("preferred_device").toString();
     preferredDevice_ = validId(p) ? p : QString{};
 }
@@ -721,7 +778,8 @@ bool AccountClient::setPreferredDevice(const QString &id) {
 
 bool AccountClient::revokeDevice(const QString &id) {
     if (!validId(id) || id == deviceId_) return reject(tr("Select another linked device to remove."));
-    return action(QStringLiteral("revoke"), {{"device_id", id}}, true, [this](const QJsonObject &) {
+    return action(QStringLiteral("revoke"), {{"device_id", id}}, true, [this](const QJsonObject &response) {
+        applyRoster(response);
         lastRoster_ = 0;
         pollRoster();
     }, tr("Device removed."));
@@ -1451,6 +1509,7 @@ void AccountClient::resetSession() {
     clearNearbyPairing();
     messageMutationSupported_ = accountReplySupported_ = false;
     pairCodeExpires_ = claimExpires_ = 0;
+    lanIdentityPins_.clear(); lanRosterAge_.invalidate(); lanIdentityRegistrationActive_ = false; rosterRevision_ = -1;
     devices_.clear(); pendingPairings_.clear(); contactDetails_.clear(); contacts_.clear(); journal_.clear();
     activeReadAcks_.clear();
     lastRoster_ = lastContacts_ = nextUploadAt_ = 0;
