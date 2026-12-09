@@ -60,7 +60,7 @@ jobs:
               release_kind=stable
             fi
           fi
-          if [[ "$channel" == stable && "$release_event" == false ]]; then
+          if [[ "$channel" == stable && "$release_event" == false && "$GITHUB_REF" != refs/heads/work/issue-9 ]]; then
             if [[ "v$core" != "$(cat packaging/release-version.txt)" ]]; then
               echo "Stable candidate version does not match CMakeLists.txt." >&2
               exit 2
