@@ -617,7 +617,7 @@ Popup {
                             Accessible.name: qsTr("Theme")
                             textRole: "title"
                             valueRole: "key"
-                            model: [
+                            readonly property var themeChoices: [
                                 { title: qsTr("Dark"), key: "dark" },
                                 { title: qsTr("Light"), key: "light" },
                                 { title: qsTr("Hacker"), key: "hacker" },
@@ -625,8 +625,14 @@ Popup {
                                 { title: qsTr("Midnight Chrome"), key: "chrome" },
                                 { title: qsTr("Ink & Peach"), key: "peach" }
                             ]
-                            currentIndex: indexOfValue(sheet.prefs.themeMode)
-                            onActivated: function(index) { sheet.prefs.themeMode = valueAt(index) }
+                            model: themeChoices
+                            // indexOfValue() sees an empty internal model during
+                            // construction. Bind to the actual choices instead.
+                            currentIndex: Math.max(0, themeChoices.findIndex(choice => choice.key === sheet.prefs.themeMode))
+                            onActivated: function(index) {
+                                if (index >= 0 && index < themeChoices.length)
+                                    sheet.prefs.themeMode = themeChoices[index].key
+                            }
                             palette.base: sheet.panel
                             palette.button: sheet.panel
                             palette.window: sheet.panel

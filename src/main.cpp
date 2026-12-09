@@ -1,5 +1,7 @@
 #include "taskstore.h"
 #include "devicecompanion.h"
+#include "localpairing.h"
+#include "localtasksync.h"
 #include "accountclient.h"
 #include "accountbackup.h"
 #include "attachments.h"
@@ -309,13 +311,9 @@ int main(int argc, char **argv) {
         QStringLiteral("pc"),
 #endif
         QCoreApplication::applicationVersion());
-    accountClient.useNearbyPairing([&mesh] { return mesh.displayName(); },
-        [&mesh](const QString &id) { return mesh.nearbyPairingPeer(id); },
-        [&mesh](const QString &id, const QString &url, const QString &invite, const QString &name) {
-            return mesh.sendNearbyPairingInvite(id, url, invite, name);
-        });
-    QObject::connect(&mesh, &PeerHub::nearbyPairingInviteReceived, &accountClient, &AccountClient::receiveNearbyPairing);
-    QObject::connect(&mesh, &PeerHub::nearbyPairingInviteDelivered, &accountClient, &AccountClient::nearbyPairingDelivered);
+    // Keep old account data on disk but stop network sync. Nearby linking
+    // and device operations no longer depend on this service.
+    accountClient.setSyncEnabled(false);
 
     voice.setRelay(rooms.active());
     QObject::connect(&rooms, &RoomHub::activeChanged, &voice, [&] { voice.setRelay(rooms.active()); });
@@ -436,7 +434,35 @@ int main(int argc, char **argv) {
     QObject::connect(&quitNearlineAction, &QAction::triggered, &app, quitNearline);
     PreferencesTranslator translator;
     TaskStore privateTaskStore(&accountClient);
-    DeviceCompanion companion(&accountClient, &mesh);
+    LocalPairing localPairing;
+    LocalTaskSync nearbyTasks(&privateTaskStore, &localPairing);
+    DeviceCompanion companion(&localPairing, &mesh);
+    const auto setPairingIdentity = [&] {
+        localPairing.setSelf(mesh.localTransferIdentity(), mesh.displayName(),
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+                             QStringLiteral("phone")
+#else
+                             QStringLiteral("pc")
+#endif
+        );
+    };
+    QObject::connect(&mesh, &PeerHub::displayNameChanged, &localPairing, setPairingIdentity);
+    setPairingIdentity();
+    const auto refreshNearbyServices = [&] {
+        localPairing.setRoutes(mesh.offlinePairingRoutes());
+        nearbyTasks.setRoutes(mesh.nearbyTaskRoutes());
+        nearbyTasks.setEnabled(!(capture || smoke) && mesh.active());
+        if (!mesh.active()) localPairing.cancel();
+    };
+    QObject::connect(&mesh, &PeerHub::peersChanged, &localPairing, refreshNearbyServices);
+    QObject::connect(&mesh, &PeerHub::activeChanged, &localPairing, refreshNearbyServices);
+    QObject::connect(&localPairing, &LocalPairing::changed, &mesh, [&] {
+        mesh.setOfflinePairPort(quint16(localPairing.port()));
+    });
+    QObject::connect(&nearbyTasks, &LocalTaskSync::portChanged, &mesh, [&] {
+        mesh.setNearbyTaskPort(nearbyTasks.port());
+    });
+    refreshNearbyServices();
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &companion, &DeviceCompanion::disable);
     QQmlApplicationEngine engine;
     bool persianInstalled = false;
@@ -454,6 +480,7 @@ int main(int argc, char **argv) {
     QObject::connect(&preferences, &Preferences::languageChanged, &engine, applyLanguage);
     applyLanguage();
     engine.rootContext()->setContextProperty(QStringLiteral("privateTaskStore"), &privateTaskStore);
+    engine.rootContext()->setContextProperty(QStringLiteral("localPairing"), &localPairing);
     engine.rootContext()->setContextProperty(QStringLiteral("deviceCompanion"), &companion);
     engine.rootContext()->setContextProperty(QStringLiteral("quitNearlineAction"), &quitNearlineAction);
     engine.rootContext()->setContextProperty(QStringLiteral("lanMesh"), &mesh);
@@ -480,18 +507,6 @@ int main(int argc, char **argv) {
     if (window) qInfo("Nearline main window created");
 #endif
     if (!window) return 1;
-    const auto refreshAccountActivity = [&] {
-#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
-        const bool foreground = QGuiApplication::applicationState() == Qt::ApplicationActive;
-#else
-        const bool foreground = window->isVisible() && !window->windowStates().testFlag(Qt::WindowMinimized);
-#endif
-        accountClient.setSyncEnabled(!quitting && (foreground || notices.backgroundDelivery()));
-    };
-    QObject::connect(&app, &QGuiApplication::applicationStateChanged, window, refreshAccountActivity);
-    QObject::connect(window, &QWindow::visibilityChanged, &accountClient, refreshAccountActivity);
-    QObject::connect(&notices, &Notices::androidDeliveryChanged, window, refreshAccountActivity);
-    refreshAccountActivity();
     // Network workers and their timers remain live after hiding the UI.
     // On OS resume, check connections immediately instead of waiting for a
     // visual/QML timer that may not have been running while suspended.
@@ -500,7 +515,6 @@ int main(int argc, char **argv) {
             if (state == Qt::ApplicationActive && !(capture || smoke) && !quitting) {
                 mesh.refresh();
                 rooms.refreshRooms();
-                if (accountClient.authenticated()) accountClient.refresh();
             }
         });
 #ifdef Q_OS_ANDROID
@@ -661,6 +675,14 @@ int main(int argc, char **argv) {
             return dropdown && QMetaObject::invokeMethod(dropdown, "activated", Q_ARG(int, index));
         };
 
+        const auto hasSelectedTheme = [&](const QString &mode, int index) {
+            auto *dropdown = visibleControl("themeDropdown");
+            return dropdown && dropdown->property("currentIndex").toInt() == index
+                && dropdown->property("currentValue").toString() == mode
+                && !dropdown->property("currentText").toString().isEmpty()
+                && Preferences().themeMode() == mode;
+        };
+
         QTimer scenario;
         scenario.setInterval(125);
         int step = 0;
@@ -678,7 +700,7 @@ int main(int argc, char **argv) {
             } else if (step == 2) {
                 auto *english = visibleControl("selectEnglish");
                 auto *wallpaper = visibleControl("settingsWallpaperSwatch");
-                if (!english || !wallpaper || window->title() != QStringLiteral("Nearline Chat")
+                if (!english || !wallpaper || !hasSelectedTheme(QStringLiteral("light"), 1) || window->title() != QStringLiteral("Nearline Chat")
                     || !wallpaper->property("defaultSource").toUrl().path().endsWith(QStringLiteral("/light.png")))
                     return fail();
                 englishBefore = english->mapToScene({0, 0}).x();
@@ -688,7 +710,7 @@ int main(int argc, char **argv) {
                 if (!english || english->mapToScene({0, 0}).x() <= englishBefore
                     || window->title() != QStringLiteral("چت Nearline")
                     || !window->property("rtl").toBool()
-                    || Preferences().language() != QStringLiteral("fa")) return fail();
+                    || Preferences().language() != QStringLiteral("fa") || !hasSelectedTheme(QStringLiteral("light"), 1)) return fail();
                 if (!preferences.chooseChatWallpaper(QUrl::fromLocalFile(firstImage))
                     || preferences.chooseChatWallpaper(QUrl::fromLocalFile(fixture.filePath(QStringLiteral("missing.jpeg")))))
                     return fail();
@@ -700,7 +722,7 @@ int main(int argc, char **argv) {
                     || !chooseTheme(0)) return fail();
             } else if (step == 5) {
                 auto *wallpaper = visibleControl("settingsWallpaperSwatch");
-                if (!wallpaper || !preferences.chatWallpaper().isEmpty()
+                if (!wallpaper || !hasSelectedTheme(QStringLiteral("dark"), 0) || !preferences.chatWallpaper().isEmpty()
                     || !wallpaper->property("defaultSource").toUrl().path().endsWith(QStringLiteral("/dark.png"))
                     || !chooseTheme(1)) return fail();
             } else if (step == 6) {
@@ -709,17 +731,34 @@ int main(int argc, char **argv) {
             } else if (step == 7) {
                 if (window->property("rtl").toBool() || window->title() != QStringLiteral("Nearline Chat")
                     || Preferences().language() != QStringLiteral("en") || !chooseTheme(3)) return fail();
-            } else {
+            } else if (step < 11) {
                 const QStringList modes{QStringLiteral("violet"), QStringLiteral("chrome"), QStringLiteral("peach")};
                 const QStringList canvases{QStringLiteral("#151221"), QStringLiteral("#101a2b"), QStringLiteral("#fcf4e8")};
                 const int theme = step - 8;
                 auto *wallpaper = visibleControl("settingsWallpaperSwatch");
-                if (Preferences().themeMode() != modes.at(theme)
+                if (!hasSelectedTheme(modes.at(theme), 3 + theme)
                     || window->property("canvas").value<QColor>() != QColor(canvases.at(theme))
                     || !wallpaper || !wallpaper->property("defaultSource").toUrl().path().endsWith(
                         QStringLiteral("/") + modes.at(theme) + QStringLiteral(".png"))) return fail();
-                if (theme == 2) app.exit(0);
-                else if (!chooseTheme(4 + theme)) return fail();
+                if (theme == 2) {
+                    if (!click("closeSettings")) return fail();
+                } else if (!chooseTheme(4 + theme)) return fail();
+            } else if (step == 11) {
+                if (!click("mainNavigationButton") || !click("drawerSettingsButton")) return fail();
+            } else if (step == 12) {
+                if (!visibleControl("selectEnglish") && !click("appearanceSettingsTab")) return fail();
+            } else if (step == 13) {
+                if (!hasSelectedTheme(QStringLiteral("peach"), 5) || !click("closeSettings")) return fail();
+                preferences.setThemeMode(QStringLiteral("dark"));
+                auto *connection = window->findChild<QObject *>(QStringLiteral("deviceConnectionsPanel"));
+                if (!connection || !QMetaObject::invokeMethod(connection, "open")) return fail();
+            } else {
+                auto *toggle = visibleControl("linkedClipboardToggle");
+                auto *label = visibleControl("linkedClipboardLabel");
+                if (!toggle || !label || label->property("text").toString().isEmpty()
+                    || label->property("color").value<QColor>() != window->property("ink").value<QColor>())
+                    return fail();
+                app.exit(0);
             }
             ++step;
         });
@@ -1146,54 +1185,21 @@ int main(int argc, char **argv) {
         return app.exec();
     }
     if (accountUiPreview) {
-        window->setMinimumSize(QSize(320, 480));
         window->resize(340, 640);
-        auto *sheet = window->findChild<QObject *>(QStringLiteral("accountSheet"));
-        auto *linked = window->findChild<QQuickItem *>(QStringLiteral("homeLinkedChats"));
-        auto *devices = window->findChild<QQuickItem *>(QStringLiteral("homeMyDevices"));
-        if (!sheet || !linked || !devices) return 53;
-        QTimer scenario;
-        scenario.setInterval(70);
-        int step = 0;
-        QObject::connect(&scenario, &QTimer::timeout, &app, [&] {
-            auto field = [&](const char *name) { return window->findChild<QQuickItem *>(QString::fromLatin1(name)); };
-            if (step == 0) {
-                if (!linked->isVisible() || !devices->isVisible() || !QMetaObject::invokeMethod(linked, "clicked")) {
-                    app.exit(54); return;
-                }
-            } else if (step == 1) {
-                if (!sheet->property("opened").toBool()) return;
-                auto *endpoint = field("accountServiceUrlInput");
-                if (!endpoint || !endpoint->isVisible() || accountClient.authenticated()
-                    || !field("accountCreateButton") || !field("accountPairCodeInput")
-                    || !QMetaObject::invokeMethod(sheet, "close")) {
-                    app.exit(55); return;
-                }
-            } else if (step == 2) {
-                if (sheet->property("visible").toBool()) return;
-                if (!devices->isVisible() || !QMetaObject::invokeMethod(devices, "clicked")) {
-                    app.exit(56); return;
-                }
-            } else if (step == 3) {
-                if (!sheet->property("opened").toBool()) return;
-                auto *syncSetup = field("accountLocalDevicesSyncSetup");
-                auto *endpoint = field("accountServiceUrlInput");
-                if (!syncSetup || !syncSetup->isVisible() || !endpoint || endpoint->isVisible()
-                    || accountClient.authenticated() || !QMetaObject::invokeMethod(syncSetup, "clicked")) {
-                    qCritical("My Devices must offer a local route without prompting for an account");
-                    app.exit(57); return;
-                }
-            } else {
-                auto *endpoint = field("accountServiceUrlInput");
-                app.exit(endpoint && endpoint->isVisible() && !window->grabWindow().isNull() ? 0 : 57);
+        QTimer::singleShot(200, &app, [&] {
+            auto *devices = window->findChild<QQuickItem *>(QStringLiteral("homeMyDevices"));
+            if (!devices || !devices->isVisible() || !QMetaObject::invokeMethod(devices, "clicked")) {
+                app.exit(54); return;
             }
-            ++step;
+            QTimer::singleShot(400, &app, [&] {
+                auto *nearbyPane = window->findChild<QObject *>(QStringLiteral("nearbyPairingPanel"));
+                auto *legacy = window->findChild<QQuickItem *>(QStringLiteral("accountServiceUrlInput"));
+                app.exit(nearbyPane && nearbyPane->property("opened").toBool()
+                         && (!legacy || !legacy->isVisible())
+                         && privateTaskStore.authenticated() && !window->grabWindow().isNull() ? 0 : 55);
+            });
         });
-        scenario.start();
-        QTimer::singleShot(5000, &app, [&] {
-            qCritical("Account navigation smoke timed out at step %d", step);
-            app.exit(58);
-        });
+        QTimer::singleShot(5000, &app, [&] { app.exit(58); });
         return app.exec();
     }
     if (args.contains(QStringLiteral("--chat-layout-preview"))) {

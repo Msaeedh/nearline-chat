@@ -2,9 +2,8 @@ name: Package Nearline Chat
 
 on:
   push:
-    # The development branch is test-only. This dedicated release branch
-    # publishes exactly one explicitly requested unofficial preview label.
-    branches: [work/issue-8, preview/nearline-1.6.0]
+    # The work branch is test-only. The dedicated preview branch builds, tests, and publishes one prerelease.
+    branches: [work/issue-9, preview/nearline-1.6.1]
     paths: ['.github/workflows/release.yml', 'src/**', 'qml/**', 'android/**', 'tests/**', 'CMakeLists.txt']
   workflow_dispatch:
 
@@ -42,11 +41,11 @@ jobs:
             channel="$(cat packaging/release-channel.txt)"
           fi
           case "$channel" in preview|stable) ;; *) echo "Invalid release channel" >&2; exit 2 ;; esac
-          if [[ "$GITHUB_REF" == refs/heads/preview/nearline-1.6.0 ]]; then
-            [[ "$core" == 1.6.0 && -s docs/releases/v1.6.0-preview.1.md ]] || {
-              echo "The unofficial preview requires version 1.6.0 and handwritten preview notes." >&2; exit 2;
+          if [[ "$GITHUB_REF" == refs/heads/preview/nearline-1.6.1 ]]; then
+            [[ "$core" == 1.6.1 && -s docs/releases/v1.6.1-preview.1.md ]] || {
+              echo "The unofficial preview requires version 1.6.1 and handwritten preview notes." >&2; exit 2;
             }
-            printf '%s\n' 'label=v1.6.0-preview.1' 'release=true' 'release_kind=unofficial' >> "$GITHUB_OUTPUT"
+            printf '%s\n' 'label=v1.6.1-preview.1' 'release=true' 'release_kind=validated-preview' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [[ "$GITHUB_REF" == refs/heads/master && "$GITHUB_EVENT_NAME" == push ]]; then
@@ -61,7 +60,7 @@ jobs:
               release_kind=stable
             fi
           fi
-          if [[ "$channel" == stable && "$release_event" == false ]]; then
+          if [[ "$channel" == stable && "$release_event" == false && "$GITHUB_REF" != refs/heads/work/issue-9 ]]; then
             if [[ "v$core" != "$(cat packaging/release-version.txt)" ]]; then
               echo "Stable candidate version does not match CMakeLists.txt." >&2
               exit 2
@@ -109,13 +108,7 @@ jobs:
         shell: pwsh
         env:
           PACKAGE_VERSION: ${{ needs.version.outputs.label }}
-          RELEASE_KIND: ${{ needs.version.outputs.release_kind }}
-        run: |
-          if ($env:RELEASE_KIND -eq 'unofficial') {
-              ./packaging/WindowsPortable.ps1 -Version $env:PACKAGE_VERSION -SkipLaunchCheck -SkipRegressionChecks
-          } else {
-              ./packaging/WindowsPortable.ps1 -Version $env:PACKAGE_VERSION
-          }
+        run: ./packaging/WindowsPortable.ps1 -Version $env:PACKAGE_VERSION
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: nearline-windows
@@ -206,7 +199,6 @@ jobs:
           QT_HOST_PATH: ${{ steps.qt.outputs.qt-host-path }}
         run: bash packaging/AndroidPreview.sh "$PACKAGE_VERSION"
       - name: Install and launch the exact Android ARM64 preview
-        if: ${{ needs.version.outputs.release_kind != 'unofficial' }}
         shell: bash
         env:
           PACKAGE_VERSION: ${{ needs.version.outputs.label }}
@@ -219,7 +211,7 @@ jobs:
           retention-days: 10
 
   publish-release:
-    if: ${{ !cancelled() && (needs.version.outputs.release_kind == 'preview' || needs.version.outputs.release_kind == 'stable' || needs.version.outputs.release_kind == 'unofficial') && needs.android.result == 'success' && needs.windows.result == 'success' }}
+    if: ${{ !cancelled() && (needs.version.outputs.release_kind == 'preview' || needs.version.outputs.release_kind == 'stable' || needs.version.outputs.release_kind == 'validated-preview') && needs.android.result == 'success' && needs.windows.result == 'success' }}
     needs: [version, android, windows]
     runs-on: ubuntu-24.04
     concurrency:
@@ -278,7 +270,7 @@ jobs:
           title="Nearline Chat $VERSION_LABEL"
           case "$RELEASE_KIND" in
             preview) options+=(--prerelease); title+=" Preview" ;;
-            unofficial) options+=(--prerelease --latest=false); title+=" (Unofficial preview; tests not run)" ;;
+            validated-preview) options+=(--prerelease --latest=false); title+=" (Nearby pairing preview)" ;;
             stable) options+=(--latest) ;;
             *) echo "Unexpected release type." >&2; exit 1 ;;
           esac

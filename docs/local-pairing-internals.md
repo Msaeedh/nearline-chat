@@ -1,0 +1,11 @@
+# Nearby pairing backend
+
+The Android user opens pairing in the foreground. This temporarily advertises a dedicated local listener. A Windows user selects the matching phone. The client connects over direct mutual TLS using the discovered candidate pin. The receiving phone only accepts a candidate it independently discovered at the observed local source address, with the same profile name and platform. Discovery and names are not identity proofs.
+
+The two endpoints commit to independent random contributions before either reveals. The displayed six-digit comparison code is derived from the ordered live certificates and both contributions. The PC validates the digits locally and never transmits them or a low-entropy proof. The phone operator must then approve, observing that the PC actually accepted the code they typed; a network message claiming that it has been checked does not grant authorization. No code, proof, private key, or pairing record goes to a server. Three incorrect PC entries cancel the exchange. Prompts expire, closing the Android app stops the offer, and Cancel immediately invalidates the connection. For an interrupted exchange, both devices should forget a one-sided pairing before retrying.
+
+After confirmation, each device stores the peer's certificate pin with its stable Nearby device ID in its own local app data. A change to the local identity invalidates the old roster. Subsequent linked-device features must match the pinned certificate, still require appropriate local authorization, and stop on unlink. The app should not substitute the profile name, a discovery record, or an account-service match for an offline pairing pin.
+
+## Isolated test
+
+Compile `tests/localpairing_smoke.cpp`, `src/localpairing.cpp`, and `src/transportsecurity.cpp` as a separate Qt Network/Gui/OpenSSL C++17 target with AUTOMOC and `NEARLINE_PAIRING_LOOPBACK_FIXTURE`. Run `python3 tests/localpairing_smoke.py <fixture-executable>` on Linux. The harness launches two processes with distinct local data homes and device certificates, verifies wrong-code rejection, correct pairing, reload, removal and cancellation. The compile definition is only for the loopback fixture; do not put it on the production app. Real Windows and Android devices on a common LAN remain a separate verification step.

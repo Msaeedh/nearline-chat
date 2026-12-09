@@ -7,18 +7,20 @@ Popup {
     id: sheet
     objectName: "privateTasksSheet"
 
-    // taskStore owns persistence, authorization, validation and conflict
-    // resolution; this screen never infers authority from local UI state.
+    // Tasks are available before pairing; the transport authorizes sync separately.
     required property var appWindow
     required property var taskStore
-    readonly property bool authenticated: Boolean(taskStore && taskStore.authenticated)
+    readonly property bool available: Boolean(taskStore)
     property int selectedBucket: 0
     property date calendar: new Date()
     property string editingId: ""
+    property string openedTitle: ""
+    property string openedDue: ""
+    property string editError: ""
     property string deletingId: ""
 
     readonly property var visibleTasks: {
-        const rows = taskStore && authenticated ? taskStore.tasks || [] : []
+        const rows = taskStore && available ? taskStore.tasks || [] : []
         return rows.filter(row => row.draftConflict || bucket(row.due, calendar) === selectedBucket)
             .sort((a, b) => Number(Boolean(b.draftConflict)) - Number(Boolean(a.draftConflict))
                 || Number(Boolean(a.done)) - Number(Boolean(b.done))
@@ -49,22 +51,19 @@ Popup {
         return !isNaN(parsed.getTime()) && Qt.formatDate(parsed, "yyyy-MM-dd") === value
     }
 
-    function conflictSummary(row, local) {
-        if (local ? row.localDeleted : row.otherDeleted) return qsTr("Deleted")
-        const title = (local ? row.localTitle : row.otherTitle) || qsTr("Untitled task")
-        const due = local ? row.localDue : row.otherDue
-        const done = local ? row.localDone : row.otherDone
-        const parts = [title]
-        if (due !== undefined) parts.push(due || qsTr("Undated"))
-        if (done !== undefined) parts.push(done ? qsTr("Complete") : qsTr("Incomplete"))
-        return parts.join(" · ")
+    function conflictSummary(version) {
+        if (version.deleted) return qsTr("Deleted")
+        const title = version.title || qsTr("Untitled task")
+        return [title, version.due || qsTr("Undated"), version.done ? qsTr("Complete") : qsTr("Incomplete")].join(" · ")
     }
-
 
     function edit(row) {
         editingId = row ? String(row.id) : ""
-        titleInput.text = row ? String(row.title || "") : ""
-        dateInput.text = row ? String(row.due || "") : ""
+        openedTitle = row ? String(row.title || "") : ""
+        openedDue = row ? String(row.due || "") : ""
+        editError = ""
+        titleInput.text = openedTitle
+        dateInput.text = openedDue
         editor.open()
     }
 
@@ -77,7 +76,7 @@ Popup {
         titleInput.clear()
         dateInput.clear()
     }
-    onAuthenticatedChanged: if (!authenticated) {
+    onAvailableChanged: if (!available) {
         editor.close()
         deletion.close()
         titleInput.clear()
@@ -128,7 +127,7 @@ Popup {
             }
             Button {
                 text: qsTr("Add task")
-                visible: sheet.authenticated
+                visible: sheet.available
                 onClicked: sheet.edit(null)
             }
             ToolButton {
@@ -139,9 +138,8 @@ Popup {
         }
 
         Label {
-            visible: !sheet.authenticated
             Layout.fillWidth: true
-            text: qsTr("Sign in to your linked Nearline account to see private tasks.")
+            text: qsTr("Available offline. Syncs only with your paired Nearby devices.")
             wrapMode: Text.Wrap
             color: sheet.appWindow.hint
         }
@@ -159,7 +157,7 @@ Popup {
             id: filter
             objectName: "privateTaskBucket"
             Layout.fillWidth: true
-            visible: sheet.authenticated
+            visible: sheet.available
             Accessible.name: qsTr("Task due date range")
             currentIndex: sheet.selectedBucket
             onActivated: (index) => sheet.selectedBucket = index
@@ -168,7 +166,7 @@ Popup {
         }
 
         Label {
-            visible: sheet.authenticated && sheet.selectedBucket === 0
+            visible: sheet.available && sheet.selectedBucket === 0
             text: qsTr("Today includes overdue tasks.")
             color: sheet.appWindow.hint
         }
@@ -179,7 +177,7 @@ Popup {
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
-            visible: sheet.authenticated
+            visible: sheet.available
             spacing: 6
             model: sheet.visibleTasks
             ScrollBar.vertical: ScrollBar {}
@@ -236,35 +234,30 @@ Popup {
                         wrapMode: Text.Wrap
                         color: sheet.appWindow.hint
                     }
-                    Label {
-                        Layout.fillWidth: true
-                        visible: card.conflict
-                        text: qsTr("Mine: %1").arg(sheet.conflictSummary(card.modelData, true))
-                        textFormat: Text.PlainText
-                        wrapMode: Text.Wrap
-                        color: sheet.appWindow.ink
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        visible: card.conflict
-                        text: qsTr("Other: %1").arg(sheet.conflictSummary(card.modelData, false))
-                        textFormat: Text.PlainText
-                        wrapMode: Text.Wrap
-                        color: sheet.appWindow.ink
+                    Repeater {
+                        model: card.conflict ? card.modelData.versions || [] : []
+                        delegate: RowLayout {
+                            id: choiceRow
+                            required property int index
+                            required property var modelData
+                            Layout.fillWidth: true
+                            Label {
+                                Layout.fillWidth: true
+                                text: sheet.conflictSummary(choiceRow.modelData)
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                color: sheet.appWindow.ink
+                            }
+                            Button {
+                                text: qsTr("Keep")
+                                Accessible.name: qsTr("Keep version %1").arg(choiceRow.index + 1)
+                                onClicked: sheet.taskStore.resolveChoice(String(card.modelData.id), choiceRow.index)
+                            }
+                        }
                     }
                     Flow {
                         Layout.fillWidth: true
                         spacing: 4
-                        Button {
-                            visible: card.conflict
-                            text: qsTr("Keep mine")
-                            onClicked: sheet.taskStore.resolve(String(card.modelData.id), true)
-                        }
-                        Button {
-                            visible: card.conflict
-                            text: qsTr("Keep other")
-                            onClicked: sheet.taskStore.resolve(String(card.modelData.id), false)
-                        }
                         Button {
                             visible: !card.conflict
                             text: qsTr("Edit")
@@ -283,7 +276,7 @@ Popup {
             }
         }
 
-        Item { Layout.fillHeight: true; visible: !sheet.authenticated }
+        Item { Layout.fillHeight: true; visible: !sheet.available }
     }
 
     Dialog {
@@ -321,15 +314,29 @@ Popup {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
             }
+            Label {
+                visible: sheet.editError.length > 0
+                text: sheet.editError
+                textFormat: Text.PlainText
+                color: sheet.appWindow.hint
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+            }
             Button {
                 id: save
                 objectName: "privateTaskSave"
                 text: qsTr("Save")
-                enabled: sheet.authenticated && titleInput.text.trim().length > 0
+                enabled: sheet.available && titleInput.text.trim().length > 0
                     && sheet.validDue(dateInput.text)
                 onClicked: {
-                    if (sheet.taskStore.save(sheet.editingId, titleInput.text.trim(), dateInput.text) !== false)
+                    const saved = sheet.editingId
+                        ? sheet.taskStore.saveEdited(sheet.editingId, titleInput.text, dateInput.text, sheet.openedTitle, sheet.openedDue)
+                        : sheet.taskStore.save("", titleInput.text, dateInput.text)
+                    if (saved !== false) {
+                        if (!sheet.editingId || dateInput.text !== sheet.openedDue)
+                            sheet.selectedBucket = sheet.bucket(dateInput.text, sheet.calendar)
                         editor.close()
+                    } else sheet.editError = sheet.taskStore.message || qsTr("Could not save this task.")
                 }
             }
         }
@@ -342,7 +349,7 @@ Popup {
         modal: true
         title: qsTr("Delete this task?")
         standardButtons: Dialog.Yes | Dialog.Cancel
-        onAccepted: if (sheet.authenticated && sheet.deletingId) sheet.taskStore.erase(sheet.deletingId)
+        onAccepted: if (sheet.available && sheet.deletingId) sheet.taskStore.erase(sheet.deletingId)
         contentItem: Label {
             text: qsTr("The task will be deleted from your linked devices when they sync.")
             wrapMode: Text.Wrap

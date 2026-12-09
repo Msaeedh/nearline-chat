@@ -41,7 +41,7 @@ class DeviceCompanion final : public QObject {
     Q_PROPERTY(bool controlling READ controlling NOTIFY changed)
     Q_PROPERTY(QString imageUrl READ imageUrl NOTIFY frameChanged)
 public:
-    DeviceCompanion(AccountClient *, PeerHub *, QObject * = nullptr);
+    DeviceCompanion(LocalPairing *, PeerHub *, QObject * = nullptr);
     ~DeviceCompanion() override;
     bool supported() const;
     bool requestedStorage() const { return requested_ == Policy::Storage; }
@@ -111,7 +111,7 @@ private:
     void resetStorage();
     void playAudio(const QByteArray &pcm, int rate, int channels);
     void setState(const QString &state, const QString &message);
-    AccountClient *account_;
+    LocalPairing *pairing_;
     PeerHub *peerHub_;
     DeviceSessionWire wire_;
     NearlineDeviceSession::WindowsDeviceControl windows_;
