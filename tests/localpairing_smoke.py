@@ -35,7 +35,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as pair, tempfile.TemporaryDirectory() as cancel:
         fixture(sys.argv[1], pathlib.Path(pair), "pair")
         fixture(sys.argv[1], pathlib.Path(pair), "tasks")
-        fixture(sys.argv[1], pathlib.Path(pair), "lock")
         fixture(sys.argv[1], pathlib.Path(pair), "reload")
         fixture(sys.argv[1], pathlib.Path(cancel), "cancel")
-    print("Paired, rejected wrong code, automatically reconnected and synced tasks after relaunch, authenticated lock status without a session grant, forgot local pins, and rejected canceled authorization.")
+    print("Paired, rejected wrong code, automatically reconnected and synced tasks after relaunch, approved storage over the Nearby listener, probed lock status while approval waited, honored decline, forgot local pins, and rejected canceled authorization.")

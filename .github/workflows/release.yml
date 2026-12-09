@@ -1,15 +1,15 @@
-name: Build and publish Nearline 1.6.3 Preview 1
+name: Build and publish Nearline 1.6.4 Preview 1
 
 on:
   push:
-    branches: [preview/nearline-1.6.3]
+    branches: [preview/nearline-1.6.4]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: nearline-1.6.3-preview-${{ github.ref }}
+  group: nearline-1.6.4-preview-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -24,7 +24,7 @@ jobs:
       - id: version
         shell: bash
         run: |
-          echo "label=v1.6.3-preview.1" >> "$GITHUB_OUTPUT"
+          echo "label=v1.6.4-preview.1" >> "$GITHUB_OUTPUT"
 
   windows:
     needs: version
@@ -152,7 +152,7 @@ jobs:
 
   publish:
     needs: [version, windows, android]
-    if: github.repository == 'Msaeedh/nearline-chat' && github.ref == 'refs/heads/preview/nearline-1.6.3'
+    if: github.repository == 'Msaeedh/nearline-chat' && github.ref == 'refs/heads/preview/nearline-1.6.4'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -173,7 +173,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$TAG" == v1.6.3-preview.1 ]]
+          [[ "$TAG" == v1.6.4-preview.1 ]]
           for target in 'nearline-windows:windows-x64.zip' 'nearline-android-candidate:android-arm64-preview.apk'; do
             folder="candidate/${target%%:*}"
             filename="NearlineChat-$TAG-${target#*:}"
@@ -192,8 +192,8 @@ jobs:
             [[ "$?" == 2 ]]
           fi
           gh release create "$TAG" bundles/*.zip bundles/*.apk bundles/SHA256SUMS.txt \
-            --target "$GITHUB_SHA" --title "Nearline Chat $TAG (Nearby pairing hotfix)" \
-            --notes-file docs/releases/v1.6.3-preview.1.md --draft --prerelease --latest=false
+            --target "$GITHUB_SHA" --title "Nearline Chat $TAG (Device Connections preview)" \
+            --notes-file docs/releases/v1.6.4-preview.1.md --draft --prerelease --latest=false
           gh release download "$TAG" --dir published-check
           cmp bundles/SHA256SUMS.txt published-check/SHA256SUMS.txt
           (cd published-check; sha256sum -c SHA256SUMS.txt)

@@ -312,7 +312,7 @@ public final class NearlineActivity extends QtActivity {
         return true;
     }
 
-    /** 0 absent/ended; 1 queued or picker pending; 2 active with ephemeral read/write access. */
+    /** 0 absent/ended; 1 queued or waiting for Settings; 2 active read/write storage session. */
     public static int deviceStorageState(long id) {
         synchronized (LINKED_STORAGE_REQUEST_LOCK) {
             if (id > 0 && queuedLinkedStorage == id) return 1;
@@ -327,7 +327,7 @@ public final class NearlineActivity extends QtActivity {
         }
     }
 
-    // These can block on user-selected document providers; call only from dedicated I/O workers.
+    // These can block on storage I/O; call only from dedicated I/O workers.
     private static boolean storageWorkerThread() {
         return android.os.Looper.myLooper() != android.os.Looper.getMainLooper();
     }

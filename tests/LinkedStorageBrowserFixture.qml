@@ -9,6 +9,7 @@ ApplicationWindow {
     width: 420
     height: 520
     property alias compareState: session.storageComparisonState
+    property alias volumeList: session.storageVolumeList
     property bool sessionActive: true
     property int clearCount: 0
 
@@ -26,6 +27,7 @@ ApplicationWindow {
         property string storageLocation: "/project"
         property bool storageBusy: false
         property bool storageCanGoBack: true
+        property bool storageVolumeList: false
         property bool storageComparisonAvailable: true
         property string storageComparisonState: ""
         property var storageRows: [{name:"local.txt", size:5, directory:false}]

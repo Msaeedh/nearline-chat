@@ -15,13 +15,14 @@ ColumnLayout {
     // The bridge clears its live rows on disconnect and authorizes every action.
     readonly property string location: bridge.storageLocation || ""
     readonly property bool busy: bridge.storageBusy
+    readonly property bool volumeList: Boolean(bridge.storageVolumeList)
     readonly property string comparisonState: bridge.storageComparisonState || ""
     property string dialogLocation: ""
     property string pendingRemoval: ""
     spacing: 7
 
     function stillHere() {
-        return visible && !busy && dialogLocation === location
+        return visible && !busy && !volumeList && dialogLocation === location
     }
 
     function existing(name, directory) {
@@ -62,7 +63,7 @@ ColumnLayout {
 
     Label {
         Layout.fillWidth: true
-        text: qsTr("Linked device folder")
+        text: qsTr("Linked device storage")
         color: browser.app.ink
         font.bold: true
         font.pixelSize: 16
@@ -70,7 +71,7 @@ ColumnLayout {
 
     Label {
         Layout.fillWidth: true
-        text: browser.location || qsTr("Approved folder")
+        text: browser.volumeList ? qsTr("Choose a storage volume") : browser.location
         color: browser.app.hint
         textFormat: Text.PlainText
         wrapMode: Text.WrapAnywhere
@@ -95,8 +96,9 @@ ColumnLayout {
             onClicked: browser.bridge.storageRefresh()
         }
         StorageButton {
+            objectName: "linkedStorageUpload"
             text: qsTr("Upload")
-            enabled: !browser.busy
+            enabled: !browser.busy && !browser.volumeList
             onClicked: {
                 browser.dialogLocation = browser.location
                 uploadDialog.open()
@@ -105,7 +107,7 @@ ColumnLayout {
         StorageButton {
             objectName: "compareLinkedFolderButton"
             text: qsTr("Compare folders")
-            enabled: browser.bridge.storageComparisonAvailable && browser.comparisonState !== "working"
+            enabled: !browser.volumeList && browser.bridge.storageComparisonAvailable && browser.comparisonState !== "working"
             onClicked: {
                 if (Qt.platform.os === "android") browser.bridge.pickAndroidStorageComparisonFolder()
                 else {
@@ -115,8 +117,9 @@ ColumnLayout {
             }
         }
         StorageButton {
+            objectName: "linkedStorageNewFolder"
             text: qsTr("New folder")
-            enabled: !browser.busy
+            enabled: !browser.busy && !browser.volumeList
             onClicked: {
                 browser.dialogLocation = browser.location
                 folderName.clear()
@@ -258,9 +261,10 @@ ColumnLayout {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     enabled: !browser.busy && item.name.length > 0
-                    text: item.directory ? qsTr("Folder: %1").arg(item.name)
+                    text: browser.volumeList ? item.name : item.directory ? qsTr("Folder: %1").arg(item.name)
                         : qsTr("%1 · %2").arg(item.name).arg(browser.formatSize(Number(item.modelData.size)))
-                    Accessible.name: item.directory ? qsTr("Open folder %1").arg(item.name)
+                    Accessible.name: browser.volumeList ? qsTr("Open volume %1").arg(item.name)
+                        : item.directory ? qsTr("Open folder %1").arg(item.name)
                         : qsTr("Download %1").arg(item.name)
                     onClicked: {
                         if (item.directory) browser.bridge.storageEnter(item.name)
@@ -269,6 +273,7 @@ ColumnLayout {
                 }
                 StorageButton {
                     text: "×"
+                    visible: !browser.volumeList
                     enabled: !browser.busy && item.name.length > 0
                     Accessible.name: qsTr("Delete %1").arg(item.name)
                     onClicked: {

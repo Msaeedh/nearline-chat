@@ -747,14 +747,20 @@ int main(int argc, char **argv) {
             } else if (step == 13) {
                 if (!hasSelectedTheme(QStringLiteral("peach"), 5) || !click("closeSettings")) return fail();
                 preferences.setThemeMode(QStringLiteral("dark"));
-                auto *connection = window->findChild<QObject *>(QStringLiteral("deviceConnectionsPanel"));
-                if (!connection || !QMetaObject::invokeMethod(connection, "open")) return fail();
+                if (!click("mainNavigationButton")) return fail();
+            } else if (step == 14) {
+                if (!companion.supported()) {
+                    if (visibleControl("drawerDeviceConnectionsButton")) return fail();
+                    app.exit(0);
+                    return;
+                }
+                if (!click("drawerDeviceConnectionsButton")) return fail();
             } else {
-                auto *toggle = visibleControl("linkedClipboardToggle");
-                auto *label = visibleControl("linkedClipboardLabel");
-                if (!toggle || !label || label->property("text").toString().isEmpty()
-                    || label->property("color").value<QColor>() != window->property("ink").value<QColor>())
+                auto *page = visibleControl("deviceConnectionsPanel");
+                if (!page || page->width() < window->width() - 3 || page->height() < window->height() - 3
+                    || visibleControl("linkedClipboardToggle") || !click("deviceConnectionsBack"))
                     return fail();
+                if (visibleControl("deviceConnectionsPanel")) return fail();
                 app.exit(0);
             }
             ++step;

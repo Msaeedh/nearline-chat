@@ -69,7 +69,11 @@ public:
     quint16 discoveryPort() const { return discovery_.localPort(); }
     QString localTransferIdentity() const { return id_; }
     void setLocalTransferPort(quint16 port);
-    void setDeviceSessionPort(quint16 port);
+    void setDeviceSessionReady(bool ready);
+    enum class NearbySessionFailure { Ready, NotReachable, NotSupported, NotReady, Identity, Socket };
+    NearbySessionFailure deviceSessionAvailability(const QString &id, const QByteArray &pin) const;
+    QSslSocket *openDeviceSessionSocket(const QString &id, const QByteArray &pin,
+                                       const QJsonObject &hello, NearbySessionFailure &failure);
     void setOfflinePairingReady(bool ready);
     QSslSocket *openNearbyPairingSocket(const QString &peerId, const QJsonObject &hello, int &failure);
     void setNearbyTaskPort(quint16 port);
@@ -137,6 +141,7 @@ signals:
     void deliveryFailed(const QString &name);
     void nearbyPairingInviteReceived(const QString &peerId, const QString &verifiedName,
                                      const QString &service, const QString &invite);
+    void deviceSessionSocketReceived(const QString &peerId, QSslSocket *socket, const QJsonObject &hello);
     void localPairingSocketReceived(const QString &peerId, QSslSocket *socket, const QJsonObject &hello);
     void nearbyPairingInviteDelivered(const QString &peerId, bool delivered);
     void profilePhotoReady(const QString &peerId, const QUrl &photo);
@@ -172,8 +177,8 @@ private:
         bool messageMutation = false;
         bool interactions = false;
         quint16 transferPort = 0;
-        quint16 deviceSessionPort = 0, offlinePairPort = 0, nearbyTaskPort = 0;
-        bool lockStateProbe = false;
+        quint16 offlinePairPort = 0, nearbyTaskPort = 0;
+        bool deviceSessionSupported = false, deviceSessionReady = false;
         QByteArray avatarHash, advertisedCertificate;
         QByteArray trustedAvatarHash, cachedAvatar, cachedAvatarHash;
         QString appVersion, verifiedPairingName, verifiedPairingType;
@@ -203,6 +208,8 @@ private:
     void fetchProfilePhoto(const QString &peerId, int waitBudget, bool retry);
     void probePeer(const QString &peerId, const QHostAddress &address, quint16 port,
                    const QHostAddress &source, const QString &token);
+    QSslSocket *openNearbySocket(const QString &id, const QHostAddress &address, quint16 port,
+                                 const QHostAddress &source, const QByteArray &pin, const QJsonObject &envelope);
     bool routeReady(const Peer &peer) const;
     bool pinNearbyCertificate(const QString &peerId, const QByteArray &print);
     QString peerStatus(const Peer &peer) const;
@@ -259,7 +266,8 @@ private:
     bool vpnDetected_ = false;
     int activeAttachments_ = 0;
     quint16 localTransferPort_ = 0;
-    quint16 deviceSessionPort_ = 0, nearbyTaskPort_ = 0;
+    quint16 nearbyTaskPort_ = 0;
+    bool deviceSessionReady_ = false;
     bool offlinePairingReady_ = false;
     quint64 sequence_ = 0;
     qsizetype attachmentHistoryBytes_ = 0;

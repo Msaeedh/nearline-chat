@@ -1,78 +1,88 @@
 #include "devicesessionwire.h"
 #include "localpairing.h"
-#include "privatehost.h"
+#include "peerhub.h"
 
 #include <QJsonDocument>
-#include <QNetworkInterface>
 #include <QSslSocket>
 #include <QtEndian>
 #include <limits>
 
 using SessionPolicy = NearlineDeviceSession::Policy;
 
-DeviceSessionWire::DeviceSessionWire(LocalPairing *pairing, QObject *parent)
-    : QObject(parent), pairing_(pairing) {
-    NearlineSecurity::configureDirectServer(server_, this);
-    server_.setMaxPendingConnections(3);
-    connect(&server_, &QSslServer::pendingConnectionAvailable, this, [this] {
-        while (server_.hasPendingConnections()) {
-            auto *socket = qobject_cast<QSslSocket *>(server_.nextPendingConnection());
-            if (!socket) continue;
-            if (!attachSocket(socket, true)) { socket->abort(); socket->deleteLater(); continue; }
-            onEncrypted();
-        }
-    });
+DeviceSessionWire::DeviceSessionWire(LocalPairing *pairing, PeerHub *hub, bool incomingEndpoint, QObject *parent)
+    : QObject(parent), pairing_(pairing), hub_(hub), incomingEndpoint_(incomingEndpoint) {
+    if (incomingEndpoint_) connect(hub_, &PeerHub::deviceSessionSocketReceived, this, &DeviceSessionWire::acceptNearby);
     watchdog_.setInterval(500);
     connect(&watchdog_, &QTimer::timeout, this, [this] {
-        if (pairing_->devices().isEmpty()) {
-            stopListening();
-            return;
-        }
         if (!socket_) return;
-        if ((phase_ != WaitingTls && !samePeer())
-                || (sessionAge_.isValid() && sessionAge_.elapsed() >= 2 * 60 * 60 * 1000)
-                || (phase_ != Active && phaseAge_.elapsed() >= (lockProbe_ ? 3500 : 60000))) stop();
+        if (phase_ != WaitingTls && !samePeer()) finish(Failure::PairingRemoved);
+        else if ((sessionAge_.isValid() && sessionAge_.elapsed() >= 2 * 60 * 60 * 1000)
+                || (phase_ != Active && phaseAge_.elapsed() >= (lockProbe_ ? 3500 : 60000))
+                || (phase_ == WaitingTls && phaseAge_.elapsed() >= 5000)) finish(Failure::TimedOut);
     });
 }
 
 DeviceSessionWire::~DeviceSessionWire() {
     // All socket signals are canceled before deleting child objects.
     if (socket_) QObject::disconnect(socket_, nullptr, this, nullptr);
-    server_.close();
-}
-
-bool DeviceSessionWire::onLan(const QHostAddress &remote, const QHostAddress &local) {
-#ifdef NEARLINE_PAIRING_LOOPBACK_FIXTURE
-    // Compiled exclusively into the isolated two-process test binary.
-    if (remote.isLoopback()) return local.isNull() || local.isLoopback();
-#endif
-    if (!PrivateHost::allowed(remote) || PrivateHost::vpn(remote) || remote.isLoopback()) return false;
-    for (const auto &iface : QNetworkInterface::allInterfaces()) {
-        const auto flags = iface.flags();
-        if (!flags.testFlag(QNetworkInterface::IsUp) || !flags.testFlag(QNetworkInterface::IsRunning)
-                || flags.testFlag(QNetworkInterface::IsLoopBack) || flags.testFlag(QNetworkInterface::IsPointToPoint)) continue;
-        if (iface.type() != QNetworkInterface::Ethernet && iface.type() != QNetworkInterface::Wifi) continue;
-        for (const auto &entry : iface.addressEntries()) {
-            if (entry.ip().protocol() != QAbstractSocket::IPv4Protocol || entry.prefixLength() <= 0
-                    || remote == entry.ip() || remote == entry.broadcast()) continue;
-            if (!local.isNull() && local != entry.ip()) continue;
-            if (remote.isInSubnet(entry.ip(), entry.prefixLength())) return true;
-        }
-    }
-    return false;
 }
 
 bool DeviceSessionWire::listenForOffers() {
-    if (pairing_->devices().isEmpty()) return false;
-    if (!server_.isListening() && !server_.listen(QHostAddress::AnyIPv4, 0)) return false;
-    watchdog_.start();
+    if (!incomingEndpoint_ || !hub_->active() || pairing_->devices().isEmpty()) return false;
+    listening_ = true;
+    hub_->setDeviceSessionReady(true);
     return true;
 }
 
 void DeviceSessionWire::stopListening() {
-    server_.close();
+    if (listening_) hub_->setDeviceSessionReady(false);
+    listening_ = false;
     stop();
     watchdog_.stop();
+}
+
+bool DeviceSessionWire::writeControl(QSslSocket *socket, const QJsonObject &value) {
+    const auto payload = QJsonDocument(value).toJson(QJsonDocument::Compact);
+    if (!socket || !socket->isEncrypted() || payload.isEmpty() || payload.size() > maxControl) return false;
+    QByteArray frame(5, '\0');
+    qToBigEndian<quint32>(payload.size(), reinterpret_cast<uchar *>(frame.data()));
+    frame[4] = 'C';
+    frame += payload;
+    return socket->write(frame) == frame.size();
+}
+
+void DeviceSessionWire::acceptNearby(const QString &id, QSslSocket *socket, const QJsonObject &hello) {
+    const auto pin = NearlineSecurity::fingerprint(socket->peerCertificate());
+    // Nearby authenticates the socket, but only a saved local pairing grants
+    // eligibility to *ask*. No capability is approved by pairing alone.
+    if (pairing_->verifiedPeer(pin) != id) return;
+    const auto respond = [this, socket](const QJsonObject &reply) {
+        socket->setParent(this);
+        if (writeControl(socket, reply)) socket->disconnectFromHost();
+        else { socket->abort(); socket->deleteLater(); }
+    };
+    if (!listening_ || !hub_->active()) {
+        respond({{"op", "reject"}, {"reason", int(Failure::RemoteUnavailable)}});
+        return;
+    }
+    const auto op = hello.value("op").toString();
+    if (op == "lock-state" && hello.size() == 1) {
+        // A passive status check must never occupy the approval/input session.
+        const auto status = lockState_ ? lockState_() : NearlineDeviceLock::State::Unknown;
+        respond({{"op", "lock-state-result"}, {"state", int(status)}});
+        return;
+    }
+    if (socket_) {
+        respond({{"op", "reject"}, {"reason", int(Failure::Busy)}});
+        return;
+    }
+    if (op != "offer" || hello.size() != 2 || !validCaps(quint32(hello.value("caps").toInt()))) {
+        respond({{"op", "reject"}, {"reason", int(Failure::Protocol)}});
+        return;
+    }
+    if (!attachSocket(socket, true)) return;
+    onEncrypted();
+    if (socket_ && !consume('C', QJsonDocument(hello).toJson(QJsonDocument::Compact))) finish(Failure::Protocol);
 }
 
 bool DeviceSessionWire::validCaps(quint32 c) {
@@ -86,27 +96,37 @@ bool DeviceSessionWire::validCaps(quint32 c) {
         && (!(c & SessionPolicy::Clipboard) || (c & SessionPolicy::Control));
 }
 
-bool DeviceSessionWire::connectToDevice(const QHostAddress &address, quint16 port,
-                                       const QByteArray &peerPin, quint32 caps) {
-    return connectImpl(address, port, peerPin, caps, false);
+bool DeviceSessionWire::connectToDevice(const QString &id, const QByteArray &peerPin, quint32 caps) {
+    return connectImpl(id, peerPin, caps, false);
 }
 
-bool DeviceSessionWire::probeLockState(const QHostAddress &address, quint16 port, const QByteArray &peerPin) {
-    return connectImpl(address, port, peerPin, 0, true);
+bool DeviceSessionWire::probeLockState(const QString &id, const QByteArray &peerPin) {
+    return connectImpl(id, peerPin, 0, true);
 }
 
-bool DeviceSessionWire::connectImpl(const QHostAddress &address, quint16 port,
-                                    const QByteArray &peerPin, quint32 caps, bool probe) {
-    if (socket_ || !port || (!probe && !validCaps(caps)) || !onLan(address)
-        || pairing_->verifiedPeer(peerPin).isEmpty()) return false;
-    auto *socket = NearlineSecurity::newDirectSocket(this, peerPin);
-    if (!socket) return false;
+bool DeviceSessionWire::connectImpl(const QString &id, const QByteArray &peerPin, quint32 caps, bool probe) {
+    if (socket_) { failure_ = Failure::Busy; return false; }
+    if (!probe && !validCaps(caps)) { failure_ = Failure::CapabilityUnavailable; return false; }
+    if (id.isEmpty() || pairing_->verifiedPeer(peerPin) != id) { failure_ = Failure::Identity; return false; }
+    PeerHub::NearbySessionFailure reason = PeerHub::NearbySessionFailure::NotReachable;
+    const QJsonObject hello = probe ? QJsonObject{{"op", "lock-state"}}
+                                   : QJsonObject{{"op", "offer"}, {"caps", int(caps)}};
+    auto *socket = hub_->openDeviceSessionSocket(id, peerPin, hello, reason);
+    if (!socket) {
+        using E = PeerHub::NearbySessionFailure;
+        switch (reason) {
+        case E::Identity: failure_ = Failure::Identity; break;
+        case E::NotReachable: failure_ = Failure::NotReachable; break;
+        case E::NotSupported: failure_ = Failure::UpdateBoth; break;
+        case E::NotReady: failure_ = Failure::NotReady; break;
+        case E::Ready: case E::Socket: failure_ = Failure::Socket; break;
+        }
+        return false;
+    }
     offered_ = caps;
     lockProbe_ = probe;
-    if (!attachSocket(socket, false)) { socket->deleteLater(); return false; }
+    if (!attachSocket(socket, false)) { socket->deleteLater(); failure_ = Failure::Socket; return false; }
     connect(socket, &QSslSocket::encrypted, this, &DeviceSessionWire::onEncrypted);
-    socket->connectToHostEncrypted(address.toString(), port);
-    watchdog_.start();
     return true;
 }
 
@@ -120,27 +140,37 @@ bool DeviceSessionWire::attachSocket(QSslSocket *socket, bool incoming) {
     phase_ = WaitingTls;
     phaseAge_.start();
     connect(socket, &QSslSocket::readyRead, this, &DeviceSessionWire::onReadable);
-    connect(socket, &QSslSocket::disconnected, this, &DeviceSessionWire::stop);
-    connect(socket, &QSslSocket::errorOccurred, this, &DeviceSessionWire::stop);
+    connect(socket, &QSslSocket::disconnected, this, [this, socket] {
+        if (socket_ != socket) return;
+        if (socket->bytesAvailable()) onReadable();
+        if (socket_ == socket) finish(socket->property("nearlineTlsRejected").toBool() ? Failure::Tls
+            : phase_ == Active ? Failure::ClosedAfterApproval : Failure::ClosedBeforeApproval);
+    });
+    connect(socket, &QSslSocket::errorOccurred, this, [this, socket](QAbstractSocket::SocketError error) {
+        if (socket_ != socket || error == QAbstractSocket::RemoteHostClosedError) return;
+        if (error == QAbstractSocket::SslHandshakeFailedError || socket->property("nearlineTlsRejected").toBool())
+            finish(Failure::Tls);
+        else if (error == QAbstractSocket::SocketTimeoutError) finish(Failure::TimedOut);
+        else if (error == QAbstractSocket::ConnectionRefusedError || error == QAbstractSocket::NetworkError
+                 || error == QAbstractSocket::HostNotFoundError) finish(Failure::NotReachable);
+        else finish(Failure::Socket);
+    });
+    failure_ = Failure::None;
+    watchdog_.start();
     return true;
 }
 
 void DeviceSessionWire::onEncrypted() {
-    if (!socket_ || !socket_->isEncrypted() || !onLan(socket_->peerAddress(), socket_->localAddress())
-        || !NearlineSecurity::validLocalCertificate(socket_->peerCertificate())) { stop(); return; }
+    if (!socket_ || !socket_->isEncrypted() || (!incoming_ && !socket_->property("nearlineTlsVerified").toBool())
+        || !NearlineSecurity::validLocalCertificate(socket_->peerCertificate())) { finish(Failure::Tls); return; }
     ownPin_ = NearlineSecurity::deviceFingerprint();
     peerPin_ = NearlineSecurity::fingerprint(socket_->peerCertificate());
     peerId_ = pairing_->verifiedPeer(peerPin_);
-    if (peerId_.isEmpty()) { stop(); return; }
+    if (peerId_.isEmpty()) { finish(Failure::Identity); return; }
     identity_ = {"nearline-verified-local-pair", peerId_.toStdString(), peerPin_.toHex().toStdString()};
     policy_ = std::make_unique<Policy>(identity_.account, ownPin_.toHex().toStdString());
     phase_ = incoming_ ? AwaitOffer : AwaitAnswer;
     phaseAge_.restart();
-    if (!incoming_) {
-        const QJsonObject request = lockProbe_ ? QJsonObject{{"op", "lock-state"}}
-                                              : QJsonObject{{"op", "offer"}, {"caps", int(offered_)}};
-        if (!sendControl(request)) { stop(); return; }
-    }
     onReadable();
 }
 
@@ -165,7 +195,7 @@ bool DeviceSessionWire::sendControl(const QJsonObject &object) {
 
 void DeviceSessionWire::onReadable() {
     if (phase_ == WaitingTls) return;
-    if (!samePeer()) { stop(); return; }
+    if (!samePeer()) { finish(Failure::PairingRemoved); return; }
     // Read one bounded record at a time; partial frames stay in a capped buffer.
     while (socket_) {
         if (pending_.size() < 5) {
@@ -180,7 +210,7 @@ void DeviceSessionWire::onReadable() {
                 || (kind == 'A' && (incoming_ || phase_ != Active || granted_ != SessionPolicy::Audio || size > 16389))
                 || size > maxMedia
                 || (kind == 'F' && (incoming_ || phase_ != Active || !(granted_ & (SessionPolicy::Screen | SessionPolicy::ExtendedDisplay))))) {
-            stop(); return;
+            finish(Failure::Protocol); return;
         }
         const qsizetype remaining = qsizetype(size) + 5 - pending_.size();
         if (remaining > 0) {
@@ -191,7 +221,7 @@ void DeviceSessionWire::onReadable() {
         }
         const auto payload = pending_.mid(5);
         pending_.clear();
-        if (!consume(kind, payload)) { stop(); return; }
+        if (!consume(kind, payload)) { finish(Failure::Protocol); return; }
     }
 }
 
@@ -215,13 +245,17 @@ bool DeviceSessionWire::consume(char kind, const QByteArray &payload) {
     if (!doc.isObject()) return false;
     const auto value = doc.object();
     const auto op = value.value("op").toString();
-    if (op == "stop" && value.size() == 1) return false;
-    if (phase_ == AwaitOffer && incoming_ && op == "lock-state" && value.size() == 1) {
-        lockProbe_ = true;
-        phase_ = ProbeDone;
-        phaseAge_.restart();
-        emit lockProbeRequested();
-        return true;
+    if (op == "stop" && value.size() == 1 && phase_ == Active) { stop(); return true; }
+    if (op == "reject" && value.size() == 2 && phase_ == AwaitAnswer && !incoming_) {
+        const auto reason = static_cast<Failure>(value.value("reason").toInt(-1));
+        switch (reason) {
+        case Failure::RemoteUnavailable: case Failure::Busy: case Failure::Declined: case Failure::Backgrounded:
+        case Failure::Protocol: case Failure::CapabilityUnavailable: case Failure::LockPermission:
+        case Failure::NoExtendedDisplay:
+            finish(reason);
+            return true;
+        default: return false;
+        }
     }
     if (phase_ == AwaitAnswer && !incoming_ && lockProbe_) {
         if (op != "lock-state-result" || value.size() != 2) return false;
@@ -293,7 +327,7 @@ bool DeviceSessionWire::consume(char kind, const QByteArray &payload) {
 bool DeviceSessionWire::approveLocally(quint32 caps) {
     if (phase_ != AwaitApproval || !samePeer() || !validCaps(caps)
         || !policy_->approve(identity_, caps, Policy::Clock::now())) return false;
-    if (!sendControl({{"op", "allow"}, {"caps", int(caps)}})) { stop(); return false; }
+    if (!sendControl({{"op", "allow"}, {"caps", int(caps)}})) { finish(Failure::Send); return false; }
     granted_ = caps;
     phase_ = Active;
     sessionAge_.start();
@@ -313,12 +347,6 @@ QHostAddress DeviceSessionWire::peerEndpoint() const { return socket_ ? socket_-
 bool DeviceSessionWire::sendWakeSetup(const QJsonObject &endpoint) {
     return phase_ == Active && incoming_ && granted_ == SessionPolicy::WakeSetup
         && sendControl({{"op", "wake-setup"}, {"endpoint", endpoint}});
-}
-bool DeviceSessionWire::sendLockState(NearlineDeviceLock::State state) {
-    if (phase_ != ProbeDone || !incoming_ || !lockProbe_ || !socket_) return false;
-    if (!sendControl({{"op", "lock-state-result"}, {"state", int(state)}})) return false;
-    socket_->disconnectFromHost(); // Flush the bounded TLS response before closing.
-    return true;
 }
 bool DeviceSessionWire::sendLockResult(bool confirmed) {
     return phase_ == Active && incoming_ && granted_ == SessionPolicy::Lock
@@ -352,8 +380,23 @@ bool DeviceSessionWire::sendFrame(const QByteArray &jpeg) {
     return phase_ == Active && incoming_ && (granted_ & (SessionPolicy::Screen | SessionPolicy::ExtendedDisplay)) && sendRecord('F', jpeg);
 }
 
-void DeviceSessionWire::stop() {
+void DeviceSessionWire::stop() { finish(Failure::None); }
+
+void DeviceSessionWire::endVoluntarily() {
+    if (phase_ == AwaitApproval && incoming_) { refuse(Failure::Declined); return; }
+    if (phase_ == Active && sendControl({{"op", "stop"}})) { finish(Failure::None, true); return; }
+    stop();
+}
+
+void DeviceSessionWire::refuse(Failure failure) {
+    const bool sent = phase_ == AwaitApproval && incoming_
+        && sendControl({{"op", "reject"}, {"reason", int(failure)}});
+    finish(failure, sent);
+}
+
+void DeviceSessionWire::finish(Failure failure, bool graceful) {
     if (phase_ == Idle) return;
+    failure_ = failure;
     const bool wasProbe = lockProbe_, requestedProbe = wasProbe && !incoming_;
     phase_ = Idle;
     lockProbe_ = false;
@@ -361,8 +404,14 @@ void DeviceSessionWire::stop() {
     socket_.clear();
     if (socket) {
         QObject::disconnect(socket, nullptr, this, nullptr);
-        socket->abort();
-        socket->deleteLater();
+        if (graceful) {
+            socket->disconnectFromHost();
+            if (socket->state() == QAbstractSocket::UnconnectedState) socket->deleteLater();
+            else {
+                connect(socket, &QSslSocket::disconnected, socket, &QObject::deleteLater);
+                QTimer::singleShot(2000, socket, [socket] { socket->abort(); socket->deleteLater(); });
+            }
+        } else { socket->abort(); socket->deleteLater(); }
     }
     if (policy_) policy_->stop();
     policy_.reset();
@@ -375,7 +424,7 @@ void DeviceSessionWire::stop() {
     sessionAge_.invalidate();
     inputRate_.invalidate();
     inputsPerSecond_ = 0;
-    if (!server_.isListening()) watchdog_.stop();
+    watchdog_.stop();
     if (requestedProbe) emit lockProbeFinished();
     else if (!wasProbe) emit sessionStopped();
 }

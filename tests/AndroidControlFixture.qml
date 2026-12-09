@@ -10,8 +10,14 @@ Window {
     property int swipeCount: 0
     property int navigation: -1
     property bool enabledInput: true
+    property alias stage: recorder.state
+    property alias deviceRows: recorder.devices
+    property alias offeredStorage: recorder.requestedStorage
+    property int actions: 0
+    property string target: ""
     QtObject {
         id: theme
+        property color canvas: "#15161a"
         property color raised: "#20242c"
         property color sidebar: "#17181c"
         property color divider: "#535962"
@@ -22,12 +28,17 @@ Window {
     }
     QtObject {
         id: recorder
+        signal changed()
+        onStateChanged: changed()
+        onDevicesChanged: changed()
         property string state: "viewing"
         property string message: ""
         property bool androidTarget: true
         property bool androidInputEnabled: true
         property bool controlling: win.enabledInput
         property bool requestedControl: false
+        property bool requestedExtendedDisplay: false
+        property bool requestedClipboard: false
         property bool requestedStorage: false
         property bool requestedAudio: false
         property bool requestedWakeSetup: false
@@ -38,7 +49,11 @@ Window {
         property bool storageCanGoBack: false
         property string storageLocation: ""
         property var storageRows: []
-        property var devices: []
+        property int androidLockAllowed: 0
+        property var devices: [
+            {device_id: "fixture-pc", device_name: "Studio PC", device_type: "pc", localSessionAvailable: true, lockState: 2},
+            {device_id: "fixture-phone", device_name: "Studio phone", device_type: "phone", localSessionAvailable: false}
+        ]
         property url imageUrl: "../qml/wallpapers/dark.png"
         function tap(x, y) {
             if (x >= 0 && x < 1 && y >= 0 && y < 1)
@@ -51,10 +66,24 @@ Window {
             return true
         }
         function androidNavigate(action) { win.navigation = action; return true }
-        function stop() {}
+        function stop() { state = "idle" }
+        function startViewing(id, control) {
+            win.actions++
+            win.target = id
+            state = "connecting"
+            return true
+        }
+        function approve(control) {
+            if (control && requestedStorage) {
+                win.actions++
+                state = "storageOpening"
+            }
+        }
+        function watchLockStatus(watch) {}
     }
     DeviceConnections {
         id: conn
+        anchors.fill: parent
         app: theme
         bridge: recorder
     }

@@ -8,12 +8,10 @@
 
 namespace nearline {
 
-// One instance per approved, authenticated LAN session. The user selects a
-// private directory under their Windows Desktop, Documents or Downloads;
-// supply its absolute UTF-8 path. Never accept a root from the remote peer.
-// Serialize calls. Stop on revoke/disconnect and discard all prior listings.
-// Reparse points, hard-linked files and protected/elevated access are refused.
-// A root writable by untrusted local processes is outside the threat model.
+// One instance per approved, authenticated LAN session. The host chooses only
+// roots returned by localVolumes(); callers pass a drive letter, never a path.
+// All access uses the normal unelevated process token and rejects reparse
+// points, hard-linked files, protected items, and network/alias volumes.
 class WindowsLinkedStorage {
 public:
     struct Entry { std::string name; bool directory; std::uint64_t size; };
@@ -23,7 +21,8 @@ public:
 
     WindowsLinkedStorage();
     ~WindowsLinkedStorage();
-    bool start(const std::string &localRoot);
+    static std::vector<char> localVolumes();
+    bool startVolume(char letter);
     void stop();
     bool list(const std::string &relativeDirectory, std::vector<Entry> &entries);
     bool read(const std::string &relativeFile, std::uint64_t offset,

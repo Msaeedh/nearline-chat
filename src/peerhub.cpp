@@ -438,9 +438,9 @@ void PeerHub::setLocalTransferPort(quint16 port) {
     localTransferPort_ = port;
     broadcast();
 }
-void PeerHub::setDeviceSessionPort(quint16 port) {
-    if (deviceSessionPort_ == port) return;
-    deviceSessionPort_ = port;
+void PeerHub::setDeviceSessionReady(bool ready) {
+    if (deviceSessionReady_ == ready) return;
+    deviceSessionReady_ = ready;
     broadcast();
 }
 
@@ -488,13 +488,12 @@ QVariantList PeerHub::nearbyTaskRoutes() const {
 QVariantList PeerHub::deviceSessionRoutes() const {
     QVariantList result;
     if (!active_) return result;
-    for (const auto &peer : peers_) {
-        if (!peer.online || peer.securityConflict || !peer.deviceSessionPort
-                || !localAddress(peer.address) || !PrivateHost::allowed(peer.address)
-                || peer.advertisedCertificate.size() != 32) continue;
-        result.push_back(QVariantMap{{"address", peer.address.toString()},
-            {"port", peer.deviceSessionPort}, {"fingerprint", peer.advertisedCertificate},
-            {"lockStateProbe", peer.lockStateProbe}});
+    for (auto it = peers_.cbegin(); it != peers_.cend(); ++it) {
+        const auto &peer = it.value();
+        const auto pin = nearbyPinnedCertificate(it.key());
+        if (deviceSessionAvailability(it.key(), pin) != NearbySessionFailure::Ready) continue;
+        result.push_back(QVariantMap{{"id", it.key()}, {"address", peer.address.toString()},
+            {"port", peer.port}, {"fingerprint", pin}, {"lockStateProbe", true}});
     }
     return result;
 }
@@ -867,7 +866,7 @@ QString PeerHub::pairingDeviceType() const {
 
 QJsonObject PeerHub::discoveryAnnouncement() const {
     QJsonObject announcement{{"protocol", kProtocol}, {"id", id_}, {"name", displayName_}, {"port", server_.serverPort()},
-        {"deviceType", pairingDeviceType()}, {"nearbyPairing", true},
+        {"deviceType", pairingDeviceType()}, {"nearbyPairing", true}, {"ds", deviceSessionReady_},
         {"attachments", true}, {"largeFiles", true}, {"fileStreamPort", localTransferPort_},
         {"interactions", kInteractionProtocolVersion}, {"messageMutation", true}, {"probeToken", probeToken_}, {"sessionAcks", true},
         {"avatarVersion", QString::fromLatin1(sharedAvatarHash_)},
@@ -880,13 +879,6 @@ QJsonObject PeerHub::discoveryAnnouncement() const {
     };
     fitPort("lp", offlinePairingReady_ ? server_.serverPort() : 0);
     fitPort("tp", nearbyTaskPort_);
-    fitPort("deviceSessionPort", deviceSessionPort_);
-    if (announcement.contains("deviceSessionPort")) {
-        // Discovery advertises support, never actual lock state.
-        announcement.insert("lsp", true);
-        if (QJsonDocument(announcement).toJson(QJsonDocument::Compact).size() > kMaxDiscovery)
-            announcement.remove("lsp");
-    }
     return announcement;
 }
 QByteArray PeerHub::discoveryStamp() const {
@@ -1053,23 +1045,21 @@ bool PeerHub::observePeer(const QJsonObject &json, const QHostAddress &sender,
     const bool preferSender = becameOnline || sessionChanged || found->address.isNull() || found->address == sender;
     const int advertised = json.value("fileStreamPort").toInt();
     const quint16 transferPort = advertised > 0 && advertised <= 65535 ? quint16(advertised) : 0;
-    const int sessionPort = json.value("deviceSessionPort").toInt();
-    const quint16 deviceSessionPort = sessionPort > 0 && sessionPort <= 65535 ? quint16(sessionPort) : 0;
+    const bool deviceSessionSupported = json.value("ds").isBool();
+    const bool deviceSessionReady = json.value("ds").toBool();
     const auto readPort = [&](const char *key) -> quint16 {
         const auto value = json.value(key).toInt();
         return value > 0 && value <= 65535 ? quint16(value) : 0;
     };
     const auto offlinePairPort = readPort("lp"), nearbyTaskPort = readPort("tp");
-    const bool lockStateProbe = deviceSessionPort && json.value("lsp").toBool();
     const auto announcedPhoto = validAvatarDigest(json.value("avatarVersion"));
     const bool interactions = json.value("interactions").toInt() == kInteractionProtocolVersion;
     const bool mutation = json.value("messageMutation").toBool() && interactions;
     const auto type = validDeviceType(json.value("deviceType"));
     const bool changed = found->securityConflict || found->deviceType != type || (preferSender && found->address != sender)
         || found->avatarHash != announcedPhoto || becameOnline || found->name != name
-        || found->transferPort != transferPort || found->deviceSessionPort != deviceSessionPort || found->interactions != interactions
-        || found->offlinePairPort != offlinePairPort || found->nearbyTaskPort != nearbyTaskPort
-        || found->lockStateProbe != lockStateProbe
+        || found->transferPort != transferPort || found->deviceSessionReady != deviceSessionReady || found->deviceSessionSupported != deviceSessionSupported
+        || found->interactions != interactions || found->offlinePairPort != offlinePairPort || found->nearbyTaskPort != nearbyTaskPort
         || found->messageMutation != mutation || endpointChanged;
     found->name = name;
     found->deviceType = type;
@@ -1085,8 +1075,8 @@ bool PeerHub::observePeer(const QJsonObject &json, const QHostAddress &sender,
     found->interactions = interactions;
     found->messageMutation = mutation;
     found->transferPort = transferPort;
-    found->deviceSessionPort = deviceSessionPort;
-    found->lockStateProbe = lockStateProbe;
+    found->deviceSessionReady = deviceSessionReady;
+    found->deviceSessionSupported = deviceSessionSupported;
     found->offlinePairPort = offlinePairPort;
     found->nearbyTaskPort = nearbyTaskPort;
     found->avatarHash = announcedPhoto;
@@ -1692,6 +1682,14 @@ bool PeerHub::observeAuthenticatedMetadata(const QString &id, Peer &peer, const 
             changed = true;
         }
     }
+    if (metadata.value("ds").isBool()) {
+        const auto ready = metadata.value("ds").toBool();
+        if (!peer.deviceSessionSupported || peer.deviceSessionReady != ready) {
+            peer.deviceSessionSupported = true;
+            peer.deviceSessionReady = ready;
+            changed = true;
+        }
+    }
     const auto field = metadata.value("avatarVersion");
     const auto hash = validAvatarDigest(field);
     if (field.isString() && (field.toString().isEmpty() || !hash.isEmpty())) {
@@ -1916,20 +1914,59 @@ QSslSocket *PeerHub::openNearbyPairingSocket(const QString &peerId, const QJsonO
     const auto source = linkSource(address, 0, peer->localRoutes.value(address));
     if (source.isNull()) return nullptr;
     failure = 1111;  // Could not initialize or bind the encrypted Nearby socket.
-    auto *socket = NearlineSecurity::newDirectSocket(this, nearbyPinnedCertificate(peerId));
+    return openNearbySocket(peerId, address, peer->port, source, nearbyPinnedCertificate(peerId),
+                            {{"type", "nearby-local-pair"}, {"targetToken", peer->probeToken}, {"hello", hello}});
+}
+
+PeerHub::NearbySessionFailure PeerHub::deviceSessionAvailability(const QString &id, const QByteArray &pin) const {
+    using Failure = NearbySessionFailure;
+    const auto peer = peers_.constFind(id);
+    if (!active_ || peer == peers_.cend() || !peer->online || !peer->port || peer->probeToken.isEmpty())
+        return Failure::NotReachable;
+    if (peer->securityConflict || pin.size() != 32 || peer->advertisedCertificate != pin)
+        return Failure::Identity;
+    // Discovery can arrive before the first normal authenticated Nearby probe.
+    if (nearbyPinnedCertificate(id) != pin) return Failure::NotReachable;
+    if (!peer->deviceSessionSupported) return Failure::NotSupported;
+    if (!peer->deviceSessionReady) return Failure::NotReady;
+    const auto address = peer->address;
+    if (!localTransferPeer(id, address) || PrivateHost::vpn(address)
+            || (address.isLoopback() && options_.loopbackTargets.isEmpty())
+            || linkSource(address, 0, peer->localRoutes.value(address)).isNull()) return Failure::NotReachable;
+    return Failure::Ready;
+}
+
+QSslSocket *PeerHub::openDeviceSessionSocket(const QString &id, const QByteArray &pin,
+                                            const QJsonObject &hello, NearbySessionFailure &failure) {
+    failure = deviceSessionAvailability(id, pin);
+    if (failure != NearbySessionFailure::Ready) return nullptr;
+    const auto peer = peers_.constFind(id);
+    const auto address = peer->address;
+    const auto source = linkSource(address, 0, peer->localRoutes.value(address));
+    failure = NearbySessionFailure::Socket;
+    return openNearbySocket(id, address, peer->port, source, pin,
+                            {{"type", "nearby-device-session"}, {"targetToken", peer->probeToken}, {"hello", hello}});
+}
+
+QSslSocket *PeerHub::openNearbySocket(const QString &id, const QHostAddress &address, quint16 port,
+                                     const QHostAddress &source, const QByteArray &pin, const QJsonObject &envelope) {
+    auto *socket = NearlineSecurity::newDirectSocket(this, pin);
     if (!socket) return nullptr;
     if (!NearlineSecurity::bindDirectSource(socket, source)) {
         socket->deleteLater();
         return nullptr;
     }
-    const auto bytes = frame({{"protocol", kProtocol}, {"type", "nearby-local-pair"},
-        {"from", id_}, {"to", peerId}, {"messageId", newId()}, {"fromToken", probeToken_},
-        {"targetToken", peer->probeToken}, {"hello", hello}});
+    auto packet = envelope;
+    packet["protocol"] = kProtocol;
+    packet["from"] = id_;
+    packet["to"] = id;
+    packet["messageId"] = newId();
+    packet["fromToken"] = probeToken_;
+    const auto bytes = frame(packet);
     QObject::connect(socket, &QSslSocket::encrypted, socket, [socket, bytes] {
         if (!socket->property("nearlineTlsVerified").toBool() || socket->write(bytes) != bytes.size())
             socket->abort();
     });
-    const auto port = peer->port;
     QTimer::singleShot(0, socket, [socket, address, port] {
         socket->connectToHostEncrypted(address.toString(), port);
     });
@@ -1983,7 +2020,8 @@ void PeerHub::receiveConnections() {
                         {"from", id_}, {"to", claimedId}, {"messageId", messageId}, {"probeToken", probeToken_},
                         {"avatarVersion", QString::fromLatin1(sharedAvatarHash_)},
                         {"appVersion", QCoreApplication::applicationVersion()},
-                        {"nearbyPairing", true}, {"name", displayName_}, {"deviceType", pairingDeviceType()}}));
+                        {"nearbyPairing", true}, {"name", displayName_}, {"deviceType", pairingDeviceType()},
+                        {"ds", deviceSessionReady_}}));
                     if (metadataChanged) emit peersChanged();
                     socket->disconnectFromHost();
                 } else {
@@ -2003,6 +2041,18 @@ void PeerHub::receiveConnections() {
                 && peer->sources.contains(socket->peerAddress())
                 && (targetToken.isEmpty() || targetToken == probeToken_)
                 && (type == "avatar-request" || !peer->sessionAcks || fromToken == peer->probeToken);
+            if (type == "nearby-device-session") {
+                if (envelopeValid && !targetToken.isEmpty() && !fromToken.isEmpty()
+                    && fromToken == peer->probeToken && localTransferPeer(peerId, socket->peerAddress())
+                    && !PrivateHost::vpn(socket->peerAddress())
+                    && (!socket->peerAddress().isLoopback() || !options_.loopbackTargets.isEmpty())) {
+                    emit deviceSessionSocketReceived(peerId, socket, json.value("hello").toObject());
+                    if (socket->parent() != this) return;
+                }
+                socket->abort();
+                socket->deleteLater();
+                return;
+            }
             if (type == "nearby-local-pair") {
                 if (envelopeValid && !targetToken.isEmpty() && !fromToken.isEmpty()
                     && fromToken == peer->probeToken && localTransferPeer(peerId, socket->peerAddress())

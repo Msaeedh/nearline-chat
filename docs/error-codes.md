@@ -70,6 +70,11 @@ This catalog is incremental; an error without a code may still occur. Success, o
 | NL-1315 | This folder is unavailable. On Windows choose a private subfolder in Desktop, Documents, or Downloads on a fixed NTFS drive. |
 | NL-1316 | Transfer stopped because the shared folder became unavailable. |
 | NL-1317 | Download not saved. An existing file was not overwritten. |
+| NL-1336 | Sharing device storage requires Android 11 or later. |
+| NL-1337 | Could not open Android storage permission. |
+| NL-1338 | Android storage permission was not granted before the request ended. |
+| NL-1339 | The opted-in device could not open or share local storage. |
+| NL-1340 | The linked device could not complete the requested file or folder operation. |
 
 ## Rooms
 

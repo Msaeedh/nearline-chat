@@ -6,28 +6,39 @@
 #include <QPointer>
 #include <QTimer>
 #include <memory>
+#include <functional>
 
 #include "transportsecurity.h"
 #include "devicelockstate.h"
 #include "../release-dev/device_session_policy.h"
 
 class LocalPairing;
+class PeerHub;
 class QSslSocket;
 
-// One temporary peer session at a time. Never start the listener without a
-// local opt-in. The only trusted party identity is the TLS certificate from
-// the socket resolved against a fresh authenticated account roster.
+// A linked-device session shares the authenticated Nearby listener. All
+// interactive capabilities still require independent local approval.
 class DeviceSessionWire final : public QObject {
     Q_OBJECT
 public:
-    explicit DeviceSessionWire(LocalPairing *account, QObject *parent = nullptr);
+    enum class Failure : int {
+        None = 0, NotReady = 1310, NotReachable = 1318, UpdateBoth = 1319, Identity = 1320, Socket = 1321,
+        RemoteUnavailable = 1322, Busy = 1323, ClosedBeforeApproval = 1324, ClosedAfterApproval = 1325,
+        TimedOut = 1326, Declined = 1327, Backgrounded = 1328, Protocol = 1329, Tls = 1330,
+        Send = 1331, CapabilityUnavailable = 1332, LockPermission = 1333, NoExtendedDisplay = 1334,
+        PairingRemoved = 1335
+    };
+    explicit DeviceSessionWire(LocalPairing *pairing, PeerHub *hub, bool incomingEndpoint = false, QObject *parent = nullptr);
     ~DeviceSessionWire() override;
     bool listenForOffers();
-    quint16 port() const { return server_.serverPort(); }
+    bool listening() const { return listening_; }
     void stopListening();
-    bool connectToDevice(const QHostAddress &address, quint16 port, const QByteArray &peerPin, quint32 caps);
-    bool probeLockState(const QHostAddress &address, quint16 port, const QByteArray &peerPin);
-    bool sendLockState(NearlineDeviceLock::State state);
+    void setLockStateProvider(std::function<NearlineDeviceLock::State()> provider) { lockState_ = std::move(provider); }
+    bool connectToDevice(const QString &id, const QByteArray &peerPin, quint32 caps);
+    bool probeLockState(const QString &id, const QByteArray &peerPin);
+    Failure failure() const { return failure_; }
+    void endVoluntarily();
+    void refuse(Failure failure);
     bool approveLocally(quint32 capabilities);
     bool sendInput(quint32 capability, const QJsonObject &arguments);
     bool sendWakeSetup(const QJsonObject &endpoint);
@@ -52,7 +63,6 @@ signals:
     void frameReceived(const QByteArray &jpeg);
     void wakeSetupReceived(const QJsonObject &endpoint);
     void lockResultReceived(bool confirmed);
-    void lockProbeRequested();
     void lockStateReceived(NearlineDeviceLock::State state);
     void lockProbeFinished();
     void sessionStopped();
@@ -61,7 +71,10 @@ private:
     static constexpr int maxControl = 64 * 1024;
     static constexpr int maxMedia = 2 * 1024 * 1024;
     enum Phase { WaitingTls, AwaitOffer, AwaitApproval, AwaitAnswer, Active, ProbeDone, Idle };
-    bool connectImpl(const QHostAddress &, quint16, const QByteArray &, quint32, bool probe);
+    bool connectImpl(const QString &, const QByteArray &, quint32, bool probe);
+    void acceptNearby(const QString &, QSslSocket *, const QJsonObject &);
+    void finish(Failure failure, bool graceful = false);
+    static bool writeControl(QSslSocket *, const QJsonObject &);
     bool attachSocket(QSslSocket *, bool incoming);
     void onEncrypted();
     void onReadable();
@@ -70,9 +83,12 @@ private:
     bool sendRecord(char kind, const QByteArray &payload);
     bool sendControl(const QJsonObject &object);
     static bool validCaps(quint32);
-    static bool onLan(const QHostAddress &remote, const QHostAddress &local = {});
     LocalPairing *pairing_;
-    NearlineSecurity::BoundedTlsServer server_;
+    PeerHub *hub_;
+    const bool incomingEndpoint_;
+    bool listening_ = false;
+    Failure failure_ = Failure::None;
+    std::function<NearlineDeviceLock::State()> lockState_;
     QPointer<QSslSocket> socket_;
     QTimer watchdog_;
     QByteArray pending_, peerPin_, ownPin_;

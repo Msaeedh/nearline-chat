@@ -31,6 +31,7 @@ class DeviceCompanion final : public QObject {
     Q_PROPERTY(QString storageLocation READ storageLocation NOTIFY changed)
     Q_PROPERTY(bool storageBusy READ storageBusy NOTIFY changed)
     Q_PROPERTY(bool storageCanGoBack READ storageCanGoBack NOTIFY changed)
+    Q_PROPERTY(bool storageVolumeList READ storageVolumeList NOTIFY changed)
     Q_PROPERTY(bool storageComparisonAvailable READ storageComparisonAvailable NOTIFY changed)
     Q_PROPERTY(QVariantList storageComparisonRows READ storageComparisonRows NOTIFY storageComparisonChanged)
     Q_PROPERTY(QString storageComparisonState READ storageComparisonState NOTIFY storageComparisonChanged)
@@ -58,7 +59,7 @@ public:
     bool storageBusy() const { return !storageAction_.isEmpty(); }
     bool storageCanGoBack() const { return storageCanGoBack_; }
     Q_INVOKABLE bool requestStorage(const QString &id);
-    Q_INVOKABLE void approveStorageFolder(const QUrl &folder);
+    bool storageVolumeList() const { return storageVolumeList_; }
     Q_INVOKABLE void storageRefresh();
     Q_INVOKABLE void storageEnter(const QString &name);
     Q_INVOKABLE void storageBack();
@@ -67,14 +68,14 @@ public:
     Q_INVOKABLE void storageCreateFolder(const QString &name);
     Q_INVOKABLE void storageRemove(const QString &name);
     bool storageComparisonAvailable() const {
-        return state_ == "storageBrowsing" && !storageBusy() && storageListingReady_;
+        return state_ == "storageBrowsing" && !storageBusy() && storageListingReady_ && !storageVolumeList_;
     }
     QVariantList storageComparisonRows() const { return storageComparisonRows_; }
     QString storageComparisonState() const { return storageComparisonState_; }
     Q_INVOKABLE void pickAndroidStorageComparisonFolder();
     Q_INVOKABLE void compareStorageFolder(const QUrl &folder);
     Q_INVOKABLE void clearStorageComparison();
-    bool listening() const { return wire_.port() != 0; }
+    bool listening() const { return wire_.listening(); }
     QString state() const { return state_; }
     QString message() const { return message_; }
     QVariantList devices() const;
@@ -129,7 +130,7 @@ private:
     void receive(quint32 cap, const QJsonObject &args);
     void tick();
     void audioTick();
-    void beginStorageHost(const QString &folder, qint64 android);
+    void beginStorageHost(qint64 android = 0);
     void serveStorage(const QJsonObject &request);
     void receiveStorage(const QJsonObject &response);
     bool sendStorage(const QString &action, const QJsonObject &args = {});
@@ -169,7 +170,7 @@ private:
     std::shared_ptr<LinkedStorageHost> storageHost_;
     quint64 storageEpoch_ = 0;
     qint64 storageAndroidSession_ = 0, storageRemaining_ = 0;
-    bool storageServing_ = false, storageCanGoBack_ = false;
+    bool storageServing_ = false, storageCanGoBack_ = false, storageVolumeList_ = true;
     QString storageLocation_, storageAction_, storageDestination_;
     QVariantList storageRows_;
     bool storageListingPartial_ = false, storageListingReady_ = false, storageCompareAndroidPending_ = false;

@@ -78,60 +78,6 @@ int main(int argc, char **argv) {
         QTimer::singleShot(11000, &app, [&] { app.exit(20); });
         return app.exec();
     }
-    if (args[3] == "lock") {
-        using LockState = NearlineDeviceLock::State;
-        using namespace NearlineDeviceLock;
-        const auto peerPin = QByteArray::fromHex(fileRead(other + ".pin"));
-        if (pairing.verifiedPeer(peerPin) != QString::fromLatin1(fileRead(other + ".id"))) return 21;
-        if (visibleState(LockState::Unlocked, 11999, true) != LockState::Unlocked
-                || visibleState(LockState::Unlocked, 12000, true) != LockState::Unknown
-                || visibleState(LockState::Unlocked, 0, false) != LockState::Unknown
-                || canRequest(LockState::Unknown, true) || canRequest(LockState::Locked, true)
-                || canRequest(LockState::Unlocked, false) || !canRequest(LockState::Unlocked, true)
-                || decode(3) || decode(-1)) return 22;
-        DeviceSessionWire wire(&pairing);
-        const LockState states[] = {LockState::Unknown, LockState::Unlocked, LockState::Locked};
-        int count = 0;
-        bool inFlight = false, didReply = false;
-        QObject::connect(&wire, &DeviceSessionWire::incomingOffer, &app, [&] { app.exit(23); });
-        QObject::connect(&wire, &DeviceSessionWire::sessionStarted, &app, [&] { app.exit(24); });
-        QObject::connect(&wire, &DeviceSessionWire::lockProbeRequested, &app, [&] {
-            if (!phone || count >= 3 || !wire.sendLockState(states[count++])) app.exit(25);
-        });
-        QObject::connect(&wire, &DeviceSessionWire::lockStateReceived, &app, [&](LockState state) {
-            if (phone || count >= 3 || state != states[count]
-                    || wire.peerFingerprint() != peerPin) { app.exit(26); return; }
-            ++count;
-            didReply = true;
-        });
-        QObject::connect(&wire, &DeviceSessionWire::lockProbeFinished, &app, [&] {
-            if (phone || !inFlight || !didReply) { app.exit(27); return; }
-            inFlight = didReply = false;
-            if (count == 3) {
-                if (!fileWrite("lock-ready", "ok")) { app.exit(28); return; }
-                app.exit(0);
-            }
-        });
-        if (phone && (!wire.listenForOffers() || !fileWrite("lock-port", QByteArray::number(wire.port()))))
-            return 29;
-        QTimer poll;
-        poll.setInterval(75);
-        QObject::connect(&poll, &QTimer::timeout, &app, [&] {
-            if (phone) {
-                if (fileRead("lock-ready") == "ok") app.exit(count == 3 ? 0 : 30);
-            } else if (count < 3 && !inFlight) {
-                const auto port = fileRead("lock-port").toInt();
-                if (port <= 0) return;
-                const QHostAddress address(QHostAddress::LocalHost);
-                if (wire.probeLockState(address, quint16(port), QByteArray(32, 'x'))
-                    || !wire.probeLockState(address, quint16(port), peerPin)) { app.exit(31); return; }
-                inFlight = true;
-            }
-        });
-        poll.start();
-        QTimer::singleShot(10000, &app, [&] { app.exit(32); });
-        return app.exec();
-    }
     if (args[3] == "reload") {
         const auto pin = QByteArray::fromHex(fileRead(other + ".pin"));
         const auto otherId = QString::fromLatin1(fileRead(other + ".id"));
@@ -142,6 +88,57 @@ int main(int argc, char **argv) {
         pairing.setRoutes(hub.offlinePairingRoutes());
     });
     hub.setActive(true);
+    using Caps = NearlineDeviceSession::Policy;
+    using LockState = NearlineDeviceLock::State;
+    using Failure = DeviceSessionWire::Failure;
+    DeviceSessionWire session(&pairing, &hub, true), probe(&pairing, &hub);
+    session.setLockStateProvider([] { return LockState::Unlocked; });
+    bool sessionTest = false, startedOffer = false, localApproved = false, gotLock = false;
+    bool gotList = false, storageStopped = false, startedDecline = false, receivedDecline = false;
+    int inboundOfferCount = 0;
+    QObject::connect(&session, &DeviceSessionWire::incomingOffer, &app, [&](const QString &id, quint32 caps) {
+        const auto otherId = QString::fromLatin1(fileRead(other + ".id"));
+        ++inboundOfferCount;
+        if (!phone || id != otherId) { app.exit(35); return; }
+        if (inboundOfferCount == 1) {
+            if (caps != Caps::Storage || !fileWrite("storage-offered", "ok")) app.exit(36);
+            // Do not approve until the separate passive lock state round trip succeeds.
+        } else if (inboundOfferCount == 2 && caps == Caps::Pointer) {
+            session.endVoluntarily();
+        } else app.exit(37);
+    });
+    QObject::connect(&probe, &DeviceSessionWire::lockStateReceived, &app, [&](LockState state) {
+        if (phone || localApproved || state != LockState::Unlocked || gotLock) { app.exit(38); return; }
+        gotLock = true;
+    });
+    QObject::connect(&probe, &DeviceSessionWire::lockProbeFinished, &app, [&] {
+        if (!gotLock || !fileWrite("probe-confirmed", "ok")) app.exit(39);
+    });
+    QObject::connect(&session, &DeviceSessionWire::sessionStarted, &app, [&](quint32 caps, bool producing) {
+        if (caps != Caps::Storage || producing != phone || fileRead("probe-confirmed") != "ok") {
+            app.exit(40); return;
+        }
+        localApproved = true;
+        if (!phone && !session.sendStorageRequest({{"operation", "test-list"}})) app.exit(41);
+    });
+    QObject::connect(&session, &DeviceSessionWire::storageRequestReceived, &app, [&](const QJsonObject &request) {
+        if (!phone || !localApproved || request["operation"].toString() != "test-list"
+                || !session.sendStorageReply({{"operation", "test-list-result"}})) app.exit(42);
+    });
+    QObject::connect(&session, &DeviceSessionWire::storageReplyReceived, &app, [&](const QJsonObject &reply) {
+        if (phone || !localApproved || reply["operation"].toString() != "test-list-result") { app.exit(43); return; }
+        gotList = true;
+        session.endVoluntarily();
+    });
+    QObject::connect(&session, &DeviceSessionWire::sessionStopped, &app, [&] {
+        if (startedDecline && !phone) {
+            receivedDecline = session.failure() == Failure::Declined;
+            if (!receivedDecline || !fileWrite("decline-seen", "ok")) app.exit(44);
+        } else if (!storageStopped) {
+            if ((!phone && !gotList) || session.failure() != Failure::None) { app.exit(45); return; }
+            storageStopped = true;
+        }
+    });
     bool began = false, didType = false, didCancel = false;
     QTimer tick;
     tick.setInterval(50);
@@ -176,8 +173,33 @@ int main(int argc, char **argv) {
             didType = true;
             if (!pairing.confirm(code)) { app.exit(11); return; }
         }
-        if (pairing.state() == "paired") {
-            app.exit(!cancel && pairing.verifiedPeer(otherPin) == otherId && pairing.devices().size() == 1 ? 0 : 12);
+        if (pairing.state() == "paired" && !sessionTest) {
+            if (cancel || pairing.verifiedPeer(otherPin) != otherId || pairing.devices().size() != 1
+                    || !session.listenForOffers()) { app.exit(12); return; }
+            sessionTest = true;
+            return;
+        }
+        if (sessionTest) {
+            if (phone) {
+                if (!localApproved && fileRead("probe-confirmed") == "ok" && !session.approveLocally(Caps::Storage)) {
+                    app.exit(47); return;
+                }
+                if (fileRead("decline-seen") == "ok") app.exit(storageStopped && inboundOfferCount == 2 ? 0 : 48);
+            } else {
+                if (!startedOffer && !hub.deviceSessionRoutes().isEmpty()) {
+                    if (probe.probeLockState(otherId, QByteArray(32, 'x')) || probe.failure() != Failure::Identity
+                        || !session.connectToDevice(otherId, otherPin, Caps::Storage)) { app.exit(49); return; }
+                    startedOffer = true;
+                }
+                if (!gotLock && fileRead("storage-offered") == "ok" && fileRead("probe-sent") != "ok") {
+                    if (!probe.probeLockState(otherId, otherPin) || !fileWrite("probe-sent", "ok")) { app.exit(50); return; }
+                }
+                if (storageStopped && !startedDecline) {
+                    if (!session.connectToDevice(otherId, otherPin, Caps::Pointer)) { app.exit(51); return; }
+                    startedDecline = true;
+                }
+                if (receivedDecline && fileRead("decline-seen") == "ok") app.exit(0);
+            }
             return;
         }
         if (!phone && cancel && didType && pairing.state() == "idle") {

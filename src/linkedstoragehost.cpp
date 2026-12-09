@@ -42,10 +42,10 @@ QByteArray takeBytes(const QJniObject &result, int cap) {
 #endif
 }
 struct LinkedStorageHost::State {
-    struct Entry { QString handle; bool directory; qint64 size; };
+    struct Entry { QString handle; bool directory = false; qint64 size = -1; };
     QMap<QString, Entry> entries;
     QStringList path, handles;
-    QString file, pendingUploadHandle;
+    QString file;
     QByteArray pendingRead;
     qint64 offset = 0, length = 0, android = 0;
     bool active = false;
@@ -54,20 +54,24 @@ struct LinkedStorageHost::State {
     nearline::WindowsLinkedStorage store;
 #endif
     QString relative(const QString &name = {}) const {
-        return name.isEmpty() ? path.join(u'/') : (path + QStringList{name}).join(u'/');
+        const auto withinVolume = path.mid(1);
+        return name.isEmpty() ? withinVolume.join(u'/') : (withinVolume + QStringList{name}).join(u'/');
     }
     QString directoryHandle() const { return handles.isEmpty() ? QStringLiteral("root") : handles.last(); }
 };
 
 LinkedStorageHost::LinkedStorageHost() : d(std::make_unique<State>()) {}
 LinkedStorageHost::~LinkedStorageHost() { stop(); }
-bool LinkedStorageHost::begin(const QString &windowsPath, qint64 androidSession) {
+bool LinkedStorageHost::begin(qint64 androidSession) {
     stop();
 #ifdef Q_OS_WIN
-    d->active = d->store.start(windowsPath.toUtf8().toStdString());
+    Q_UNUSED(androidSession);
+    d->active = !nearline::WindowsLinkedStorage::localVolumes().empty();
 #elif defined(Q_OS_ANDROID)
     d->android = androidSession;
     d->active = androidSession > 0 && QJniObject::callStaticMethod<jint>(api, "state", "(J)I", jlong(androidSession)) == 2;
+#else
+    Q_UNUSED(androidSession);
 #endif
     return d->active;
 }
@@ -76,14 +80,10 @@ void LinkedStorageHost::stop() {
 #ifdef Q_OS_WIN
     d->store.stop();
 #elif defined(Q_OS_ANDROID)
-    if (d->android && d->mode == State::Writing && !d->pendingUploadHandle.isEmpty()) {
-        (void)QJniObject::callStaticMethod<jboolean>(api, "endTransfer", "(J)Z", jlong(d->android));
-        (void)jb("delete", "(JLjava/lang/String;)Z", jlong(d->android), d->pendingUploadHandle);
-    }
     if (d->android) QJniObject::callStaticMethod<void>(api, "revoke", "(J)V", jlong(d->android));
 #endif
     d->entries.clear(); d->path.clear(); d->handles.clear(); d->file.clear();
-    d->pendingUploadHandle.clear(); d->pendingRead.clear(); d->mode = State::Idle;
+    d->pendingRead.clear(); d->mode = State::Idle;
     d->offset = d->length = d->android = 0; d->active = false;
 }
 
@@ -96,7 +96,7 @@ QJsonObject LinkedStorageHost::command(const QJsonObject &request) {
         const auto previousPath = d->path;
         const auto previousHandles = d->handles;
         if (action == "enter") {
-            if (!safeName(name) || !d->entries.contains(name) || !d->entries.value(name).directory || d->path.size() >= 12)
+            if (!safeName(name) || !d->entries.contains(name) || !d->entries.value(name).directory || d->path.size() >= 24)
                 return failed;
             d->path.append(name);
             d->handles.append(d->entries.value(name).handle);
@@ -108,13 +108,27 @@ QJsonObject LinkedStorageHost::command(const QJsonObject &request) {
         bool success = false;
         bool truncated = false;
 #ifdef Q_OS_WIN
-        std::vector<nearline::WindowsLinkedStorage::Entry> entries;
-        success = d->store.list(d->relative().toUtf8().toStdString(), entries);
-        for (const auto &row : entries) {
-            const auto leaf = QString::fromUtf8(row.name.data(), qsizetype(row.name.size()));
-            if (!safeName(leaf)) continue;
-            if (listed.size() >= 120) { truncated = true; break; }
-            listed.insert(leaf, {leaf, row.directory, qint64(row.size)});
+        if (d->path.isEmpty()) {
+            d->store.stop();
+            for (const auto letter : nearline::WindowsLinkedStorage::localVolumes()) {
+                const auto volume = QString(QChar::fromLatin1(letter));
+                listed.insert(QStringLiteral("Drive ") + volume, {volume, true, -1});
+            }
+            success = true;
+        } else {
+            const auto enteredVolume = previousPath.isEmpty();
+            const auto root = d->handles.constFirst();
+            if (!enteredVolume || (root.size() == 1 && d->store.startVolume(root.at(0).toLatin1()))) {
+                std::vector<nearline::WindowsLinkedStorage::Entry> entries;
+                success = d->store.list(d->relative().toUtf8().toStdString(), entries);
+                for (const auto &row : entries) {
+                    const auto leaf = QString::fromUtf8(row.name.data(), qsizetype(row.name.size()));
+                    if (!safeName(leaf)) continue;
+                    if (listed.size() >= 120) { truncated = true; break; }
+                    listed.insert(leaf, {leaf, row.directory, qint64(row.size)});
+                }
+            }
+            if (!success && enteredVolume) d->store.stop();
         }
 #elif defined(Q_OS_ANDROID)
         const auto parent = jt(d->directoryHandle());
@@ -144,11 +158,11 @@ QJsonObject LinkedStorageHost::command(const QJsonObject &request) {
         for (auto it = listed.cbegin(); it != listed.cend(); ++it)
             rows.append(QJsonObject{{"name", it.key()}, {"directory", it->directory}, {"size", double(it->size)}});
         return {{"ok", true}, {"rows", rows}, {"location", QStringLiteral("/") + d->path.join(u'/')},
-                {"back", !d->path.isEmpty()}, {"truncated", truncated}};
+                {"back", !d->path.isEmpty()}, {"truncated", truncated}, {"volumes", d->path.isEmpty()}};
     }
 
     if (action == "mkdir" || action == "remove" || action == "read-open" || action == "write-open") {
-        if (d->mode != State::Idle || !safeName(name)) return failed;
+        if (d->mode != State::Idle || d->path.isEmpty() || !safeName(name)) return failed;
         const bool exists = d->entries.contains(name);
         const auto entry = d->entries.value(name);
         if (action == "mkdir" || action == "write-open") {
@@ -166,7 +180,7 @@ QJsonObject LinkedStorageHost::command(const QJsonObject &request) {
 #elif defined(Q_OS_ANDROID)
         const auto id = jlong(d->android);
         if (action == "remove")
-            return !entry.directory && jb("delete", "(JLjava/lang/String;)Z", id, entry.handle) ? ok : failed;
+            return jb("delete", "(JLjava/lang/String;)Z", id, entry.handle) ? ok : failed;
         if (action == "mkdir" || action == "write-open") {
             const auto parent = jt(d->directoryHandle()), leaf = jt(name);
             const auto created = QJniObject::callStaticObjectMethod(api, "create",
@@ -174,13 +188,9 @@ QJsonObject LinkedStorageHost::command(const QJsonObject &request) {
                 id, parent.object<jstring>(), leaf.object<jstring>(), jboolean(action == "mkdir"));
             if (!created.isValid()) return failed;
             if (action == "mkdir") return ok;
-            const auto handle = created.toString();
             if (!QJniObject::callStaticMethod<jboolean>(api, "openTransfer", "(JLjava/lang/String;Z)Z",
-                                                           id, created.object<jstring>(), JNI_TRUE)) {
-                (void)jb("delete", "(JLjava/lang/String;)Z", id, handle);
+                                                           id, created.object<jstring>(), JNI_TRUE))
                 return failed;
-            }
-            d->pendingUploadHandle = handle;
         } else {
             const auto handle = jt(entry.handle);
             if (!QJniObject::callStaticMethod<jboolean>(api, "openTransfer", "(JLjava/lang/String;Z)Z",
@@ -251,8 +261,7 @@ QJsonObject LinkedStorageHost::command(const QJsonObject &request) {
 #elif defined(Q_OS_ANDROID)
         if (!QJniObject::callStaticMethod<jboolean>(api, "endTransfer", "(J)Z", jlong(d->android))) return failed;
 #endif
-        d->pendingUploadHandle.clear();
-        d->mode = State::Idle;
+            d->mode = State::Idle;
         return ok;
     }
     return failed;

@@ -152,7 +152,7 @@ ApplicationWindow {
     readonly property bool canGoBack: !nameSheet.opened && !settings.opened && !inviteSheet.opened
         && !noticeSheet.opened && !leaveRoomSheet.opened && !deleteChatSheet.opened
         && !peerProfileSheet.opened && !roomQrScanner.opened && !helpAbout.opened && !mainNavigation.visible
-        && (internetMode || mobileConversation || selected)
+        && (deviceConnections.opened || internetMode || mobileConversation || selected)
     onOpenRoomIdChanged: rooms.setViewedRoom(internetMode ? openRoomId : "")
     onActiveRoomChanged: {
         if (openRoomId.length && (!activeRoom || activeRoom.id !== openRoomId))
@@ -260,7 +260,7 @@ ApplicationWindow {
         && !peerProfileSheet.opened && !inviteSheet.opened && !localFiles.opened
         && !helpAbout.opened && !nameSheet.opened && !leaveRoomSheet.opened && !deleteChatSheet.opened
         && !conversationFiles.opened && !incomingShare.opened && !savePayload && !accountSheet.opened
-        && !roomQrScanner.opened && !mainNavigation.opened
+        && !roomQrScanner.opened && !mainNavigation.opened && !deviceConnections.opened
         && !directSelection.confirming && !(roomWorkspace.messageSelection && roomWorkspace.messageSelection.confirming)
     readonly property bool directFileDropTarget: !handheld && selected && !roomWorkspaceVisible
         && messageViewingAllowed && !messageReaction.opened && !saveFileDialog.visible && !filePickFor
@@ -438,6 +438,10 @@ ApplicationWindow {
     }
     function goBack() {
         if (!canGoBack) return false
+        if (deviceConnections.opened) {
+            deviceConnections.back()
+            return true
+        }
         if (internetDirect) {
             leaveConversation()
             return true
@@ -974,7 +978,8 @@ ApplicationWindow {
 
     Item {
         id: appShell
-        enabled: !win.needsProfile
+        visible: !deviceConnections.opened
+        enabled: !win.needsProfile && !deviceConnections.opened
         anchors.fill: parent
         anchors.leftMargin: win.compact ? 0 : 14
         anchors.rightMargin: win.compact ? 0 : 14
@@ -3051,6 +3056,7 @@ ApplicationWindow {
                         onClicked: { mainNavigation.close(); win.openLocalDownloads() }
                     }
                     DrawerAction {
+                        objectName: "drawerDeviceConnectionsButton"
                         visible: deviceCompanion.supported
                         text: qsTr("Device Connections")
                         onClicked: { mainNavigation.close(); deviceConnections.open() }
@@ -3085,18 +3091,27 @@ ApplicationWindow {
         devices: win.ownNearbyDevices
         candidates: win.sortedNearby.filter(peer => peer.online && peer.name === lanMesh.displayName)
             .map(peer => ({id: peer.id, name: peer.name, device_type: peer.deviceType === "mobile" ? "phone" : "pc", online: peer.online}))
-        onControlsRequested: function(peerId) { deviceConnections.open() }
+        onControlsRequested: function(peerId) { deviceConnections.open(peerId) }
         onChatRequested: function(peerId) { win.enterNearby(peerId) }
     }
     Connections {
         target: deviceCompanion
         function onChanged() {
-            if (deviceCompanion.state === "offer" && !deviceConnections.opened)
+            if (deviceCompanion.state === "offer" && !deviceConnections.opened) {
+                if (mainNavigation.visible) mainNavigation.close()
                 deviceConnections.open()
+            }
         }
     }
     PrivateTasks { id: privateTasks; appWindow: win; taskStore: privateTaskStore }
-    DeviceConnections { id: deviceConnections; app: win; bridge: deviceCompanion }
+    DeviceConnections {
+        id: deviceConnections
+        anchors.fill: parent
+        anchors.bottomMargin: win.keyboardLift
+        app: win
+        bridge: deviceCompanion
+        onPairRequested: { deviceConnections.close(); localPairingSheet.open() }
+    }
     SettingsSheet {
         id: settings
         appWindow: win
@@ -3586,7 +3601,7 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Esc"
-        enabled: win.compact && win.canGoBack
+        enabled: (win.compact || deviceConnections.opened) && win.canGoBack
         onActivated: win.goBack()
     }
     Shortcut {

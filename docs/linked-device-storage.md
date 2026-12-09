@@ -1,0 +1,16 @@
+# Browse a linked device’s storage
+
+Pair both devices in Nearline and keep them on the same local network. In **Device Connections**, select the device and request **Browse device storage**. On the device sharing its files, confirm **Allow read/write storage access**. This gives that linked device both read and write access to the eligible local volumes for that session; you no longer approve one folder at a time.
+
+- **Android 11 and newer:** If prompted, switch on Nearline’s all-files access in Android Settings and return to Nearline. This Android permission is for local shared storage, including accessible mounted cards, not the phone’s entire OS. App-private data, other apps’ restricted `Android/data` and `Android/obb` paths, and protected paths are excluded. You can turn the OS permission off in Settings; Nearline still asks before each new remote session.
+- **Windows:** Run Nearline normally, not as administrator. The browser lists eligible physical local drive letters only, not mapped shares, UNC paths, aliases or junctions. System and protected entries are excluded. Your Windows account permissions still apply, so a drive or folder can be visible even when Windows does not permit writing to it.
+- Select a volume, then browse, upload a new file, make a folder, download, or delete an item you can access. Delete removes an item from the owner’s device and asks the browser for confirmation; nonempty directories are not removed. Uploads do not overwrite existing files. Downloads you explicitly save are retained on the receiving device. Transfers remain limited to 64 MiB per file and the browser shows up to 120 entries per folder in this preview.
+- **Compare folders** still compares one real directory at a time by name, type, and size. Equal sizes do not prove equal contents.
+- **Stop device session** revokes the Nearline session. Losing the connection, losing permission, locking the sharing device, or reaching the session limit also ends access. The browser clears its live listing and comparison; it does not save a copy of the other device’s storage index.
+
+## Physical-device acceptance checks
+
+1. On Android 11+, deny all-files permission on the first attempt and confirm no lists open. Try again, grant it, and verify internal storage and any mounted removable volume appear without a folder picker. Confirm other apps’ private and restricted directories are absent or inaccessible.
+2. On unelevated Windows, verify a local drive opens and a mapped drive or junction cannot be opened through Nearline. Confirm normal read/write access in a disposable local folder but no access beyond the OS token.
+3. From each platform, create a folder, upload a new file, download it and verify its contents, and delete an empty directory. Attempt to upload over an existing file and confirm the original stays intact. Compare a folder without writing.
+4. Lock the owner device or stop the session during an upload. Confirm the browser clears on the other device and a new access attempt requires local approval. Confirm that completed explicit downloads remain available. On Android, a partial new upload may remain if permission was removed or the volume ejected before the app could clean it up.

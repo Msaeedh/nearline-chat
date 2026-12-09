@@ -17,7 +17,14 @@ int main(int argc, char **argv)
     auto *files = win->findChild<QObject *>("linkedStorageList");
     auto *compared = win->findChild<QObject *>("linkedFolderComparisonList");
     auto *compareButton = win->findChild<QObject *>("compareLinkedFolderButton");
-    REQUIRE(files && compared && compareButton);
+    auto *uploadButton = win->findChild<QObject *>("linkedStorageUpload");
+    auto *mkdirButton = win->findChild<QObject *>("linkedStorageNewFolder");
+    REQUIRE(files && compared && compareButton && uploadButton && mkdirButton);
+    REQUIRE(win->setProperty("volumeList", true));
+    REQUIRE(!uploadButton->property("enabled").toBool() && !mkdirButton->property("enabled").toBool()
+            && !compareButton->property("enabled").toBool());
+    REQUIRE(win->setProperty("volumeList", false));
+    REQUIRE(uploadButton->property("enabled").toBool() && mkdirButton->property("enabled").toBool());
     REQUIRE(files->property("count").toInt() == 1 && compared->property("count").toInt() == 0);
     REQUIRE(compareButton->property("enabled").toBool());
     REQUIRE(win->setProperty("compareState", "working"));
@@ -29,6 +36,7 @@ int main(int argc, char **argv)
     REQUIRE(win->setProperty("sessionActive", false));
     QCoreApplication::processEvents();
     REQUIRE(win->property("clearCount").toInt() == clears + 1);
-    REQUIRE(win->property("compareState").toString().isEmpty() && compared->property("count").toInt() == 0);
+    REQUIRE(win->property("compareState").toString().isEmpty() && compared->property("count").toInt() == 0
+            && files->property("count").toInt() == 0);
     return 0;
 }

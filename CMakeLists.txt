@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(NearlineChat VERSION 1.6.3 LANGUAGES CXX)
+project(NearlineChat VERSION 1.6.4 LANGUAGES CXX)
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network Multimedia QuickDialogs2)
 qt_standard_project_setup(REQUIRES 6.8)
@@ -108,6 +108,18 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
     add_test(NAME nearline-qml-linked-storage-browser COMMAND NearlineLinkedStorageBrowserQmlTest)
     set_tests_properties(nearline-qml-linked-storage-browser PROPERTIES TIMEOUT 20
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
+
+    if(WIN32)
+        add_executable(NearlineWindowsLinkedStorageTest tests/linkedstorage_windows_test.cpp
+            src/linkedstorage_windows.cpp src/linkedstoragehost.cpp)
+        target_include_directories(NearlineWindowsLinkedStorageTest PRIVATE src)
+        target_link_libraries(NearlineWindowsLinkedStorageTest PRIVATE Qt6::Core Ole32 Advapi32)
+        if(MSVC)
+            target_compile_options(NearlineWindowsLinkedStorageTest PRIVATE /utf-8)
+        endif()
+        add_test(NAME nearline-windows-linked-storage COMMAND NearlineWindowsLinkedStorageTest)
+        set_tests_properties(nearline-windows-linked-storage PROPERTIES TIMEOUT 20 SKIP_RETURN_CODE 77)
+    endif()
 
     add_executable(NearlinePhoneTouchpadTest tests/phone_touchpad_test.cpp)
     target_link_libraries(NearlinePhoneTouchpadTest PRIVATE Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2)

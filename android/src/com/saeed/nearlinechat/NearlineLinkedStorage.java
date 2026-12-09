@@ -3,24 +3,28 @@ package com.saeed.nearlinechat;
 import android.app.Activity;
 import android.app.KeyguardManager;
 import android.content.BroadcastReceiver;
-import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
-import android.os.CancellationSignal;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
-import android.provider.DocumentsContract;
-import android.provider.DocumentsContract.Document;
-import java.io.Closeable;
-import java.io.InputStream;
-import java.io.OutputStream;
+import android.os.storage.StorageManager;
+import android.os.storage.StorageVolume;
+import android.provider.Settings;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
+import java.io.File;
+import java.io.FileDescriptor;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -28,93 +32,58 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * Session-only, picker-approved Storage Access Framework tree. No cached
- * directory data, raw paths, persisted grants, or networking. Integrators must
- * authenticate the linked peer, obtain local approval and revoke on disconnect.
+ * Session-only access to mounted Android shared storage under the OS all-files grant.
+ * No disk cache or permissions for app-private paths. The caller must authenticate
+ * the paired device and obtain local consent before creating a session.
  */
 public final class NearlineLinkedStorage {
     private static final int FIRST = 0x7800, LAST = 0x7fff;
-    private static final int HANDLE_LIMIT = 2048, PAGE_LIMIT = 200, CHUNK = 64 * 1024;
-    private static final int GRANT = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
-    private static final long APPROVAL_MS = 60_000L, ACCESS_MS = 10 * 60_000L;
+    private static final int PAGE_LIMIT = 200, CHUNK = 64 * 1024;
+    private static final long APPROVAL_MS = 54_000L, ACCESS_MS = 10 * 60_000L;
     private static final Object LOCK = new Object();
     private static int nextCode = FIRST;
     private static long highest, pending, pendingUntil;
     private static int pendingCode;
     private static Scope active;
-    private static boolean cleaning;
+
+    private static final class Node {
+        final File root, file;
+        final boolean volume;
+        Node(File root, File file, boolean volume) { this.root = root; this.file = file; this.volume = volume; }
+    }
+
+    private static final class Stream {
+        final FileDescriptor fd;
+        final Node node;
+        final StructStat identity;
+        final boolean upload;
+        Stream(FileDescriptor fd, Node node, StructStat identity, boolean upload) {
+            this.fd = fd; this.node = node; this.identity = identity; this.upload = upload;
+        }
+    }
 
     private static final class Scope {
         final long id;
         final Context context;
-        final Uri tree;
         final long expiry = now() + ACCESS_MS;
-        final HashMap<String, Uri> handles = new HashMap<>();
-        final CancellationSignal cancel = new CancellationSignal();
+        final HashMap<String, Node> handles = new HashMap<>();
         final BroadcastReceiver screenOff = new BroadcastReceiver() {
             @Override public void onReceive(Context ignored, Intent intent) {
                 if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) revoke(id);
             }
         };
-        boolean registered, busy;
-        Closeable transfer;
-        Scope(long id, Context context, Uri tree) {
-            this.id = id; this.context = context.getApplicationContext(); this.tree = tree;
-            handles.put("root", DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree)));
-        }
+        boolean busy;
+        Stream transfer;
+        Scope(long id, Context context) { this.id = id; this.context = context.getApplicationContext(); }
     }
 
     private NearlineLinkedStorage() {}
     private static long now() { return SystemClock.elapsedRealtime(); }
 
-    /** Main thread only, directly following local permission for a verified current session. */
-    public static boolean request(Activity activity, long session) {
-        if (Looper.myLooper() != Looper.getMainLooper() || !activity.hasWindowFocus()
-                || activity.isFinishing() || !unlocked(activity)) return false;
-        final int code;
-        synchronized (LOCK) {
-            if (pending != 0 && now() >= pendingUntil) pending = 0;
-            if (active != null || cleaning || pending != 0 || session <= highest || nextCode > LAST) return false;
-            pending = highest = session;
-            pendingUntil = now() + APPROVAL_MS;
-            pendingCode = code = nextCode++;
-        }
-        try {
-            activity.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-                .addFlags(GRANT | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION), code);
-            return true;
-        } catch (RuntimeException unavailable) {
-            revoke(session);
-            return false;
-        }
-    }
+    public static boolean supported() { return Build.VERSION.SDK_INT >= Build.VERSION_CODES.R; }
 
-    /** Route this before generic Activity result handlers. No persisted URI permission is taken. */
-    public static boolean handleResult(Activity activity, int code, int result, Intent data) {
-        if (code < FIRST || code > LAST) return false;
-        synchronized (LOCK) {
-            if (pending == 0 || pendingCode != code) return true;
-            final long session = pending;
-            pending = 0;
-            if (now() >= pendingUntil || result != Activity.RESULT_OK || data == null || !unlocked(activity))
-                return true;
-            Uri tree = data.getData();
-            if ((data.getFlags() & GRANT) != GRANT || tree == null || !"content".equals(tree.getScheme())
-                    || !DocumentsContract.isTreeUri(tree)) return true;
-            try {
-                Scope scope = new Scope(session, activity, tree);
-                IntentFilter screenOff = new IntentFilter(Intent.ACTION_SCREEN_OFF);
-                if (Build.VERSION.SDK_INT >= 33)
-                    scope.context.registerReceiver(scope.screenOff, screenOff, Context.RECEIVER_NOT_EXPORTED);
-                else scope.context.registerReceiver(scope.screenOff, screenOff);
-                scope.registered = true;
-                active = scope;
-                new Handler(Looper.getMainLooper()).postDelayed(() -> revoke(session), ACCESS_MS);
-            } catch (RuntimeException denied) {
-                active = null;
-            }
-        }
-        return true;
+    private static boolean granted() {
+        return supported() && Environment.isExternalStorageManager();
     }
 
     private static boolean unlocked(Context context) {
@@ -124,9 +93,69 @@ public final class NearlineLinkedStorage {
             && !keyguard.isKeyguardLocked() && !keyguard.isDeviceLocked();
     }
 
-    /** 0 absent/ended; 1 waiting for picker; 2 approved. Poll from a session watchdog. */
+    private static boolean activateLocked(long session, Context context) {
+        if (active != null || !granted() || !unlocked(context)) return false;
+        try {
+            Scope scope = new Scope(session, context);
+            IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+            if (Build.VERSION.SDK_INT >= 33)
+                scope.context.registerReceiver(scope.screenOff, filter, Context.RECEIVER_NOT_EXPORTED);
+            else scope.context.registerReceiver(scope.screenOff, filter);
+            active = scope;
+            new Handler(Looper.getMainLooper()).postDelayed(() -> revoke(session), ACCESS_MS);
+            return true;
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    /** Called on the Android UI thread only after the owner has approved the peer's request. */
+    public static boolean request(Activity activity, long session) {
+        if (!supported() || Looper.myLooper() != Looper.getMainLooper() || !activity.hasWindowFocus()
+                || activity.isFinishing() || !unlocked(activity)) return false;
+        final int code;
+        synchronized (LOCK) {
+            if (pending != 0 && now() >= pendingUntil) pending = 0;
+            if (active != null || pending != 0 || session <= highest) return false;
+            highest = session;
+            if (granted()) return activateLocked(session, activity);
+            if (nextCode > LAST) return false;
+            pending = session;
+            pendingUntil = now() + APPROVAL_MS;
+            pendingCode = code = nextCode++;
+        }
+        try {
+            Intent settings = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.fromParts("package", activity.getPackageName(), null));
+            activity.startActivityForResult(settings, code);
+            return true;
+        } catch (RuntimeException unavailable) {
+            // Some Android builds provide only the list of apps with all-files access.
+            try {
+                activity.startActivityForResult(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION), code);
+                return true;
+            } catch (RuntimeException noSettings) {
+                revoke(session);
+                return false;
+            }
+        }
+    }
+
+    /** Android returns an unspecified result code; check the actual OS permission. */
+    public static boolean handleResult(Activity activity, int code, int result, Intent data) {
+        if (code < FIRST || code > LAST) return false;
+        synchronized (LOCK) {
+            if (pending == 0 || pendingCode != code) return true;
+            final long session = pending;
+            pending = 0;
+            if (now() < pendingUntil) activateLocked(session, activity);
+        }
+        return true;
+    }
+
+    /** 0 absent/ended; 1 waiting for Settings; 2 approved. */
     public static int state(long session) {
-        Scope scope;
+        final Scope scope;
         synchronized (LOCK) {
             if (pending == session && session > 0) {
                 if (now() < pendingUntil) return 1;
@@ -135,38 +164,43 @@ public final class NearlineLinkedStorage {
             scope = active;
         }
         if (scope == null || scope.id != session) return 0;
-        if (!unlocked(scope.context) || now() >= scope.expiry) { revoke(session); return 0; }
+        if (!granted() || !unlocked(scope.context) || now() >= scope.expiry) { revoke(session); return 0; }
         synchronized (LOCK) { return active == scope ? 2 : 0; }
     }
 
-    /** Invalidates handles before asking the OS to cancel or close in-flight I/O. */
     public static void revoke(long session) {
         final Scope scope;
-        final Closeable transfer;
+        final Stream stream;
         synchronized (LOCK) {
             if (pending == session) pending = 0;
             if (active == null || active.id != session) return;
             scope = active;
             active = null;
-            cleaning = true;
             scope.handles.clear();
-            transfer = scope.transfer;
+            stream = scope.transfer;
             scope.transfer = null;
         }
-        if (scope.registered)
-            try { scope.context.unregisterReceiver(scope.screenOff); } catch (RuntimeException ignored) {}
-        new Thread(() -> {
-            try {
-                try { scope.cancel.cancel(); } catch (RuntimeException ignored) {}
-                close(transfer);
-            } finally {
-                synchronized (LOCK) { cleaning = false; }
-            }
-        }, "NearlineStorageRevoke").start();
+        try { scope.context.unregisterReceiver(scope.screenOff); } catch (RuntimeException ignored) {}
+        if (stream != null) new Thread(() -> abortStream(stream), "NearlineStorageRevoke").start();
     }
 
-    private static void close(Closeable io) {
-        if (io != null) try { io.close(); } catch (Exception ignored) {}
+    private static void close(FileDescriptor fd) {
+        if (fd != null) try { Os.close(fd); } catch (Exception ignored) {}
+    }
+
+    private static boolean sameFile(StructStat lhs, StructStat rhs) {
+        return lhs.st_dev == rhs.st_dev && lhs.st_ino == rhs.st_ino;
+    }
+
+    private static void abortStream(Stream stream) {
+        try {
+            if (stream.upload && safePath(stream.node)
+                    && sameFile(stream.identity, Os.lstat(stream.node.file.getPath())))
+                Files.delete(stream.node.file.toPath());
+        } catch (Exception ignored) {
+            // Permission may have been removed or the volume ejected. Never unlink
+            // an unverified replacement in an attempt to clean up a partial upload.
+        } finally { close(stream.fd); }
     }
 
     private static Scope acquire(long session, boolean needsTransfer) {
@@ -183,158 +217,206 @@ public final class NearlineLinkedStorage {
         synchronized (LOCK) { scope.busy = false; }
     }
 
-    private static Uri resolve(Scope scope, String handle) {
+    private static Node resolve(Scope scope, String handle) {
         synchronized (LOCK) { return active == scope ? scope.handles.get(handle) : null; }
     }
 
-    private static String issue(Scope scope, Uri uri) {
-        if (uri == null) return null;
-        synchronized (LOCK) {
-            if (active != scope) return null;
-            for (Map.Entry<String, Uri> entry : scope.handles.entrySet())
-                if (entry.getValue().equals(uri)) return entry.getKey();
-            if (scope.handles.size() >= HANDLE_LIMIT) return null;
-            String handle = UUID.randomUUID().toString();
-            scope.handles.put(handle, uri);
-            return handle;
-        }
-    }
-
-    private static ContentResolver resolver(Scope scope) { return scope.context.getContentResolver(); }
-
-    /** List one directory page. Return JSON UTF-8 bytes; null if unavailable. No provider IDs leave this helper. */
-    public static byte[] list(long session, String handle, int offset) {
-        if (offset < 0 || offset >= HANDLE_LIMIT) return null;
-        Scope scope = acquire(session, false);
-        if (scope == null) return null;
-        try {
-            Uri parent = resolve(scope, handle);
-            if (parent == null) return null;
-            Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(scope.tree, DocumentsContract.getDocumentId(parent));
-            String[] columns = {Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE,
-                                Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED};
-            JSONArray items = new JSONArray();
-            int next = -1;
-            try (Cursor cursor = resolver(scope).query(children, columns, null, null, null, scope.cancel)) {
-                if (cursor == null) return null;
-                if (cursor.moveToPosition(offset)) {
-                    do {
-                        final int position = cursor.getPosition();
-                        if (position >= HANDLE_LIMIT) break;
-                        if (position - offset >= PAGE_LIMIT) { next = position; break; }
-                        String id = cursor.getString(0), name = cursor.getString(1), mime = cursor.getString(2);
-                        if (id == null || name == null || name.length() > 256 || mime == null || mime.length() > 128) continue;
-                        String child = issue(scope, DocumentsContract.buildDocumentUriUsingTree(scope.tree, id));
-                        if (child == null) return null;
-                        JSONObject row = new JSONObject().put("handle", child).put("name", name)
-                            .put("mime", mime).put("directory", Document.MIME_TYPE_DIR.equals(mime))
-                            .put("size", cursor.isNull(3) ? -1 : cursor.getLong(3))
-                            .put("modified", cursor.isNull(4) ? -1 : cursor.getLong(4));
-                        items.put(row);
-                    } while (cursor.moveToNext());
-                }
-            }
-            if (state(session) != 2) return null;
-            byte[] result = new JSONObject().put("entries", items)
-                .put("nextOffset", next)
-                .toString().getBytes(StandardCharsets.UTF_8);
-            return result;
-        } catch (Exception unavailable) {
-            return null;
-        } finally { done(scope); }
-    }
-
     private static boolean nameAllowed(String name) {
-        if (name == null || name.trim().isEmpty() || name.length() > 255 || ".".equals(name) || "..".equals(name)) return false;
+        if (name == null || name.trim().isEmpty() || name.length() > 180
+                || !name.equals(name.trim()) || name.endsWith(".")) return false;
         for (int i = 0; i < name.length(); i++) {
             char c = name.charAt(i);
-            if (c == '/' || c == '\\' || Character.isISOControl(c)) return false;
+            if ("/\\:<>|?*\"".indexOf(c) >= 0 || Character.isISOControl(c)) return false;
         }
         return true;
     }
 
-    /** New file or folder; returns its session handle, or null. No overwrite by name. */
-    public static String create(long session, String parent, String name, boolean directory) {
-        if (!nameAllowed(name)) return null;
+    private static boolean safePath(Node node) throws Exception {
+        if (node == null || !node.root.isAbsolute() || !node.file.isAbsolute()) return false;
+        final String root = node.root.getPath(), path = node.file.getPath();
+        if (!root.startsWith("/storage/") || !node.root.getCanonicalPath().equals(root)
+                || !node.file.getCanonicalPath().equals(path)
+                || (!root.equals(path) && !path.startsWith(root + "/"))) return false;
+        final String state = Environment.getExternalStorageState(node.root);
+        if (!Environment.MEDIA_MOUNTED.equals(state) && !Environment.MEDIA_MOUNTED_READ_ONLY.equals(state)) return false;
+        final String relative = root.equals(path) ? "" : path.substring(root.length() + 1);
+        final String[] parts = relative.split("/");
+        if (parts.length >= 2 && "Android".equalsIgnoreCase(parts[0])
+                && ("data".equalsIgnoreCase(parts[1]) || "obb".equalsIgnoreCase(parts[1]))) return false;
+        // A storage provider may hide a reserved item even though its containing
+        // directory is visible. Individual operations also check lstat/open.
+        return true;
+    }
+
+    private static StructStat lstat(Node node) throws Exception {
+        if (!safePath(node)) return null;
+        final StructStat info = Os.lstat(node.file.getPath());
+        if (!OsConstants.S_ISDIR(info.st_mode) && (!OsConstants.S_ISREG(info.st_mode) || info.st_nlink != 1))
+            return null;
+        return info;
+    }
+
+    private static Node child(Node parent, String name) {
+        return parent == null || !nameAllowed(name) ? null
+            : new Node(parent.root, new File(parent.file, name), false);
+    }
+
+    private static JSONObject row(String handle, String name, boolean directory, long size) throws Exception {
+        return new JSONObject().put("handle", handle).put("name", name).put("directory", directory).put("size", size);
+    }
+
+    private static String volumeName(StorageVolume volume, File dir) {
+        if (volume.isPrimary()) return "Internal storage";
+        String id = volume.getUuid();
+        if (id == null) id = dir.getName();
+        return nameAllowed(id) ? "Volume " + id : null;
+    }
+
+    public static byte[] list(long session, String handle, int offset) {
+        if (offset != 0) return null;
         Scope scope = acquire(session, false);
         if (scope == null) return null;
         try {
-            Uri dir = resolve(scope, parent);
-            if (dir == null || state(session) != 2) return null;
-            synchronized (LOCK) { if (scope.handles.size() >= HANDLE_LIMIT) return null; }
-            Uri created = DocumentsContract.createDocument(resolver(scope), dir,
-                directory ? Document.MIME_TYPE_DIR : "application/octet-stream", name);
-            return state(session) == 2 ? issue(scope, created) : null;
+            JSONArray rows = new JSONArray();
+            HashMap<String, Node> next = new HashMap<>();
+            int nextOffset = -1;
+            if ("root".equals(handle)) {
+                StorageManager storage = scope.context.getSystemService(StorageManager.class);
+                if (storage == null) return null;
+                ArrayList<String> seen = new ArrayList<>();
+                for (StorageVolume volume : storage.getStorageVolumes()) {
+                    File dir = volume.getDirectory();
+                    if (dir == null || seen.contains(dir.getPath()) || !dir.canRead()) continue;
+                    Node node = new Node(dir, dir, true);
+                    StructStat info;
+                    try { info = lstat(node); } catch (Exception inaccessible) { continue; }
+                    final String label = volumeName(volume, dir);
+                    if (label == null || info == null || !OsConstants.S_ISDIR(info.st_mode)) continue;
+                    seen.add(dir.getPath());
+                    final String key = UUID.randomUUID().toString();
+                    next.put(key, node);
+                    rows.put(row(key, label, true, -1));
+                }
+            } else {
+                Node parent = resolve(scope, handle);
+                StructStat info = lstat(parent);
+                if (info == null || !OsConstants.S_ISDIR(info.st_mode) || !parent.file.canRead()) return null;
+                // Keep only the ancestors and the current listing. A long browsing
+                // session does not collect every filename the user has ever seen.
+                synchronized (LOCK) {
+                    if (active != scope) return null;
+                    for (Map.Entry<String, Node> item : scope.handles.entrySet()) {
+                        String path = item.getValue().file.getPath();
+                        if (parent.file.getPath().equals(path) || parent.file.getPath().startsWith(path + "/"))
+                            next.put(item.getKey(), item.getValue());
+                    }
+                }
+                final String[] entries = parent.file.list();
+                if (entries == null) return null;
+                Arrays.sort(entries, String.CASE_INSENSITIVE_ORDER);
+                for (String name : entries) {
+                    Node item = child(parent, name);
+                    StructStat itemInfo;
+                    try { itemInfo = lstat(item); } catch (Exception inaccessible) { continue; }
+                    if (itemInfo == null || !item.file.canRead()) continue;
+                    if (rows.length() >= PAGE_LIMIT) { nextOffset = PAGE_LIMIT; break; }
+                    String key = UUID.randomUUID().toString();
+                    next.put(key, item);
+                    boolean directory = OsConstants.S_ISDIR(itemInfo.st_mode);
+                    rows.put(row(key, name, directory, directory ? -1 : itemInfo.st_size));
+                }
+            }
+            synchronized (LOCK) {
+                if (active != scope || state(session) != 2) return null;
+                scope.handles.clear();
+                scope.handles.putAll(next);
+            }
+            return new JSONObject().put("entries", rows).put("nextOffset", nextOffset)
+                .toString().getBytes(StandardCharsets.UTF_8);
+        } catch (Exception unavailable) { return null; }
+        finally { done(scope); }
+    }
+
+    public static String create(long session, String parent, String name, boolean directory) {
+        Scope scope = acquire(session, false);
+        if (scope == null) return null;
+        try {
+            Node file = child(resolve(scope, parent), name);
+            if (!safePath(file) || state(session) != 2) return null;
+            if (directory) Os.mkdir(file.file.getPath(), 0770);
+            final String key = UUID.randomUUID().toString();
+            synchronized (LOCK) {
+                if (active != scope) return null;
+                scope.handles.put(key, file);
+            }
+            return key;
         } catch (Exception unavailable) { return null; }
         finally { done(scope); }
     }
 
     public static boolean delete(long session, String handle) {
-        return mutate(session, handle, null) != null;
-    }
-
-    /** Returns the new handle. The original handle must not be used again. */
-    public static String rename(long session, String handle, String name) {
-        return nameAllowed(name) ? mutate(session, handle, name) : null;
-    }
-
-    private static String mutate(long session, String handle, String newName) {
-        if ("root".equals(handle)) return null;
         Scope scope = acquire(session, false);
-        if (scope == null) return null;
+        if (scope == null) return false;
         try {
-            Uri document = resolve(scope, handle);
-            if (document == null || state(session) != 2) return null;
-            Uri changed = null;
-            if (newName == null) {
-                if (!DocumentsContract.deleteDocument(resolver(scope), document)) return null;
-            } else {
-                changed = DocumentsContract.renameDocument(resolver(scope), document, newName);
-                if (changed == null) return null;
-            }
-            synchronized (LOCK) {
-                if (active != scope) return null;
-                // Child handles may have become invalid after moving a directory.
-                Uri root = scope.handles.get("root");
-                scope.handles.clear();
-                scope.handles.put("root", root);
-            }
-            return newName == null ? "deleted" : issue(scope, changed);
-        } catch (Exception unavailable) { return null; }
+            Node item = resolve(scope, handle);
+            StructStat info = lstat(item);
+            if (info == null || item.volume || state(session) != 2) return false;
+            Files.delete(item.file.toPath()); // does not recurse into directories
+            synchronized (LOCK) { scope.handles.remove(handle); }
+            return state(session) == 2;
+        } catch (Exception unavailable) { return false; }
         finally { done(scope); }
     }
 
-    /** One stream per session. Writing an existing file truncates it; explicit destructive UI required. */
+    public static String rename(long session, String handle, String name) {
+        // Not exposed by the linked-storage protocol. Never overwrite an existing
+        // file as a side effect of a remote command.
+        return null;
+    }
+
     public static boolean openTransfer(long session, String handle, boolean write) {
         Scope scope = acquire(session, false);
         if (scope == null) return false;
-        Closeable io = null;
+        FileDescriptor fd = null;
+        Stream stream = null;
         try {
-            Uri doc = resolve(scope, handle);
-            if (doc == null || "root".equals(handle) || state(session) != 2) return false;
-            io = write ? resolver(scope).openOutputStream(doc, "wt") : resolver(scope).openInputStream(doc);
-            if (io == null || state(session) != 2) return false;
+            final Node item = resolve(scope, handle);
+            if (!safePath(item) || item.volume || state(session) != 2) return false;
+            StructStat source = write ? null : lstat(item);
+            if (!write && (source == null || !OsConstants.S_ISREG(source.st_mode))) return false;
+            final int mode = write ? OsConstants.O_WRONLY | OsConstants.O_CREAT | OsConstants.O_EXCL : OsConstants.O_RDONLY;
+            fd = Os.open(item.file.getPath(), mode | OsConstants.O_NOFOLLOW
+                | OsConstants.O_CLOEXEC | OsConstants.O_NONBLOCK, 0660);
+            final StructStat actual = Os.fstat(fd);
+            if (!OsConstants.S_ISREG(actual.st_mode) || actual.st_nlink != 1
+                    || (!write && !sameFile(source, actual))) return false;
+            stream = new Stream(fd, item, actual, write);
+            if (!safePath(item) || state(session) != 2) return false;
             synchronized (LOCK) {
                 if (active != scope) return false;
-                scope.transfer = io;
-                io = null;
+                scope.transfer = stream;
+                stream = null;
+                fd = null;
                 return true;
             }
         } catch (Exception unavailable) { return false; }
-        finally { close(io); done(scope); }
+        finally {
+            if (stream != null) abortStream(stream);
+            else close(fd);
+            done(scope);
+        }
     }
 
-    /** Nonempty chunk, empty at EOF, null on error. */
     public static byte[] readChunk(long session) {
         Scope scope = acquire(session, true);
         if (scope == null) return null;
         try {
-            Closeable io = scope.transfer;
-            if (!(io instanceof InputStream)) return null;
+            final Stream transfer;
+            synchronized (LOCK) { transfer = scope.transfer; }
+            if (transfer == null || transfer.upload) return null;
             byte[] bytes = new byte[CHUNK];
-            int count = ((InputStream) io).read(bytes);
-            if (state(session) != 2) return null;
-            return count == bytes.length ? bytes : java.util.Arrays.copyOf(bytes, Math.max(count, 0));
+            int count = Os.read(transfer.fd, bytes, 0, bytes.length);
+            return state(session) == 2 ? Arrays.copyOf(bytes, count) : null;
         } catch (Exception unavailable) { return null; }
         finally { done(scope); }
     }
@@ -344,28 +426,35 @@ public final class NearlineLinkedStorage {
         Scope scope = acquire(session, true);
         if (scope == null) return false;
         try {
-            Closeable io = scope.transfer;
-            if (!(io instanceof OutputStream)) return false;
-            ((OutputStream) io).write(bytes);
+            final Stream transfer;
+            synchronized (LOCK) { transfer = scope.transfer; }
+            if (transfer == null || !transfer.upload) return false;
+            for (int position = 0; position < bytes.length;) {
+                if (state(session) != 2) return false;
+                int count = Os.write(transfer.fd, bytes, position, bytes.length - position);
+                if (count <= 0) return false;
+                position += count;
+            }
             return state(session) == 2;
         } catch (Exception unavailable) { return false; }
         finally { done(scope); }
     }
 
-    /** Caller must check this before announcing completion. Providers need not support rollback. */
     public static boolean endTransfer(long session) {
         Scope scope = acquire(session, true);
         if (scope == null) return false;
         try {
-            Closeable io;
-            synchronized (LOCK) { io = scope.transfer; }
-            if (io == null) return false;
-            io.close();
+            final Stream transfer;
+            synchronized (LOCK) { transfer = scope.transfer; }
+            if (transfer == null) return false;
+            if (transfer.upload) Os.fsync(transfer.fd);
+            synchronized (LOCK) {
+                if (active != scope || scope.transfer != transfer) return false;
+                scope.transfer = null;
+            }
+            Os.close(transfer.fd);
             return state(session) == 2;
         } catch (Exception unavailable) { return false; }
-        finally {
-            synchronized (LOCK) { scope.transfer = null; }
-            done(scope);
-        }
+        finally { done(scope); }
     }
 }

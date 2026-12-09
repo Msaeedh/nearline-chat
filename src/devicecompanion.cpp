@@ -43,11 +43,39 @@ constexpr auto projection = "com/saeed/nearlinechat/NearlineProjection";
 #endif
 }
 
+namespace {
+using SessionFailure = DeviceSessionWire::Failure;
+QString sessionFailureText(SessionFailure failure) {
+    QString text;
+    switch (failure) {
+    case SessionFailure::None: return DeviceCompanion::tr("Device session ended.");
+    case SessionFailure::NotReady: text = DeviceCompanion::tr("Open Nearline on the other device and enable linked-device requests."); break;
+    case SessionFailure::NotReachable: text = DeviceCompanion::tr("The paired device could not be reached in Nearby."); break;
+    case SessionFailure::UpdateBoth: text = DeviceCompanion::tr("Update Nearline on both devices to use Device Connections."); break;
+    case SessionFailure::Identity: text = DeviceCompanion::tr("This Nearby device does not match the saved pairing."); break;
+    case SessionFailure::Socket: text = DeviceCompanion::tr("Could not open the Nearby connection."); break;
+    case SessionFailure::RemoteUnavailable: text = DeviceCompanion::tr("The other device stopped accepting linked-device requests."); break;
+    case SessionFailure::Busy: text = DeviceCompanion::tr("A device session is already open. Stop it and try again."); break;
+    case SessionFailure::ClosedBeforeApproval: text = DeviceCompanion::tr("The connection closed before the request was approved."); break;
+    case SessionFailure::ClosedAfterApproval: text = DeviceCompanion::tr("The connection to the linked device was interrupted."); break;
+    case SessionFailure::TimedOut: text = DeviceCompanion::tr("The device request timed out."); break;
+    case SessionFailure::Declined: text = DeviceCompanion::tr("The other device declined the request."); break;
+    case SessionFailure::Backgrounded: text = DeviceCompanion::tr("Keep Nearline open on the other device and retry."); break;
+    case SessionFailure::Protocol: text = DeviceCompanion::tr("Nearline could not read the device session response."); break;
+    case SessionFailure::Tls: text = DeviceCompanion::tr("Nearline could not verify the encrypted connection."); break;
+    case SessionFailure::Send: text = DeviceCompanion::tr("Nearline could not send the device session response."); break;
+    case SessionFailure::CapabilityUnavailable: text = DeviceCompanion::tr("The requested feature is unavailable on this device."); break;
+    case SessionFailure::LockPermission: text = DeviceCompanion::tr("Enable Android lock permission on the phone first."); break;
+    case SessionFailure::NoExtendedDisplay: text = DeviceCompanion::tr("Windows did not find an existing extended display."); break;
+    case SessionFailure::PairingRemoved: text = DeviceCompanion::tr("The connection ended because the pairing is no longer valid."); break;
+    }
+    return withCode(static_cast<DiagnosticCode>(int(failure)), text);
+}
+} // namespace
+
 DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *parent)
-    : QObject(parent), pairing_(store), peerHub_(mesh), wire_(store), lockProbeWire_(store) {
-    connect(&wire_, &DeviceSessionWire::lockProbeRequested, this, [this] {
-        if (!wantsListener_ || !peerHub_->active() || !wire_.sendLockState(localLockState())) wire_.stop();
-    });
+    : QObject(parent), pairing_(store), peerHub_(mesh), wire_(store, mesh, true), lockProbeWire_(store, mesh) {
+    wire_.setLockStateProvider([] { return localLockState(); });
     connect(&lockProbeWire_, &DeviceSessionWire::lockStateReceived, this, [this](LockState state) {
         rememberLockState(lockProbeId_, lockProbeRoute_, state);
     });
@@ -117,10 +145,11 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
             }
         }
         if (!wantsListener_ || name.isEmpty() || QGuiApplication::applicationState() != Qt::ApplicationActive) {
-            stop(); return;
+            wire_.refuse(!wantsListener_ || name.isEmpty() ? SessionFailure::RemoteUnavailable : SessionFailure::Backgrounded);
+            return;
         }
         if (caps == Policy::Storage) {
-            setState("offer", tr("%1 requests read and write access to one folder. Choose it on this device. Access ends when you stop sharing or lock the device.").arg(name));
+            setState("offer", tr("%1 requests read and write access to this device’s local storage. Allow lets this linked device browse and change files the system permits until you stop, disconnect, or lock this device.").arg(name));
             return;
         }
         if (caps == Policy::Audio) {
@@ -128,17 +157,21 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
             return;
         }
         if (caps == Policy::WakeSetup) {
-            if (!Win::supported() || !NearlineWake::offer(wire_.localEndpoint()).valid()) { stop(); return; }
+            if (!Win::supported() || !NearlineWake::offer(wire_.localEndpoint()).valid()) {
+                wire_.refuse(SessionFailure::CapabilityUnavailable); return;
+            }
             setState("offer", tr("%1 wants to save this PC’s wired network adapter for Wake-on-LAN. It will be shared only with that linked device.").arg(name));
             return;
         }
         if (caps == Policy::Lock) {
-            if (!supported() || localLockState() != LockState::Unlocked) { stop(); return; }
+            if (!supported() || localLockState() != LockState::Unlocked) {
+                wire_.refuse(SessionFailure::CapabilityUnavailable); return;
+            }
 #ifdef Q_OS_ANDROID
             const auto context = QNativeInterface::QAndroidApplication::context();
             if (!context.isValid() || !QJniObject::callStaticMethod<jboolean>(lockAdmin, "allowed",
                     "(Landroid/content/Context;)Z", context.object<jobject>())) {
-                stop();
+                wire_.refuse(SessionFailure::LockPermission);
                 setState("idle", withCode(DiagnosticCode::AndroidLockPermissionRequired, tr("To accept phone lock requests, first enable Android lock permission locally.")));
                 return;
             }
@@ -149,22 +182,22 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
             return;
         }
         if (caps == Policy::Pointer) {
-            if (!Win::supported() || type != "phone") { stop(); return; }
+            if (!Win::supported() || type != "phone") { wire_.refuse(SessionFailure::CapabilityUnavailable); return; }
             setState("offer", tr("%1 wants to use this PC’s mouse. No screen will be shared.").arg(name));
             return;
         }
         if (caps == Policy::ExtendedDisplay) {
-            if (!Win::supported() || type != "phone") { stop(); return; }
+            if (!Win::supported() || type != "phone") { wire_.refuse(SessionFailure::CapabilityUnavailable); return; }
             extendedDisplayOptions_ = Win::extendedDisplays();
             if (extendedDisplayOptions_.isEmpty()) {
-                stop();
+                wire_.refuse(SessionFailure::NoExtendedDisplay);
                 setState("idle", withCode(DiagnosticCode::ExtendedDisplayMissing, tr("No separate extended display was found. In Windows Display settings, choose Extend, not Duplicate.")));
                 return;
             }
             setState("offer", tr("%1 wants to view one extended display. Choose which one to share. Your main display and remote controls stay private.").arg(name));
             return;
         }
-        if (!(caps & Policy::Screen)) { stop(); return; }
+        if (!(caps & Policy::Screen)) { wire_.refuse(SessionFailure::CapabilityUnavailable); return; }
         setState("offer", caps & Policy::Control
             ? (requestedClipboard() ? tr("%1 requests screen control and plain-text clipboard sync. Avoid copying secrets during an approved session.").arg(name)
                                     : tr("%1 is requesting to see this screen and send input.").arg(name))
@@ -176,7 +209,8 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
         if (caps == Policy::Storage) {
             storageAge_.start();
             setState(producing ? "storageSharing" : "storageBrowsing",
-                       producing ? tr("The selected folder is shared with the linked device.") : tr("Browsing an approved folder. Downloads are saved on this device."));
+                       producing ? tr("Local storage is shared. Stop ends access now.")
+                                 : tr("Choose a drive or storage volume. Downloads are saved on this device."));
             if (!producing) storageRefresh();
             return;
         }
@@ -278,13 +312,15 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
         imageUrl_.clear();
         emit frameChanged();
         setState("idle", !lockMessage.isEmpty() ? lockMessage
-                   : waitingLock ? withCode(DiagnosticCode::DeviceLockSessionEnded, tr("Lock was not confirmed. The request ended.")) : tr("Device session ended."));
+                   : wire_.failure() != SessionFailure::None ? sessionFailureText(wire_.failure())
+                   : waitingLock ? withCode(DiagnosticCode::DeviceLockSessionEnded, tr("Lock was not confirmed. The request ended."))
+                                 : sessionFailureText(SessionFailure::None));
     });
 }
 
 DeviceCompanion::~DeviceCompanion() {
     lockProbeWire_.stop();
-    wire_.stop();
+    wire_.stopListening();
     auto host = storageHost_;
     if (storageThread_.isRunning()) {
         QMetaObject::invokeMethod(storageWorker_, [host] { host->stop(); }, Qt::BlockingQueuedConnection);
@@ -318,6 +354,14 @@ QVariantList DeviceCompanion::devices() const {
         const bool onLan = !route.isEmpty();
         const auto lockState = remoteLockState(id, route);
         row["localSessionAvailable"] = onLan;
+        if (!onLan) {
+            using Route = PeerHub::NearbySessionFailure;
+            const auto routeFailure = peerHub_->deviceSessionAvailability(id, row.value("fingerprint").toByteArray());
+            const auto failure = routeFailure == Route::NotSupported ? SessionFailure::UpdateBoth
+                : routeFailure == Route::NotReady ? SessionFailure::NotReady
+                : routeFailure == Route::Identity ? SessionFailure::Identity : SessionFailure::NotReachable;
+            row["localSessionHint"] = sessionFailureText(failure);
+        }
         row["lockState"] = int(lockState);
         row["canRequestPhoneLock"] = row.value("device_type") == "phone"
             && NearlineDeviceLock::canRequest(lockState, onLan);
@@ -517,8 +561,7 @@ void DeviceCompanion::pollLockStates() {
     const auto &next = candidates.at(lockPollIndex_++);
     lockProbeId_ = next.first;
     lockProbeRoute_ = next.second;
-    if (!lockProbeWire_.probeLockState(QHostAddress(lockProbeRoute_.value("address").toString()),
-            quint16(lockProbeRoute_.value("port").toUInt()), lockProbeRoute_.value("fingerprint").toByteArray())) {
+    if (!lockProbeWire_.probeLockState(lockProbeId_, lockProbeRoute_.value("fingerprint").toByteArray())) {
         lockProbeId_.clear();
         lockProbeRoute_.clear();
     }
@@ -569,27 +612,22 @@ bool DeviceCompanion::startTouchpad(const QString &id) {
 }
 
 bool DeviceCompanion::startSession(const QString &id, quint32 caps) {
-    if (!supported() || state_ != "idle" || !peerHub_->active()) return false;
-    if (pairing_->devices().isEmpty()) return enableIncoming();
-    for (const auto &entry : peerHub_->deviceSessionRoutes()) {
-        const auto route = entry.toMap();
-        const auto pin = route.value("fingerprint").toByteArray();
-        if (pairing_->verifiedPeer(pin) != id) continue;
-        if (wire_.connectToDevice(QHostAddress(route.value("address").toString()),
-                                  quint16(route.value("port").toUInt()), pin,
-                                  caps)) {
-            requested_ = caps;
-            requestedDevice_ = id;
-            for (const auto &device : pairing_->devices()) {
-                const auto row = device.toMap();
-                if (row.value("device_id").toString() == id) androidTarget_ = row.value("device_type") == "phone";
-            }
-            tick_.start();
-            setState("connecting", tr("Waiting for approval on the other device…"));
-            return true;
+    if (!supported() || state_ != "idle") return false;
+    for (const auto &entry : pairing_->devices()) {
+        const auto row = entry.toMap();
+        if (row.value("device_id").toString() != id) continue;
+        if (!wire_.connectToDevice(id, row.value("fingerprint").toByteArray(), caps)) {
+            setState("idle", sessionFailureText(wire_.failure()));
+            return false;
         }
+        requested_ = caps;
+        requestedDevice_ = id;
+        androidTarget_ = row.value("device_type") == "phone";
+        tick_.start();
+        setState("connecting", tr("Waiting for approval on the other device…"));
+        return true;
     }
-    setState("idle", withCode(DiagnosticCode::LinkedDeviceNotAccepting, tr("The linked device isn't accepting requests on this network.")));
+    setState("idle", withCode(DiagnosticCode::LinkedDeviceRequired, tr("Pair this device in My Devices first.")));
     return false;
 }
 
@@ -598,15 +636,27 @@ void DeviceCompanion::approve(bool control) {
     if (requestedStorage()) {
         if (!control) { stop(); return; }
 #ifdef Q_OS_ANDROID
+        constexpr auto storageApi = "com/saeed/nearlinechat/NearlineLinkedStorage";
+        if (!QJniObject::callStaticMethod<jboolean>(storageApi, "supported", "()Z")) {
+            stop();
+            setState("idle", withCode(DiagnosticCode::AndroidAllFilesUnavailable,
+                tr("Sharing local storage requires Android 11 or later.")));
+            return;
+        }
         ++storageAndroidSession_;
         if (!QJniObject::callStaticMethod<jboolean>(activity, "requestDeviceStorage", "(J)Z", jlong(storageAndroidSession_))) {
-            stop(); return;
+            stop();
+            setState("idle", withCode(DiagnosticCode::StoragePermissionRequestFailed,
+                tr("Could not request storage access. Reopen Nearline and try again.")));
+            return;
         }
         storageAge_.start();
-        setState("storageConsent", tr("Choose a folder in the Android picker."));
+        setState("storageConsent", tr("Allow Nearline’s all-files access in Android Settings if asked, then return here."));
+#elif defined(Q_OS_WIN)
+        if (Win::lockState() != Win::LockState::Unlocked) { stop(); return; }
+        beginStorageHost();
 #else
-        storageAge_.start();
-        setState("chooseStorageFolder", tr("Choose a private subfolder in Desktop, Documents, or Downloads."));
+        stop();
 #endif
         return;
     }
@@ -693,13 +743,12 @@ void DeviceCompanion::chooseAndroidInputApp() {
 #endif
 }
 
-void DeviceCompanion::stop() { wire_.stop(); }
+void DeviceCompanion::stop() { wire_.endVoluntarily(); }
 
 void DeviceCompanion::disable() {
     wantsListener_ = false;
     lockProbeWire_.stop();
     lockRecords_.clear();
-    peerHub_->setDeviceSessionPort(0);
     wire_.stopListening();
     tick_.stop();
     emit changed();
@@ -709,14 +758,11 @@ void DeviceCompanion::tick() {
     const bool ready = wantsListener_ && peerHub_->active()
         && !pairing_->devices().isEmpty();
     if (ready && !listening() && wire_.listenForOffers()) {
-        peerHub_->setDeviceSessionPort(wire_.port());
-        if (state_ == "idle") setState("idle", tr("Ready for requests from linked devices on this network."));
-    } else if (!ready) {
-        peerHub_->setDeviceSessionPort(0);
-        if (listening()) {
-            wire_.stopListening();
-            emit changed();
-        }
+        if (state_ == "idle" && message_.isEmpty()) setState("idle", tr("Ready for requests from linked devices on this network."));
+        else emit changed();
+    } else if (!ready && listening()) {
+        wire_.stopListening();
+        emit changed();
     }
     if (!peerHub_->active() && state_ != "idle") { stop(); return; }
     pollLockStates();
@@ -727,8 +773,12 @@ void DeviceCompanion::tick() {
 #ifdef Q_OS_ANDROID
     if (state_ == "storageConsent") {
         const auto phase = QJniObject::callStaticMethod<jint>(activity, "deviceStorageState", "(J)I", jlong(storageAndroidSession_));
-        if (phase == 2) beginStorageHost({}, storageAndroidSession_);
-        else if (storageAge_.elapsed() >= 50000 || (phase == 0 && storageAge_.elapsed() > 1500)) stop();
+        if (phase == 2) beginStorageHost(storageAndroidSession_);
+        else if (storageAge_.elapsed() >= 55000 || (phase == 0 && storageAge_.elapsed() > 1500)) {
+            stop();
+            setState("idle", withCode(DiagnosticCode::StoragePermissionNotGranted,
+                tr("Storage access wasn’t granted. Start a new request to try again.")));
+        }
         return;
     }
     if (state_ == "storageSharing" && QJniObject::callStaticMethod<jint>(activity, "deviceStorageState", "(J)I", jlong(storageAndroidSession_)) != 2) { stop(); return; }
@@ -958,20 +1008,14 @@ bool DeviceCompanion::requestStorage(const QString &id) {
     return startSession(id, Policy::Storage);
 }
 
-void DeviceCompanion::approveStorageFolder(const QUrl &folder) {
-    if (state_ != "chooseStorageFolder" || !requestedStorage() || !folder.isLocalFile()) return;
-    if (Win::lockState() != Win::LockState::Unlocked) { stop(); return; }
-    beginStorageHost(folder.toLocalFile(), 0);
-}
-
-void DeviceCompanion::beginStorageHost(const QString &folder, qint64 android) {
+void DeviceCompanion::beginStorageHost(qint64 android) {
     if (!requestedStorage() || state_ == "storageOpening") return;
-    setState("storageOpening", tr("Opening the locally selected folder…"));
+    setState("storageOpening", tr("Opening local storage…"));
     const auto host = storageHost_;
     const auto epoch = storageEpoch_;
     const auto self = QPointer<DeviceCompanion>(this);
-    QMetaObject::invokeMethod(storageWorker_, [host, epoch, self, folder, android] {
-        const auto opened = host->begin(folder, android);
+    QMetaObject::invokeMethod(storageWorker_, [host, epoch, self, android] {
+        const auto opened = host->begin(android);
         if (!self) return;
         QMetaObject::invokeMethod(self.data(), [self, epoch, opened] {
             if (!self || self->storageEpoch_ != epoch || self->state_ != "storageOpening") return;
@@ -980,7 +1024,8 @@ void DeviceCompanion::beginStorageHost(const QString &folder, qint64 android) {
 #endif
             if (!opened || !self->wire_.approveLocally(Policy::Storage)) {
                 self->stop();
-                self->setState("idle", withCode(DiagnosticCode::LinkedFolderUnavailable, tr("This folder is unavailable. On Windows choose a private subfolder in Desktop, Documents, or Downloads on a fixed NTFS drive.")));
+                self->setState("idle", withCode(DiagnosticCode::StorageVolumeUnavailable,
+                    tr("Could not share local storage. Check that the device is unlocked and storage is available.")));
             }
         }, Qt::QueuedConnection);
     }, Qt::QueuedConnection);
@@ -1207,8 +1252,9 @@ void DeviceCompanion::receiveStorage(const QJsonObject &response) {
         storageUpload_.reset(); storageDownload_.reset();
         if (streaming) {
             stop();
-            setState("idle", withCode(DiagnosticCode::LinkedFolderLostDuringTransfer, tr("Transfer stopped because the shared folder became unavailable.")));
-        } else setState("storageBrowsing", tr("The shared device could not complete that operation."));
+            setState("idle", withCode(DiagnosticCode::LinkedFolderLostDuringTransfer, tr("Transfer stopped because the shared location became unavailable.")));
+        } else setState("storageBrowsing", withCode(DiagnosticCode::StorageOperationFailed,
+            tr("The shared device could not complete that operation. Check the file or folder and try again.")));
         return;
     }
     if (action == "list" || action == "enter" || action == "back") {
@@ -1218,6 +1264,7 @@ void DeviceCompanion::receiveStorage(const QJsonObject &response) {
         storageRows_ = rows.toVariantList();
         storageLocation_ = response.value("location").toString().left(2300);
         storageCanGoBack_ = response.value("back").toBool();
+        storageVolumeList_ = response.value("volumes").toBool(false);
         storageListingReady_ = !storageLocation_.isEmpty();
         storageListingPartial_ = response.value("truncated").toBool();
         if (storageListingPartial_)
@@ -1262,6 +1309,7 @@ void DeviceCompanion::resetStorage() {
         QJniObject::callStaticMethod<void>(activity, "stopDeviceStorage", "(J)V", jlong(storageAndroidSession_));
 #endif
     storageServing_ = storageCanGoBack_ = false;
+    storageVolumeList_ = true;
     storageRows_.clear(); storageAction_.clear(); storageLocation_.clear(); storageDestination_.clear();
     storageRemaining_ = 0;
     storageDownload_.reset(); storageUpload_.reset();

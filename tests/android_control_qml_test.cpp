@@ -5,6 +5,8 @@
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QTimer>
+#include <QVariantList>
+#include <QVariantMap>
 #include <QtGui/qtestsupport_gui.h>
 
 #define CHECK(condition) do { if (!(condition)) { qCritical("Android control UI test failed at line %d", __LINE__); return 1; } } while (false)
@@ -56,5 +58,49 @@ int main(int argc, char **argv)
     wait(20);
     click(point(0.5));
     CHECK(!recents->isVisible() && window->property("tapCount").toInt() == 1);
+    window->setProperty("stage", "idle");
+    wait(80);
+    auto *page = window->findChild<QQuickItem *>(QStringLiteral("deviceConnectionsPanel"));
+    auto *back = window->findChild<QQuickItem *>(QStringLiteral("deviceConnectionsBack"));
+    auto *run = window->findChild<QQuickItem *>(QStringLiteral("runDeviceTool"));
+    auto *clipboard = window->findChild<QQuickItem *>(QStringLiteral("linkedClipboardToggle"));
+    CHECK(page && page->isVisible() && page->width() == window->width() && page->height() == window->height()
+          && back && run && clipboard && !clipboard->isVisible());
+    const auto findVisual = [&](auto &&self, QQuickItem *parent, const QString &name) -> QQuickItem * {
+        if (parent->isVisible() && parent->objectName() == name) return parent;
+        for (auto *child : parent->childItems()) if (auto *item = self(self, child, name)) return item;
+        return nullptr;
+    };
+    const auto item = [&](const char *name) { return findVisual(findVisual, window->contentItem(), QString::fromLatin1(name)); };
+    const auto tap = [&](QQuickItem *control) {
+        if (!control || !control->isVisible() || !control->isEnabled()) return false;
+        click(control->mapToScene({control->width() / 2, control->height() / 2}).toPoint());
+        wait(30);
+        return true;
+    };
+    window->resize(320, 570);
+    wait(80);
+    auto *viewTool = item("deviceTool_view");
+    CHECK(viewTool && viewTool->width() <= window->width() && tap(viewTool));
+    CHECK(page->property("toolId").toString() == "view" && !clipboard->isVisible());
+    CHECK(tap(run) && window->property("actions").toInt() == 1
+          && window->property("target").toString() == "fixture-pc" && window->property("stage").toString() == "connecting");
+    auto *stop = item("stopDeviceSession");
+    CHECK(tap(stop) && window->property("stage").toString() == "idle");
+    CHECK(tap(back) && page->property("toolId").toString().isEmpty() && page->isVisible());
+    window->setProperty("deviceRows", QVariantList{QVariantMap{{"device_id", "fixture-phone"},
+        {"device_name", "Studio phone"}, {"device_type", "phone"}, {"localSessionAvailable", false}}});
+    wait(60);
+    CHECK(page->property("selectedId").toString() == "fixture-phone");
+    auto *controlTool = item("deviceTool_control");
+    CHECK(controlTool && tap(controlTool));
+    CHECK(page->property("toolId").toString() == "control" && item("linkedClipboardToggle"));
+    window->setProperty("offeredStorage", true);
+    window->setProperty("stage", "offer");
+    wait(50);
+    CHECK(page->isVisible() && !item("linkedClipboardToggle"));
+    CHECK(tap(item("approveDeviceStorage")) && window->property("actions").toInt() == 2
+          && window->property("stage").toString() == "storageOpening");
+    CHECK(tap(back) && !page->isVisible() && window->property("stage").toString() == "idle");
     return 0;
 }
