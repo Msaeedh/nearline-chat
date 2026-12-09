@@ -3,309 +3,460 @@
 
 #include <QCryptographicHash>
 #include <QDateTime>
-#include <QTimeZone>
 #include <QDir>
 #include <QFile>
-#include <QJsonArray>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QPointer>
 #include <QSaveFile>
+#include <QStandardPaths>
+#include <QTimeZone>
 #include <QUuid>
-
-using nearline::tasks::Status;
+#include <algorithm>
+#include <utility>
 
 namespace {
-bool validId(const QString &id) {
+constexpr int maxRows = 1024;
+constexpr int maxActors = 8;
+constexpr int maxVersions = maxActors;
+constexpr qint64 maxCounter = 2147483647;
+constexpr qsizetype maxFile = 12 * 1024 * 1024;
+constexpr qsizetype maxPage = 42 * 1024;
+constexpr int pageRows = 3;
+
+QString newId() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
+QString dataFile() {
+    const auto base = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    return base.isEmpty() ? QString() : base + "/private-tasks/nearby-v1.json";
+}
+QByteArray compact(const QJsonArray &array) {
+    return QJsonDocument(array).toJson(QJsonDocument::Compact);
+}
+}
+
+TaskStore::TaskStore(AccountClient *legacyAccount, QObject *parent) : TaskStore(dataFile(), parent) {
+    importLegacy(legacyAccount);
+}
+
+TaskStore::TaskStore(const QString &localFile, QObject *parent)
+    : QObject(parent), fileName_(localFile), replica_(newId()) {
+    load();
+}
+
+bool TaskStore::validId(const QString &id) {
     return !QUuid(id).isNull() && QUuid(id).toString(QUuid::WithoutBraces) == id;
 }
-constexpr auto maxRows = 1024;
-constexpr auto maxBytes = 4 * 1024 * 1024;
+
+bool TaskStore::validValue(Field field, const QJsonValue &value) {
+    switch (field) {
+    case Title: return value.isString() && value.toString().size() <= 256;
+    case Due: {
+        if (!value.isString()) return false;
+        const auto text = value.toString();
+        if (text.isEmpty()) return true;
+        if (text.size() != 10) return false;
+        const auto date = QDate::fromString(text, Qt::ISODate);
+        return date.isValid() && date.toString(Qt::ISODate) == text;
+    }
+    case Done:
+    case Deleted: return value.isBool();
+    default: return false;
+    }
 }
 
-TaskStore::TaskStore(AccountClient *account, QObject *parent) : QObject(parent), account_(account) {
-    connect(account, &AccountClient::changed, this, &TaskStore::refreshIdentity);
-    pulse_.setInterval(1600);
-    connect(&pulse_, &QTimer::timeout, this, &TaskStore::cycle);
-    refreshIdentity();
-    pulse_.start();
+bool TaskStore::includes(const Clock &newer, const Clock &older) {
+    for (auto it = older.cbegin(); it != older.cend(); ++it)
+        if (newer.value(it.key()) < it.value()) return false;
+    return true;
 }
 
-bool TaskStore::authenticated() const { return !namespace_.isEmpty() && account_->authenticated(); }
-
-QString TaskStore::dueDate(const Task &task) {
-    return task.dueUtcMillis ? QDateTime::fromMSecsSinceEpoch(*task.dueUtcMillis, QTimeZone::UTC).date().toString(Qt::ISODate) : QString();
+TaskStore::Clock TaskStore::joined(Clock a, const Clock &b) {
+    for (auto it = b.cbegin(); it != b.cend(); ++it)
+        a[it.key()] = qMax(a.value(it.key()), it.value());
+    return a;
 }
 
-QJsonObject TaskStore::encode(const Task &task) {
-    QJsonObject out{{"id", QString::fromStdString(task.id)}, {"revision", qint64(task.revision)},
-        {"title", QString::fromStdString(task.title)}, {"done", task.complete}, {"deleted", task.deleted}};
-    out.insert("due_utc_ms", task.dueUtcMillis ? QJsonValue(qint64(*task.dueUtcMillis)) : QJsonValue(QJsonValue::Null));
+TaskStore::Clock TaskStore::context(const Row &row) {
+    Clock result;
+    for (const auto &field : row)
+        for (const auto &variant : field) result = joined(std::move(result), variant.clock);
+    return result;
+}
+
+bool TaskStore::mergeVersions(Versions &versions, const Versions &incoming) {
+    auto merged = versions;
+    for (const auto &next : incoming) {
+        bool superseded = false;
+        for (const auto &old : merged) {
+            if (old.clock == next.clock) {
+                if (!(old == next)) return false;
+                superseded = true;
+            } else if (includes(old.clock, next.clock)) {
+                superseded = true;
+            }
+        }
+        if (superseded) continue;
+        merged.erase(std::remove_if(merged.begin(), merged.end(), [&next](const Variant &old) {
+            return includes(next.clock, old.clock);
+        }), merged.end());
+        merged.push_back(next);
+    }
+    if (merged.size() > maxVersions) return false;
+    std::sort(merged.begin(), merged.end(), [](const Variant &a, const Variant &b) {
+        if (a.author != b.author) return a.author < b.author;
+        return a.clock.value(a.author) < b.clock.value(b.author);
+    });
+    // Valid replicas write only one state per local event.
+    for (qsizetype i = 1; i < merged.size(); ++i)
+        if (merged[i - 1].author == merged[i].author
+            && merged[i - 1].clock.value(merged[i].author) == merged[i].clock.value(merged[i].author))
+            return false;
+    versions = std::move(merged);
+    return true;
+}
+
+QJsonObject TaskStore::encode(const QString &id, const Row &row) {
+    QJsonArray fields;
+    for (const auto &field : row) {
+        QJsonArray versions;
+        for (const auto &variant : field) {
+            QJsonObject clock;
+            for (auto it = variant.clock.cbegin(); it != variant.clock.cend(); ++it) clock.insert(it.key(), it.value());
+            versions.append(QJsonArray{variant.value, variant.author, clock});
+        }
+        fields.append(versions);
+    }
+    return {{"id", id}, {"fields", fields}};
+}
+
+bool TaskStore::decode(const QJsonObject &object, QString &id, Row &row) {
+    const auto fields = object.value("fields").toArray();
+    id = object.value("id").toString();
+    if (object.size() != 2 || !validId(id) || fields.size() != FieldCount) return false;
+    for (int i = 0; i < FieldCount; ++i) {
+        const auto field = fields.at(i).toArray();
+        if (field.isEmpty() || field.size() > maxVersions) return false;
+        for (const auto &entry : field) {
+            const auto v = entry.toArray();
+            if (v.size() != 3 || !validValue(Field(i), v.at(0))) return false;
+            const auto author = v.at(1).toString();
+            const auto stamp = v.at(2).toObject();
+            if (!validId(author) || !stamp.contains(author) || stamp.size() > maxActors) return false;
+            Clock clock;
+            for (auto it = stamp.constBegin(); it != stamp.constEnd(); ++it) {
+                const auto n = it.value().toInteger();
+                if (!validId(it.key()) || n <= 0 || n > maxCounter) return false;
+                clock.insert(it.key(), n);
+            }
+            if (!mergeVersions(row[i], {{v.at(0), author, clock}})) return false;
+        }
+        if (row[i].size() != field.size()) return false;
+    }
+    return context(row).size() <= maxActors;
+}
+
+QList<QJsonValue> TaskStore::choices(const Versions &versions) {
+    QList<QJsonValue> out;
+    for (const auto &v : versions) if (!out.contains(v.value)) out.push_back(v.value);
     return out;
 }
 
-std::optional<TaskStore::Task> TaskStore::decode(const QJsonObject &item) {
-    const auto id = item.value("id").toString();
-    const auto rev = item.value("revision").toInteger(-1);
-    const auto title = item.value("title").toString();
-    if (!validId(id) || rev < 0 || rev > 2147483647 || !item.value("title").isString()
-        || title.size() > 256 || !item.value("done").isBool() || !item.value("deleted").isBool()) return {};
-    std::optional<qint64> due;
-    const auto value = item.value("due_utc_ms");
-    if (!value.isNull()) {
-        auto millis = value.toInteger(-1);
-        if (millis < -62135596800000LL || millis > 253402214400000LL || millis % 86400000) return {};
-        due = millis;
+TaskStore::Field TaskStore::conflict(const Row &row) {
+    if (choices(row[Deleted]).size() > 1) return Deleted;
+    const auto gone = row[Deleted].first().value.toBool();
+    if (gone) {
+        // A deletion superseding all observed edits is final; a concurrent
+        // unseen edit is a conflict even when it didn't edit the delete field.
+        for (int field = Title; field <= Done; ++field) {
+            for (const auto &edit : row[field]) {
+                bool observed = false;
+                for (const auto &del : row[Deleted]) observed |= includes(del.clock, edit.clock);
+                if (!observed) return Deleted;
+            }
+        }
+        return FieldCount;
     }
-    return Task{id.toStdString(), quint64(rev), title.toStdString(), due, item.value("done").toBool(), item.value("deleted").toBool()};
+    for (int field = Title; field <= Done; ++field)
+        if (choices(row[field]).size() > 1) return Field(field);
+    return FieldCount;
+}
+
+bool TaskStore::writeField(Row &row, Field field, const QJsonValue &value) const {
+    auto next = context(row);
+    if (next.value(replica_) >= maxCounter) return false;
+    next[replica_] = next.value(replica_) + 1;
+    return next.size() <= maxActors && mergeVersions(row[field], {{value, replica_, next}});
 }
 
 QVariantList TaskStore::tasks() const {
     QVariantList list;
-    if (!authenticated()) return list;
-    for (const auto &row : rows_) {
-        if (row.draft.deleted && !row.other) continue;
-        QVariantMap item{{"id", QString::fromStdString(row.draft.id)}, {"title", QString::fromStdString(row.draft.title)},
-            {"due", dueDate(row.draft)}, {"done", row.draft.complete}, {"draftConflict", bool(row.other)}, {"pending", row.dirty}};
-        if (row.other) {
-            item["localTitle"] = QString::fromStdString(row.draft.title);
-            item["otherTitle"] = QString::fromStdString(row.other->title);
-            item["localDue"] = dueDate(row.draft);
-            item["otherDue"] = dueDate(*row.other);
-            item["localDone"] = row.draft.complete;
-            item["otherDone"] = row.other->complete;
-            item["localDeleted"] = row.draft.deleted;
-            item["otherDeleted"] = row.other->deleted;
+    for (auto it = rows_.cbegin(); it != rows_.cend(); ++it) {
+        const auto &row = it.value();
+        const auto field = conflict(row);
+        const auto value = [&row](Field f) { return row[f].first().value; };
+        if (value(Deleted).toBool() && field == FieldCount) continue;
+        QVariantMap item{{"id", it.key()}, {"title", value(Title).toString()},
+            {"due", value(Due).toString()}, {"done", value(Done).toBool()},
+            {"draftConflict", field != FieldCount}, {"pending", false}};
+        if (field != FieldCount) {
+            const auto options = field == Deleted ? QList<QJsonValue>{false, true} : choices(row[field]);
+            const auto pick = [&](Field f, int index) { return f == field ? options.at(index) : value(f); };
+            QVariantList versions;
+            for (int i = 0; i < options.size(); ++i) {
+                versions.push_back(QVariantMap{{"title", pick(Title, i).toString()},
+                    {"due", pick(Due, i).toString()}, {"done", pick(Done, i).toBool()},
+                    {"deleted", pick(Deleted, i).toBool()}});
+            }
+            item.insert("versions", versions);
+            item.insert("localTitle", pick(Title, 0).toString());
+            item.insert("otherTitle", pick(Title, 1).toString());
+            item.insert("localDeleted", pick(Deleted, 0).toBool());
+            item.insert("otherDeleted", pick(Deleted, 1).toBool());
+            item.insert("conflictField", int(field));
         }
         list.push_back(item);
     }
     return list;
 }
 
-void TaskStore::refreshIdentity() {
-    const auto chosen = account_->authenticated()
-        ? account_->serviceUrl() + QStringLiteral("|") + account_->accountId() : QString();
-    if (namespace_ == chosen) return;
-    namespace_ = chosen;
-    rows_.clear();
+QJsonArray TaskStore::exportNearby(const QString &afterId, int limit) const {
+    if (!afterId.isEmpty() && !validId(afterId)) return {};
+    QJsonArray page;
+    const auto count = qBound(1, limit, pageRows);
+    qsizetype size = 2;
+    for (auto it = rows_.upperBound(afterId); it != rows_.cend() && page.size() < count; ++it) {
+        const auto object = encode(it.key(), it.value());
+        size += 1 + QJsonDocument(object).toJson(QJsonDocument::Compact).size();
+        if (size > maxPage) break;
+        page.append(object);
+    }
+    return page;
+}
+
+QByteArray TaskStore::nearbyDigest() const {
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    for (auto it = rows_.cbegin(); it != rows_.cend(); ++it) {
+        hash.addData(QJsonDocument(encode(it.key(), it.value())).toJson(QJsonDocument::Compact));
+        hash.addData(QByteArrayView("\n", 1));
+    }
+    return hash.result();
+}
+
+bool TaskStore::importNearby(const QJsonArray &page) {
+    if (fileName_.isEmpty() || page.size() > pageRows || compact(page).size() > maxPage) return false;
+    auto next = rows_;
+    QString previous;
+    for (const auto &entry : page) {
+        QString id;
+        Row incoming;
+        if (!decode(entry.toObject(), id, incoming) || id <= previous) return false;
+        previous = id;
+        const auto it = next.find(id);
+        if (it == next.end()) {
+            if (next.size() >= maxRows) return false;
+            next.insert(id, incoming);
+            continue;
+        }
+        for (int field = 0; field < FieldCount; ++field)
+            if (!mergeVersions(it.value()[field], incoming[field])) return false;
+        if (context(it.value()).size() > maxActors) return false;
+    }
+    if (next == rows_) return true;
+    const auto before = std::exchange(rows_, std::move(next));
+    if (!persist()) {
+        rows_ = before;
+        showError(tr("Could not save synchronized tasks on this device."));
+        return false;
+    }
     message_.clear();
-    inFlight_.clear();
-    nextRequestAt_ = 0;
-    if (!namespace_.isEmpty()) {
-        const auto dir = account_->root_ + "/private-tasks";
-        QDir().mkpath(dir);
-        fileName_ = dir + "/" + QString::fromLatin1(QCryptographicHash::hash(namespace_.toUtf8(), QCryptographicHash::Sha256).toHex()) + ".json";
-        load();
-    } else fileName_.clear();
+    emit changed();
+    return true;
+}
+
+void TaskStore::showError(const QString &message) {
+    if (message_ == message) return;
+    message_ = message;
     emit changed();
 }
 
-bool TaskStore::persist() {
+bool TaskStore::persist() const {
     if (fileName_.isEmpty()) return false;
-    QJsonArray rows;
-    for (const auto &row : rows_) {
-        QJsonObject object{{"base", encode(row.base)}, {"draft", encode(row.draft)}, {"dirty", row.dirty}, {"restore", row.restore}};
-        if (row.other) object.insert("other", encode(*row.other));
-        rows.append(object);
-    }
-    const auto bytes = QJsonDocument(rows).toJson(QJsonDocument::Compact);
+    const auto parent = QFileInfo(fileName_).absolutePath();
+    if (!QDir().mkpath(parent)) return false;
+    QJsonArray bucket;
+    for (auto it = rows_.cbegin(); it != rows_.cend(); ++it) bucket.append(encode(it.key(), it.value()));
+    const auto data = QJsonDocument(QJsonObject{{"version", 1}, {"replica", replica_}, {"rows", bucket}})
+        .toJson(QJsonDocument::Compact);
     QSaveFile file(fileName_);
     file.setDirectWriteFallback(false);
-    return bytes.size() <= maxBytes && file.open(QIODevice::WriteOnly)
+    return data.size() <= maxFile && file.open(QIODevice::WriteOnly)
         && file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)
-        && file.write(bytes) == bytes.size() && file.commit();
+        && file.write(data) == data.size() && file.commit();
 }
 
 void TaskStore::load() {
     QFile file(fileName_);
     if (!file.exists()) return;
-    if (!file.open(QIODevice::ReadOnly) || file.size() > maxBytes) {
-        message_ = tr("Could not read the private task list.");
-        fileName_.clear();
-        return;
+    const auto unreadable = [&] {
+        rows_.clear();
+        fileName_.clear(); // Never overwrite an unreadable or newer-format store.
+        message_ = tr("Could not read the private task list on this device.");
+    };
+    if (!file.open(QIODevice::ReadOnly) || file.size() > maxFile) { unreadable(); return; }
+    const auto envelope = QJsonDocument::fromJson(file.readAll()).object();
+    const auto id = envelope.value("replica").toString();
+    const auto array = envelope.value("rows").toArray();
+    if (envelope.value("version").toInt() != 1 || !validId(id)
+        || !envelope.value("rows").isArray() || array.size() > maxRows) { unreadable(); return; }
+    for (const auto &entry : array) {
+        QString taskId;
+        Row row;
+        if (!decode(entry.toObject(), taskId, row) || rows_.contains(taskId)) { unreadable(); return; }
+        rows_.insert(taskId, row);
     }
-    const auto doc = QJsonDocument::fromJson(file.readAll());
-    if (!doc.isArray() || doc.array().size() > maxRows) {
-        message_ = tr("Could not read the private task list.");
-        fileName_.clear();
-        return;
-    }
-    for (const auto &record : doc.array()) {
-        const auto object = record.toObject();
-        auto base = decode(object.value("base").toObject());
-        auto draft = decode(object.value("draft").toObject());
-        auto other = decode(object.value("other").toObject());
-        if (!base || !draft || base->id != draft->id || (other && other->id != draft->id)
-                || (object.contains("other") && !other)) {
-            rows_.clear();
-            message_ = tr("Could not read the private task list.");
-            fileName_.clear();
-            return;
-        }
-        const auto id = QString::fromStdString(base->id);
-        rows_.insert(id, {*base, *draft, other, object.value("dirty").toBool(), object.value("restore").toBool()});
-    }
+    replica_ = id;
 }
 
 bool TaskStore::update(const QString &id, const Row &row) {
-    if (!authenticated() || fileName_.isEmpty() || id == inFlight_) return false;
+    if (fileName_.isEmpty() || context(row).size() > maxActors) return false;
     const bool existed = rows_.contains(id);
-    if (!existed && rows_.size() >= maxRows) return false;
+    if (!existed && rows_.size() >= maxRows) {
+        showError(tr("This device has reached the private task history limit."));
+        return false;
+    }
     const auto old = rows_.value(id);
+    if (existed && old == row) return true;
     rows_.insert(id, row);
     if (!persist()) {
         if (existed) rows_.insert(id, old); else rows_.remove(id);
-        message_ = tr("Could not save your task on this device.");
-        emit changed();
+        showError(tr("Could not save your task on this device."));
         return false;
     }
     message_.clear();
-    nextRequestAt_ = 0;
     emit changed();
     return true;
 }
 
 bool TaskStore::save(const QString &id, const QString &title, const QString &due) {
-    const auto text = title.trimmed();
-    const auto date = QDate::fromString(due, Qt::ISODate);
-    if (text.isEmpty() || text.size() > 256 || (!due.isEmpty() && (!date.isValid() || date.toString(Qt::ISODate) != due))) return false;
-    Row row;
-    const auto key = id.isEmpty() ? QUuid::createUuid().toString(QUuid::WithoutBraces) : id;
-    if (id.isEmpty()) row.base.id = row.draft.id = key.toStdString();
-    else {
-        if (!rows_.contains(id)) return false;
-        row = rows_.value(id);
+    const auto name = title.trimmed();
+    if (name.isEmpty() || !validValue(Title, name) || !validValue(Due, due)) return false;
+    if (id.isEmpty()) {
+        Row created;
+        const Clock stamp{{replica_, 1}};
+        created[Title].append({name, replica_, stamp});
+        created[Due].append({due, replica_, stamp});
+        created[Done].append({false, replica_, stamp});
+        created[Deleted].append({false, replica_, stamp});
+        return update(newId(), created);
     }
-    if (row.other || row.draft.deleted) return false;
-    row.draft.title = text.toStdString();
-    if (!due.isEmpty()) row.draft.dueUtcMillis = QDateTime(date, QTime(0, 0), QTimeZone::UTC).toMSecsSinceEpoch();
-    else row.draft.dueUtcMillis.reset();
-    row.dirty = true;
-    return update(key, row);
+    if (!rows_.contains(id)) return false;
+    auto row = rows_.value(id);
+    if (conflict(row) != FieldCount || row[Deleted].first().value.toBool()) return false;
+    if (row[Title].first().value != QJsonValue(name) && !writeField(row, Title, name)) return false;
+    if (row[Due].first().value != QJsonValue(due) && !writeField(row, Due, due)) return false;
+    return update(id, row);
 }
 
 bool TaskStore::setDone(const QString &id, bool done) {
     if (!rows_.contains(id)) return false;
     auto row = rows_.value(id);
-    if (row.other || row.draft.deleted) return false;
-    row.draft.complete = done;
-    row.dirty = true;
-    return update(id, row);
+    if (conflict(row) != FieldCount || row[Deleted].first().value.toBool()) return false;
+    if (row[Done].first().value == QJsonValue(done)) return true;
+    return writeField(row, Done, done) && update(id, row);
 }
 
 bool TaskStore::erase(const QString &id) {
     if (!rows_.contains(id)) return false;
     auto row = rows_.value(id);
-    if (row.other || row.draft.deleted) return false;
-    if (!row.base.revision && id != inFlight_) {
-        rows_.remove(id);
-        if (persist()) { emit changed(); return true; }
-        rows_.insert(id, row);
-        return false;
-    }
-    row.draft.deleted = true;
-    row.dirty = true;
-    return update(id, row);
+    if (conflict(row) != FieldCount || row[Deleted].first().value.toBool()) return false;
+    // Keep a tombstone: a linked device might have already received this task.
+    return writeField(row, Deleted, true) && update(id, row);
 }
 
-bool TaskStore::resolve(const QString &id, bool keepMine) {
+bool TaskStore::resolve(const QString &id, bool first) {
+    return resolveChoice(id, first ? 0 : 1);
+}
+
+bool TaskStore::resolveChoice(const QString &id, int choice) {
     if (!rows_.contains(id)) return false;
     auto row = rows_.value(id);
-    if (!row.other) return false;
-    const auto result = nearline::tasks::merge(row.base, *row.other, row.draft);
-    // Keep automatically merged fields on a field-level conflict. If one
-    // side deleted the task, preserve the complete chosen snapshot instead.
-    auto chosen = keepMine ? row.draft : *row.other;
-    if (result.status == Status::Conflict && !(result.conflicts & nearline::tasks::Delete)) {
-        chosen = result.proposed;
-        if (keepMine) {
-            if (result.conflicts & nearline::tasks::Title) chosen.title = row.draft.title;
-            if (result.conflicts & nearline::tasks::Due) chosen.dueUtcMillis = row.draft.dueUtcMillis;
-            if (result.conflicts & nearline::tasks::Complete) chosen.complete = row.draft.complete;
+    const auto field = conflict(row);
+    if (field == FieldCount || choice < 0) return false;
+    const auto options = field == Deleted ? QList<QJsonValue>{false, true} : choices(row[field]);
+    if (choice >= options.size()) return false;
+    return writeField(row, field, options.at(choice)) && update(id, row);
+}
+
+void TaskStore::importLegacy(AccountClient *account) {
+    // Migrate only the cache for the profile that was already active on this
+    // installation. Do not scan caches for other accounts or call the service.
+    if (!account || !account->authenticated() || account->root_.isEmpty() || fileName_.isEmpty()
+            || QFileInfo::exists(fileName_)) return;
+    const auto ns = (account->serviceUrl() + QStringLiteral("|") + account->accountId()).toUtf8();
+    const auto hash = QCryptographicHash::hash(ns, QCryptographicHash::Sha256);
+    QFile file(account->root_ + "/private-tasks/" + QString::fromLatin1(hash.toHex()) + ".json");
+    if (!file.exists()) return;
+    if (!file.open(QIODevice::ReadOnly) || file.size() > 4 * 1024 * 1024) {
+        showError(tr("The older private task cache could not be read; it was left unchanged."));
+        return;
+    }
+    const auto old = QJsonDocument::fromJson(file.readAll());
+    if (!old.isArray() || old.array().size() > maxRows) {
+        showError(tr("The older private task cache could not be read; it was left unchanged."));
+        return;
+    }
+    // Both installations derive the same author for already-reconciled
+    // revisions. Dirty offline edits still receive a local replica ID.
+    auto uuidBytes = hash.left(16);
+    uuidBytes[6] = char((quint8(uuidBytes[6]) & 0x0f) | 0x50);
+    uuidBytes[8] = char((quint8(uuidBytes[8]) & 0x3f) | 0x80);
+    const auto legacyAuthor = QUuid::fromRfc4122(uuidBytes).toString(QUuid::WithoutBraces);
+    using Values = std::array<QJsonValue, FieldCount>;
+    const auto read = [](const QJsonObject &obj, const QString &id, qint64 &revision, Values &values) {
+        if (obj.value("id").toString() != id) return false;
+        revision = obj.value("revision").toInteger(-1);
+        if (revision < 0 || revision > maxCounter) return false;
+        QString due;
+        if (!obj.value("due_utc_ms").isNull()) {
+            const auto time = obj.value("due_utc_ms").toInteger(-1);
+            if (time < -62135596800000LL || time > 253402214400000LL || time % 86400000) return false;
+            due = QDateTime::fromMSecsSinceEpoch(time, QTimeZone::UTC).date().toString(Qt::ISODate);
         }
-    }
-    row.base = *row.other;
-    row.draft = chosen;
-    row.draft.revision = row.base.revision;
-    row.other.reset();
-    row.restore = row.base.deleted && !row.draft.deleted;
-    row.dirty = !nearline::tasks::sameContent(row.base, row.draft);
-    return update(id, row);
-}
-
-bool TaskStore::adopt(const Task &incoming) {
-    const auto id = QString::fromStdString(incoming.id);
-    auto it = rows_.find(id);
-    if (it == rows_.end()) {
-        if (rows_.size() >= maxRows) return false;
-        rows_.insert(id, {incoming, incoming, {}, false, false});
+        values = {obj.value("title"), due, obj.value("done"), obj.value("deleted")};
+        for (int i = 0; i < FieldCount; ++i) if (!validValue(Field(i), values[i])) return false;
         return true;
-    }
-    auto &row = it.value();
-    if (incoming.revision <= row.base.revision || (row.other && incoming.revision <= row.other->revision)) return false;
-    if (!row.dirty || nearline::tasks::sameContent(row.draft, incoming)) {
-        row = {incoming, incoming, {}, false, false};
-        return true;
-    }
-    auto merged = nearline::tasks::merge(row.base, incoming, row.draft);
-    if (merged.status == Status::Applied || merged.status == Status::Unchanged) {
-        row = {incoming, merged.proposed, {}, merged.status == Status::Applied, false};
-        row.draft.revision = incoming.revision;
-    } else row.other = incoming;
-    return true;
-}
-
-void TaskStore::cycle() {
-    if (!authenticated() || !account_->enabled_ || fileName_.isEmpty() || !inFlight_.isEmpty()) return;
-    const auto now = QDateTime::currentMSecsSinceEpoch();
-    if (now < nextRequestAt_) return;
-    QJsonObject payload;
-    QString operation = "tasks/list";
-    QString target = "#list";
-    for (auto it = rows_.cbegin(); it != rows_.cend(); ++it) {
-        if (!it->dirty || it->other) continue;
-        target = it.key();
-        operation = "tasks/put";
-        payload = encode(it->draft);
-        payload.remove("revision");
-        payload.insert("base_revision", qint64(it->base.revision));
-        if (it->restore) payload.insert("restore", true);
-        break;
-    }
-    inFlight_ = target;
-    nextRequestAt_ = now + (target == "#list" ? 6000 : 1600);
-    const auto key = namespace_;
-    account_->post(operation, payload, true, [self = QPointer<TaskStore>(this), key, target](const AccountClient::Response &r) {
-        if (!self || self->namespace_ != key) return;
-        self->inFlight_.clear();
-        if (!r.ok()) {
-            self->message_ = r.status == 404 ? tr("Update the Nearline account service to sync tasks.")
-                : tr("Tasks are on this device. Sync will retry.");
-            self->nextRequestAt_ = QDateTime::currentMSecsSinceEpoch() + 15000;
-            emit self->changed();
+    };
+    QMap<QString, Row> copied;
+    for (const auto &entry : old.array()) {
+        const auto wrapper = entry.toObject();
+        const auto base = wrapper.value("base").toObject(), draft = wrapper.value("draft").toObject();
+        const auto id = base.value("id").toString();
+        Values baseFields, draftFields, otherFields;
+        qint64 baseRev = 0, draftRev = 0, otherRev = 0;
+        const bool remote = wrapper.contains("other");
+        if (!validId(id) || copied.contains(id) || !read(base, id, baseRev, baseFields)
+            || !read(draft, id, draftRev, draftFields)
+            || (remote && (!read(wrapper.value("other").toObject(), id, otherRev, otherFields)
+                            || otherRev <= baseRev))) {
+            showError(tr("The older private task cache could not be read; it was left unchanged."));
             return;
         }
-        const auto previous = self->rows_;
-        bool changedRows = false;
-        if (target == "#list") {
-            for (const auto &item : r.data.value("tasks").toArray()) {
-                const auto row = decode(item.toObject());
-                if (row && row->revision) changedRows = self->adopt(*row) || changedRows;
+        Row row;
+        for (int i = 0; i < FieldCount; ++i) {
+            if (baseRev > 0) row[i].append({baseFields[i], legacyAuthor, {{legacyAuthor, baseRev}}});
+            if (baseRev <= 0 || draftFields[i] != baseFields[i]) {
+                Clock edit{{replica_, 1}};
+                if (baseRev > 0) edit.insert(legacyAuthor, baseRev);
+                if (!mergeVersions(row[i], {{draftFields[i], replica_, edit}})) return;
             }
-        } else {
-            const auto row = decode(r.data.value("task").toObject());
-            if (row && row->revision && QString::fromStdString(row->id) == target) {
-                if (r.data.value("applied").toBool()) {
-                    self->rows_.insert(target, {*row, *row, {}, false, false});
-                    changedRows = true;
-                } else changedRows = self->adopt(*row);
-            }
+            if (remote && otherFields[i] != baseFields[i]
+                && !mergeVersions(row[i], {{otherFields[i], legacyAuthor, {{legacyAuthor, otherRev}}}})) return;
         }
-        if (!changedRows && self->message_.isEmpty()) return;
-        if (changedRows && !self->persist()) {
-            self->rows_ = previous;
-            self->message_ = tr("Could not save the synchronized task list.");
-        } else self->message_.clear();
-        emit self->changed();
-    });
+        copied.insert(id, row);
+    }
+    rows_ = std::move(copied);
+    if (!persist()) {
+        rows_.clear();
+        showError(tr("The older tasks could not be copied; their original cache was left unchanged."));
+    }
 }

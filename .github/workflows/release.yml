@@ -2,9 +2,8 @@ name: Package Nearline Chat
 
 on:
   push:
-    # The development branch is test-only. This dedicated release branch
-    # publishes exactly one explicitly requested unofficial preview label.
-    branches: [work/issue-8, preview/nearline-1.6.0]
+    # Candidate checks only here; this branch cannot publish a release.
+    branches: [work/issue-9]
     paths: ['.github/workflows/release.yml', 'src/**', 'qml/**', 'android/**', 'tests/**', 'CMakeLists.txt']
   workflow_dispatch:
 

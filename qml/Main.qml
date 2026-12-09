@@ -30,7 +30,9 @@ ApplicationWindow {
     onHomeTabChanged: selectedHomeChats = []
     property bool selectingHomeChats: false
     property var selectedHomeChats: []
-    readonly property var sortedNearby: sortedChats(lanMesh.peers, "peer:")
+    readonly property var pairedNearbyIds: (localPairing.devices || []).map(device => device.device_id)
+    readonly property var ownNearbyDevices: (deviceCompanion.devices || [])
+    readonly property var sortedNearby: sortedChats(lanMesh.peers, "peer:").filter(peer => !pairedNearbyIds.includes(peer.id))
     readonly property var nearbyById: {
         const byId = Object.create(null)
         for (const peer of sortedNearby) byId[peer.id] = peer
@@ -1268,16 +1270,10 @@ ApplicationWindow {
                                 visible: !win.selectingHomeChats && (!win.compact || !win.conversationPageOpen)
                                 spacing: 4
                                 Action {
-                                    objectName: "homeLinkedChats"
-                                    Layout.fillWidth: true
-                                    text: qsTr("Linked chats")
-                                    onClicked: accountSheet.openContacts()
-                                }
-                                Action {
                                     objectName: "homeMyDevices"
                                     Layout.fillWidth: true
                                     text: qsTr("My Devices")
-                                    onClicked: accountSheet.openMyDevices()
+                                    onClicked: localPairingSheet.open()
                                 }
                             }
                             SwipeView {
@@ -2711,11 +2707,11 @@ ApplicationWindow {
                     Action {
                         visible: !win.handheld
                         text: qsTr("Add a device")
-                        onClicked: { nameSheet.close(); accountSheet.openNearbyPairing() }
+                        onClicked: { nameSheet.close(); localPairingSheet.open() }
                     }
                     Action {
-                        text: accountClient.authenticated ? qsTr("Manage devices") : qsTr("My Devices")
-                        onClicked: { nameSheet.close(); accountSheet.openMyDevices() }
+                        text: qsTr("My Devices")
+                        onClicked: { nameSheet.close(); localPairingSheet.open() }
                     }
                 }
                 Action {
@@ -3081,6 +3077,22 @@ ApplicationWindow {
         app: win
         desktopDock: win.compact ? null : (win.roomWorkspaceVisible ? roomWorkspace : directConversationPane)
         account: accountClient
+    }
+    NearbyPairing {
+        id: localPairingSheet
+        app: win
+        bridge: localPairing
+        devices: win.ownNearbyDevices
+        candidates: win.sortedNearby.filter(peer => peer.online && peer.name === lanMesh.displayName)
+            .map(peer => ({id: peer.id, name: peer.name, device_type: peer.deviceType === "mobile" ? "phone" : "pc", online: peer.online}))
+        onControlsRequested: function(peerId) { deviceConnections.open() }
+    }
+    Connections {
+        target: deviceCompanion
+        function onChanged() {
+            if (deviceCompanion.state === "offer" && !deviceConnections.opened)
+                deviceConnections.open()
+        }
     }
     PrivateTasks { id: privateTasks; appWindow: win; taskStore: privateTaskStore }
     DeviceConnections { id: deviceConnections; app: win; bridge: deviceCompanion }

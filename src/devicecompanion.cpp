@@ -1,5 +1,5 @@
 #include "devicecompanion.h"
-#include "accountclient.h"
+#include "localpairing.h"
 #include "peerhub.h"
 #include "wakeonlan.h"
 
@@ -36,8 +36,8 @@ constexpr auto projection = "com/saeed/nearlinechat/NearlineProjection";
 #endif
 }
 
-DeviceCompanion::DeviceCompanion(AccountClient *store, PeerHub *mesh, QObject *parent)
-    : QObject(parent), account_(store), peerHub_(mesh), wire_(store) {
+DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *parent)
+    : QObject(parent), pairing_(store), peerHub_(mesh), wire_(store) {
     storageWorker_ = new QObject;
     storageWorker_->moveToThread(&storageThread_);
     connect(&storageThread_, &QThread::finished, storageWorker_, &QObject::deleteLater);
@@ -79,6 +79,8 @@ DeviceCompanion::DeviceCompanion(AccountClient *store, PeerHub *mesh, QObject *p
     connect(&audioTimer_, &QTimer::timeout, this, &DeviceCompanion::audioTick);
     connect(&wire_, &DeviceSessionWire::playbackReceived, this, &DeviceCompanion::playAudio);
     connect(&tick_, &QTimer::timeout, this, &DeviceCompanion::tick);
+    wantsListener_ = true;
+    tick_.start();
 #ifdef Q_OS_ANDROID
     connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
         if (state != Qt::ApplicationActive && (state_ == "touchpad"
@@ -86,18 +88,20 @@ DeviceCompanion::DeviceCompanion(AccountClient *store, PeerHub *mesh, QObject *p
     });
 #endif
     connect(mesh, &PeerHub::peersChanged, this, &DeviceCompanion::changed);
-    connect(store, &AccountClient::changed, this, &DeviceCompanion::changed);
+    connect(store, &LocalPairing::changed, this, &DeviceCompanion::changed);
     connect(&wire_, &DeviceSessionWire::incomingOffer, this, [this](const QString &id, quint32 caps) {
         requested_ = caps;
         QString name, type;
-        for (const auto &device : account_->devices()) {
+        for (const auto &device : pairing_->devices()) {
             const auto row = device.toMap();
             if (row.value("device_id").toString() == id) {
                 name = row.value("device_name").toString();
                 type = row.value("device_type").toString();
             }
         }
-        if (!wantsListener_ || name.isEmpty()) { stop(); return; }
+        if (!wantsListener_ || name.isEmpty() || QGuiApplication::applicationState() != Qt::ApplicationActive) {
+            stop(); return;
+        }
         if (caps == Policy::Storage) {
             setState("offer", tr("%1 requests read and write access to one folder. Choose it on this device. Access ends when you stop sharing or lock the device.").arg(name));
             return;
@@ -180,9 +184,8 @@ DeviceCompanion::DeviceCompanion(AccountClient *store, PeerHub *mesh, QObject *p
         if (state_ != "waitingWakeSetup") return;
         const auto target = NearlineWake::Endpoint::fromJson(endpoint);
         const auto pin = wire_.peerFingerprint();
-        const auto own = NearlineSecurity::deviceFingerprint();
         const bool valid = target.valid() && target.host == wire_.peerEndpoint() && pin.size() == 32
-            && !requestedDevice_.isEmpty() && account_->verifiedLanPeer(own, pin) == requestedDevice_;
+            && !requestedDevice_.isEmpty() && pairing_->verifiedPeer(pin) == requestedDevice_;
         if (valid) {
             auto record = target.toJson();
             record.insert("pin", QString::fromLatin1(pin.toHex()));
@@ -249,19 +252,18 @@ bool DeviceCompanion::supported() const {
 QVariantList DeviceCompanion::devices() const {
     QVariantList result;
     const auto routes = peerHub_->deviceSessionRoutes();
-    const auto own = NearlineSecurity::deviceFingerprint();
-    for (const auto &entry : account_->devices()) {
+    for (const auto &entry : pairing_->devices()) {
         auto row = entry.toMap();
         const auto id = row.value("device_id").toString();
-        if (id == account_->deviceId()) continue;
+        if (id.isEmpty()) continue;
         bool onLan = false;
         for (const auto &route : routes) {
-            if (account_->verifiedLanPeer(own, route.toMap().value("fingerprint").toByteArray()) == id) {
+            if (pairing_->verifiedPeer(route.toMap().value("fingerprint").toByteArray()) == id) {
                 onLan = true; break;
             }
         }
         row["localSessionAvailable"] = onLan;
-        row["wakeConfigured"] = account_->authenticated() && QSettings().contains(wakeKey(id));
+        row["wakeConfigured"] = QSettings().contains(wakeKey(id));
         result.append(row);
     }
     return result;
@@ -272,20 +274,13 @@ void DeviceCompanion::setState(const QString &state, const QString &message) {
 }
 
 bool DeviceCompanion::enableIncoming() {
-    if (!supported() || !account_->authenticated()) {
-        setState("idle", tr("Link both devices to the same Nearline account first."));
+    if (!supported() || pairing_->devices().isEmpty()) {
+        setState("idle", tr("Pair a device in My Devices first. No online account is needed."));
         return false;
     }
     wantsListener_ = true;
     tick_.start();
-    const auto own = NearlineSecurity::deviceFingerprint();
-    if (account_->hasVerifiedLanIdentity(own)) return true;
-    if (account_->registerLanIdentity(own)) {
-        setState("idle", tr("Verifying this device with your Nearline account…"));
-        return true;
-    }
-    setState("idle", tr("The linked-device identity is not available."));
-    return false;
+    return true;
 }
 
 void DeviceCompanion::setClipboardEnabled(bool value) {
@@ -299,7 +294,7 @@ void DeviceCompanion::setClipboardEnabled(bool value) {
 bool DeviceCompanion::startViewing(const QString &id, bool control) {
     quint32 caps = Policy::Screen | (control ? quint32(Policy::Control) : 0);
     if (control && clipboardEnabled_) {
-        for (const auto &device : account_->devices()) {
+        for (const auto &device : pairing_->devices()) {
             const auto row = device.toMap();
             if (row.value("device_id").toString() == id && row.value("device_type") == "pc") caps |= Policy::Clipboard;
         }
@@ -308,8 +303,7 @@ bool DeviceCompanion::startViewing(const QString &id, bool control) {
 }
 
 QString DeviceCompanion::wakeKey(const QString &id) const {
-    const auto context = (account_->serviceUrl() + QStringLiteral("|") + account_->accountId()
-                           + QStringLiteral("|") + account_->deviceId() + QStringLiteral("|") + id).toUtf8();
+    const auto context = NearlineSecurity::deviceFingerprint().toHex() + ':' + id.toUtf8();
     return QStringLiteral("deviceWake/") + QString::fromLatin1(QCryptographicHash::hash(context, QCryptographicHash::Sha256).toHex());
 }
 
@@ -318,7 +312,7 @@ bool DeviceCompanion::requestAudio(const QString &id) {
 }
 
 bool DeviceCompanion::configureWake(const QString &id) {
-    for (const auto &entry : account_->devices()) {
+    for (const auto &entry : pairing_->devices()) {
         const auto row = entry.toMap();
         if (row.value("device_id").toString() == id && row.value("device_type") == "pc")
             return startSession(id, Policy::WakeSetup);
@@ -330,13 +324,13 @@ bool DeviceCompanion::wakePc(const QString &id) {
     if (state_ != "idle" || !peerHub_->active() || id.isEmpty()
         || (wakeRate_.isValid() && wakeRate_.elapsed() < 2500)) return false;
     bool listed = false;
-    for (const auto &entry : account_->devices()) {
+    for (const auto &entry : pairing_->devices()) {
         const auto row = entry.toMap();
         listed |= row.value("device_id").toString() == id && row.value("device_type") == "pc";
     }
     const auto record = QJsonDocument::fromJson(QSettings().value(wakeKey(id)).toByteArray()).object();
     const auto pin = QByteArray::fromHex(record.value("pin").toString().toLatin1());
-    if (!listed || account_->verifiedLanPeer(NearlineSecurity::deviceFingerprint(), pin) != id) {
+    if (!listed || pairing_->verifiedPeer(pin) != id) {
         setState("idle", tr("Wake-on-LAN requires a saved and still-verified linked PC."));
         return false;
     }
@@ -348,12 +342,12 @@ bool DeviceCompanion::wakePc(const QString &id) {
 }
 
 void DeviceCompanion::forgetWake(const QString &id) {
-    if (!id.isEmpty() && account_->authenticated()) QSettings().remove(wakeKey(id));
+    if (!id.isEmpty()) QSettings().remove(wakeKey(id));
     emit changed();
 }
 
 bool DeviceCompanion::requestLock(const QString &id) {
-    for (const auto &entry : account_->devices()) {
+    for (const auto &entry : pairing_->devices()) {
         const auto row = entry.toMap();
         if (row.value("device_id").toString() == id && row.value("device_type") == "pc")
             return startSession(id, Policy::Lock);
@@ -363,7 +357,7 @@ bool DeviceCompanion::requestLock(const QString &id) {
 
 bool DeviceCompanion::startTouchpad(const QString &id) {
 #ifdef Q_OS_ANDROID
-    for (const auto &entry : account_->devices()) {
+    for (const auto &entry : pairing_->devices()) {
         const auto row = entry.toMap();
         if (row.value("device_id").toString() == id && row.value("device_type") == "pc")
             return startSession(id, Policy::Pointer);
@@ -374,21 +368,17 @@ bool DeviceCompanion::startTouchpad(const QString &id) {
 
 bool DeviceCompanion::startSession(const QString &id, quint32 caps) {
     if (!supported() || state_ != "idle" || !peerHub_->active()) return false;
-    const auto own = NearlineSecurity::deviceFingerprint();
-    if (!account_->hasVerifiedLanIdentity(own)) {
-        enableIncoming();
-        return false;
-    }
+    if (pairing_->devices().isEmpty()) return enableIncoming();
     for (const auto &entry : peerHub_->deviceSessionRoutes()) {
         const auto route = entry.toMap();
         const auto pin = route.value("fingerprint").toByteArray();
-        if (account_->verifiedLanPeer(own, pin) != id) continue;
+        if (pairing_->verifiedPeer(pin) != id) continue;
         if (wire_.connectToDevice(QHostAddress(route.value("address").toString()),
                                   quint16(route.value("port").toUInt()), pin,
                                   caps)) {
             requested_ = caps;
             requestedDevice_ = id;
-            for (const auto &device : account_->devices()) {
+            for (const auto &device : pairing_->devices()) {
                 const auto row = device.toMap();
                 if (row.value("device_id").toString() == id) androidTarget_ = row.value("device_type") == "phone";
             }
@@ -502,7 +492,7 @@ void DeviceCompanion::disable() {
 
 void DeviceCompanion::tick() {
     const bool ready = wantsListener_ && peerHub_->active()
-        && account_->hasVerifiedLanIdentity(NearlineSecurity::deviceFingerprint());
+        && !pairing_->devices().isEmpty();
     if (ready && !listening() && wire_.listenForOffers()) {
         peerHub_->setDeviceSessionPort(wire_.port());
         if (state_ == "idle") setState("idle", tr("Ready for requests from linked devices on this network."));

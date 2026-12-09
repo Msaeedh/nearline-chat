@@ -1,5 +1,5 @@
 #include "devicesessionwire.h"
-#include "accountclient.h"
+#include "localpairing.h"
 #include "privatehost.h"
 
 #include <QJsonDocument>
@@ -10,8 +10,8 @@
 
 using SessionPolicy = NearlineDeviceSession::Policy;
 
-DeviceSessionWire::DeviceSessionWire(AccountClient *account, QObject *parent)
-    : QObject(parent), account_(account) {
+DeviceSessionWire::DeviceSessionWire(LocalPairing *pairing, QObject *parent)
+    : QObject(parent), pairing_(pairing) {
     NearlineSecurity::configureDirectServer(server_, this);
     server_.setMaxPendingConnections(3);
     connect(&server_, &QSslServer::pendingConnectionAvailable, this, [this] {
@@ -24,7 +24,7 @@ DeviceSessionWire::DeviceSessionWire(AccountClient *account, QObject *parent)
     });
     watchdog_.setInterval(500);
     connect(&watchdog_, &QTimer::timeout, this, [this] {
-        if (!account_->hasVerifiedLanIdentity(NearlineSecurity::deviceFingerprint())) {
+        if (pairing_->devices().isEmpty()) {
             stopListening();
             return;
         }
@@ -42,7 +42,7 @@ DeviceSessionWire::~DeviceSessionWire() {
 }
 
 bool DeviceSessionWire::onLan(const QHostAddress &remote, const QHostAddress &local) {
-    if (!PrivateHost::allowed(remote) || remote.isLoopback()) return false;
+    if (!PrivateHost::allowed(remote) || PrivateHost::vpn(remote) || remote.isLoopback()) return false;
     for (const auto &iface : QNetworkInterface::allInterfaces()) {
         const auto flags = iface.flags();
         if (!flags.testFlag(QNetworkInterface::IsUp) || !flags.testFlag(QNetworkInterface::IsRunning)
@@ -59,7 +59,7 @@ bool DeviceSessionWire::onLan(const QHostAddress &remote, const QHostAddress &lo
 }
 
 bool DeviceSessionWire::listenForOffers() {
-    if (!account_->hasVerifiedLanIdentity(NearlineSecurity::deviceFingerprint())) return false;
+    if (pairing_->devices().isEmpty()) return false;
     if (!server_.isListening() && !server_.listen(QHostAddress::AnyIPv4, 0)) return false;
     watchdog_.start();
     return true;
@@ -83,9 +83,8 @@ bool DeviceSessionWire::validCaps(quint32 c) {
 
 bool DeviceSessionWire::connectToDevice(const QHostAddress &address, quint16 port,
                                        const QByteArray &peerPin, quint32 caps) {
-    const auto own = NearlineSecurity::deviceFingerprint();
     if (socket_ || !port || !validCaps(caps) || !onLan(address)
-        || account_->verifiedLanPeer(own, peerPin).isEmpty()) return false;
+        || pairing_->verifiedPeer(peerPin).isEmpty()) return false;
     auto *socket = NearlineSecurity::newDirectSocket(this, peerPin);
     if (!socket) return false;
     offered_ = caps;
@@ -115,10 +114,10 @@ void DeviceSessionWire::onEncrypted() {
         || !NearlineSecurity::validLocalCertificate(socket_->peerCertificate())) { stop(); return; }
     ownPin_ = NearlineSecurity::deviceFingerprint();
     peerPin_ = NearlineSecurity::fingerprint(socket_->peerCertificate());
-    peerId_ = account_->verifiedLanPeer(ownPin_, peerPin_);
+    peerId_ = pairing_->verifiedPeer(peerPin_);
     if (peerId_.isEmpty()) { stop(); return; }
-    identity_ = {account_->accountId().toStdString(), peerId_.toStdString(), peerPin_.toHex().toStdString()};
-    policy_ = std::make_unique<Policy>(identity_.account, account_->deviceId().toStdString());
+    identity_ = {"nearline-verified-local-pair", peerId_.toStdString(), peerPin_.toHex().toStdString()};
+    policy_ = std::make_unique<Policy>(identity_.account, ownPin_.toHex().toStdString());
     phase_ = incoming_ ? AwaitOffer : AwaitAnswer;
     phaseAge_.restart();
     if (!incoming_ && !sendControl({{"op", "offer"}, {"caps", int(offered_)}})) { stop(); return; }
@@ -126,8 +125,8 @@ void DeviceSessionWire::onEncrypted() {
 }
 
 bool DeviceSessionWire::samePeer() const {
-    return socket_ && socket_->isEncrypted() && !peerId_.isEmpty() && account_->accountId().toStdString() == identity_.account
-        && account_->verifiedLanPeer(ownPin_, peerPin_) == peerId_;
+    return socket_ && socket_->isEncrypted() && !peerId_.isEmpty()
+        && pairing_->verifiedPeer(peerPin_) == peerId_;
 }
 
 bool DeviceSessionWire::sendRecord(char kind, const QByteArray &payload) {

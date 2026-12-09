@@ -10,7 +10,7 @@
 #include "transportsecurity.h"
 #include "../release-dev/device_session_policy.h"
 
-class AccountClient;
+class LocalPairing;
 class QSslSocket;
 
 // One temporary peer session at a time. Never start the listener without a
@@ -19,7 +19,7 @@ class QSslSocket;
 class DeviceSessionWire final : public QObject {
     Q_OBJECT
 public:
-    explicit DeviceSessionWire(AccountClient *account, QObject *parent = nullptr);
+    explicit DeviceSessionWire(LocalPairing *account, QObject *parent = nullptr);
     ~DeviceSessionWire() override;
     bool listenForOffers();
     quint16 port() const { return server_.serverPort(); }
@@ -64,7 +64,7 @@ private:
     bool sendControl(const QJsonObject &object);
     static bool validCaps(quint32);
     static bool onLan(const QHostAddress &remote, const QHostAddress &local = {});
-    AccountClient *account_;
+    LocalPairing *pairing_;
     NearlineSecurity::BoundedTlsServer server_;
     QPointer<QSslSocket> socket_;
     QTimer watchdog_;

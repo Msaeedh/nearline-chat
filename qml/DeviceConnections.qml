@@ -1,11 +1,13 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.Basic as Basic
 import QtQuick.Layouts
 import QtQuick.Dialogs
 
 Popup {
     id: devicePanel
+    objectName: "deviceConnectionsPanel"
     required property var app
     required property var bridge
     parent: Overlay.overlay
@@ -19,7 +21,7 @@ Popup {
     background: Rectangle { radius: 12; color: devicePanel.app.sidebar; border.color: devicePanel.app.divider }
     onClosed: {
         remoteText.clear()
-        bridge.disable()
+        bridge.stop()
     }
 
     contentItem: ColumnLayout {
@@ -43,21 +45,12 @@ Popup {
         Label {
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
-            text: devicePanel.bridge.message || qsTr("Use linked devices on the same local network. The other device must approve each session.")
+            text: devicePanel.bridge.message || qsTr("Pair devices in My Devices. Once paired, select a nearby device here to request an action. Every action still needs approval on that device.")
             color: devicePanel.app.hint
         }
         ColumnLayout {
             Layout.fillWidth: true
             visible: devicePanel.bridge.state === "idle"
-            NLButton {
-                text: devicePanel.bridge.listening ? qsTr("Stop accepting requests") : qsTr("Accept linked-device requests")
-                base: devicePanel.app.raised; ink: devicePanel.app.ink
-                stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
-                onClicked: {
-                    if (devicePanel.bridge.listening) devicePanel.bridge.disable()
-                    else devicePanel.bridge.enableIncoming()
-                }
-            }
             NLButton {
                 visible: Qt.platform.os === "android"
                 text: qsTr("Open Android input permission settings")
@@ -67,11 +60,51 @@ Popup {
             }
         }
 
-        CheckBox {
+        Basic.CheckBox {
+            id: clipboardToggle
+            objectName: "linkedClipboardToggle"
             Layout.fillWidth: true
+            Layout.minimumHeight: 44
+            spacing: 9
             visible: devicePanel.bridge.state === "idle" || devicePanel.bridge.state === "offer"
             text: qsTr("Sync text clipboard during approved PC control")
             checked: devicePanel.bridge.clipboardEnabled
+            palette.text: devicePanel.app.ink
+            palette.windowText: devicePanel.app.ink
+            palette.highlight: devicePanel.app.accent
+            palette.highlightedText: devicePanel.app.accentInk
+            indicator: Rectangle {
+                implicitWidth: 22
+                implicitHeight: 22
+                x: clipboardToggle.mirrored ? clipboardToggle.width - width - clipboardToggle.rightPadding
+                                             : clipboardToggle.leftPadding
+                y: (clipboardToggle.height - height) / 2
+                radius: 5
+                color: clipboardToggle.checked ? (clipboardToggle.down ? Qt.darker(devicePanel.app.accent, 1.15)
+                                                                      : devicePanel.app.accent) : devicePanel.app.raised
+                border.width: clipboardToggle.visualFocus ? 2 : 1
+                border.color: clipboardToggle.visualFocus || clipboardToggle.checked
+                    ? devicePanel.app.accent : devicePanel.app.hint
+                opacity: clipboardToggle.enabled ? 1 : 0.6
+                Text {
+                    anchors.centerIn: parent
+                    visible: clipboardToggle.checked
+                    text: "✓"
+                    color: devicePanel.app.accentInk
+                    font.pixelSize: 16
+                    font.bold: true
+                }
+            }
+            contentItem: Label {
+                objectName: "linkedClipboardLabel"
+                text: clipboardToggle.text
+                font: clipboardToggle.font
+                color: clipboardToggle.enabled ? devicePanel.app.ink : devicePanel.app.hint
+                wrapMode: Text.WordWrap
+                verticalAlignment: Text.AlignVCenter
+                leftPadding: clipboardToggle.mirrored ? 0 : clipboardToggle.indicator.width + clipboardToggle.spacing
+                rightPadding: clipboardToggle.mirrored ? clipboardToggle.indicator.width + clipboardToggle.spacing : 0
+            }
             onToggled: devicePanel.bridge.clipboardEnabled = checked
         }
 
@@ -118,7 +151,7 @@ Popup {
                             onClicked: devicePanel.bridge.startViewing(connectionRow.modelData.device_id, true)
                         }
                         NLButton {
-                            text: qsTr("Touchpad")
+                            text: qsTr("Use phone as mouse")
                             visible: Qt.platform.os === "android" && connectionRow.modelData.device_type === "pc"
                             enabled: connectionRow.modelData.localSessionAvailable
                             base: devicePanel.app.raised; ink: devicePanel.app.ink

@@ -40,6 +40,7 @@ endif()
 
 qt_add_executable(NearlineChat MANUAL_FINALIZATION src/main.cpp src/preferences.h src/attachments.cpp src/attachments.h
     src/accountclient.cpp src/accountclient.h
+    src/localpairing.cpp src/localpairing.h src/localtasksync.cpp src/localtasksync.h
     src/devicesessionwire.cpp src/devicesessionwire.h src/devicecompanion.cpp src/devicecompanion.h src/devicecontrol_windows.cpp src/devicecontrol_windows.h src/taskstore.cpp src/taskstore.h
     src/playbackcapture_windows.cpp src/playbackcapture_windows.h
     src/linkedstoragehost.cpp src/linkedstoragehost.h
@@ -101,6 +102,13 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
         target_link_libraries(NearlineWindowsDeviceGuardTest PRIVATE Qt6::Core Qt6::Gui User32 Wtsapi32)
         add_test(NAME nearline-windows-device-guard COMMAND NearlineWindowsDeviceGuardTest)
     endif()
+    add_executable(NearlineLocalTaskStoreTest tests/taskstore_nearby_test.cpp src/taskstore.cpp src/taskstore.h)
+    target_include_directories(NearlineLocalTaskStoreTest PRIVATE src)
+    target_link_libraries(NearlineLocalTaskStoreTest PRIVATE Qt6::Core Qt6::Network)
+    if(MSVC)
+        target_compile_options(NearlineLocalTaskStoreTest PRIVATE /utf-8)
+    endif()
+    add_test(NAME nearline-local-task-store COMMAND NearlineLocalTaskStoreTest)
     add_executable(NearlineTaskMergeTest tests/taskmerge_test.cpp)
     target_include_directories(NearlineTaskMergeTest PRIVATE src)
     add_test(NAME nearline-task-merge COMMAND NearlineTaskMergeTest)
@@ -222,6 +230,16 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
     set_tests_properties(nearline-qr-invite PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 20)
     find_package(Python3 3.10 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            add_executable(NearlineLocalPairingSmoke tests/localpairing_smoke.cpp
+                src/localpairing.cpp src/localpairing.h src/localtasksync.cpp src/localtasksync.h
+                src/taskstore.cpp src/taskstore.h src/accountclient.cpp src/accountclient.h)
+            target_compile_definitions(NearlineLocalPairingSmoke PRIVATE NEARLINE_PAIRING_LOOPBACK_FIXTURE)
+            target_link_libraries(NearlineLocalPairingSmoke PRIVATE nearline-network)
+            add_test(NAME nearline-local-pairing-two-process COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/localpairing_smoke.py" "$<TARGET_FILE:NearlineLocalPairingSmoke>")
+            set_tests_properties(nearline-local-pairing-two-process PROPERTIES TIMEOUT 40)
+        endif()
         add_test(NAME nearline-account-service COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/relay/test_account_service.py")
         set_tests_properties(nearline-account-service PROPERTIES TIMEOUT 65 ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
@@ -236,10 +254,6 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
             add_test(NAME nearline-account-client-over-https COMMAND NearlineAccountClientTest
                 "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/account_tls_fixture.py"
                 "${CMAKE_CURRENT_SOURCE_DIR}/relay/account_service.py" "${NEARLINE_OPENSSL_COMMAND}")
-            add_test(NAME nearline-private-tasks-over-https COMMAND NearlineAccountClientTest
-                "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/account_tls_fixture.py"
-                "${CMAKE_CURRENT_SOURCE_DIR}/relay/account_service.py" "${NEARLINE_OPENSSL_COMMAND}" --tasks)
-            set_tests_properties(nearline-private-tasks-over-https PROPERTIES TIMEOUT 110 ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
             set_tests_properties(nearline-account-client-over-https PROPERTIES TIMEOUT 90 ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
         endif()
         add_test(NAME nearline-desktop-activation COMMAND "${Python3_EXECUTABLE}"

@@ -1,0 +1,84 @@
+#pragma once
+
+#include <QElapsedTimer>
+#include <QHash>
+#include <QJsonObject>
+#include <QObject>
+#include <QPointer>
+#include <QTimer>
+#include <QVariantList>
+
+#include "transportsecurity.h"
+
+class QSslSocket;
+
+// User-verified certificate pairing on a trusted local network. Discovery
+// advertises connection candidates; it does not authorize them.
+class LocalPairing final : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QString state READ state NOTIFY changed)
+    Q_PROPERTY(QString message READ message NOTIFY changed)
+    Q_PROPERTY(QString code READ code NOTIFY changed)
+    Q_PROPERTY(QString peerName READ peerName NOTIFY changed)
+    Q_PROPERTY(int port READ port NOTIFY changed)
+    Q_PROPERTY(QVariantList devices READ devices NOTIFY changed)
+public:
+    explicit LocalPairing(QObject *parent = nullptr);
+    ~LocalPairing() override;
+    void setSelf(const QString &id, const QString &displayName, const QString &platform);
+    void setRoutes(const QVariantList &routes);
+    QString verifiedPeer(const QByteArray &certificatePin) const;
+    QVariantList devices() const;
+    QString state() const { return state_; }
+    QString message() const { return message_; }
+    QString code() const { return visibleCode_; }
+    QString peerName() const { return peerName_; }
+    int port() const { return server_.isListening() ? server_.serverPort() : 0; }
+
+    Q_INVOKABLE bool enablePhonePairing();
+    Q_INVOKABLE bool begin(const QString &peerId);
+    Q_INVOKABLE bool confirm(const QString &sixDigits);
+    Q_INVOKABLE bool approvePhone();
+    Q_INVOKABLE void cancel();
+    Q_INVOKABLE bool forget(const QString &peerId);
+
+signals:
+    void changed();
+
+private:
+    struct Route { QString id, name, type, address; QByteArray pin; quint16 port = 0; };
+    struct Pair { QString name, type; QByteArray pin; };
+    enum class Phase { Idle, Ready, Tls, Hello, Commit, PcReveal, PhoneReveal, Enter,
+                       Show, PhoneApprove, Done, Receipt };
+    static QString normalizedType(const QString &platform);
+    static bool validId(const QString &id);
+    static bool onLan(const QHostAddress &remote, const QHostAddress &local);
+    void attach(QSslSocket *socket, bool incoming);
+    void encrypted();
+    void read();
+    bool consume(const QJsonObject &message);
+    bool send(const QJsonObject &message);
+    bool matchIncoming(const QString &id, const QString &name) const;
+    QByteArray commitment(const QByteArray &nonce, bool pc) const;
+    QString shortCode() const;
+    void transition(Phase phase, const QString &state, const QString &message);
+    void clear(const QString &message, bool paired = false, bool graceful = false);
+    bool remember();
+    bool persist(const QHash<QString, Pair> &rows) const;
+    void load();
+    QString diskPath() const;
+
+    NearlineSecurity::BoundedTlsServer server_;
+    QPointer<QSslSocket> socket_;
+    QTimer watchdog_;
+    QElapsedTimer age_;
+    QHash<QString, Route> routes_;
+    QHash<QString, Pair> pairs_;
+    QString selfId_, selfName_, selfType_, peerId_, peerName_;
+    QString state_ = QStringLiteral("idle");
+    QString message_, visibleCode_, expectedCode_;
+    QByteArray ownPin_, peerPin_, nonce_, peerNonce_, peerCommit_, buffer_;
+    Phase phase_ = Phase::Idle;
+    bool incoming_ = false;
+    int attempts_ = 0;
+};

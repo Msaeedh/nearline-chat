@@ -15,13 +15,14 @@ Item {
         if (field.enabled && !field.readOnly && !pastePhoto()) field.paste()
     }
     function clearSent() {
-        // Detach Android's editable connection before resetting its pending
-        // composition so a late IME update cannot target the next draft.
-        if (Qt.platform.os === "android" && field.activeFocus) {
-            Qt.inputMethod.reset()
-            field.focus = false
-        }
+        // The sender waits for preedit to finish before accepting a text
+        // send. Reset the old editable state without blurring the composer:
+        // losing Android input focus closes the user's keyboard.
+        const androidEditor = Qt.platform.os === "android" && field.activeFocus
+        if (androidEditor) Qt.inputMethod.reset()
         field.clear()
+        if (androidEditor)
+            Qt.inputMethod.update(Qt.ImSurroundingText | Qt.ImCursorPosition | Qt.ImAnchorPosition)
     }
 
     TapHandler {

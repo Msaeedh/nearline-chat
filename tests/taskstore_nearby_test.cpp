@@ -1,0 +1,105 @@
+#include "taskstore.h"
+
+#include <QCoreApplication>
+#include <QJsonObject>
+#include <QTemporaryDir>
+#include <QtGlobal>
+
+#define CHECK(condition) do { if (!(condition)) qFatal("TaskStore check failed at %d: %s", __LINE__, #condition); } while (false)
+
+void exchange(const TaskStore &source, TaskStore &target) {
+    QString cursor;
+    for (int page = 0; page <= 1024; ++page) {
+        const auto batch = source.exportNearby(cursor);
+        if (batch.isEmpty()) return;
+        CHECK(target.importNearby(batch));
+        const auto next = batch.last().toObject().value("id").toString();
+        CHECK(next > cursor);
+        cursor = next;
+    }
+    qFatal("Task sync paging did not terminate");
+}
+
+QVariantMap task(const TaskStore &store, const QString &id) {
+    for (const auto &row : store.tasks()) {
+        const auto value = row.toMap();
+        if (value.value("id").toString() == id) return value;
+    }
+    return {};
+}
+
+int main(int argc, char **argv) {
+    QCoreApplication app(argc, argv);
+    QTemporaryDir tmp;
+    CHECK(tmp.isValid());
+    TaskStore a(tmp.filePath("pc.json")), b(tmp.filePath("phone.json")), c(tmp.filePath("tablet.json"));
+    CHECK(a.authenticated() && a.tasks().isEmpty());
+    CHECK(a.save({}, "Original", "2026-12-09"));
+    CHECK(b.save({}, "Phone only", {}));
+    const auto id = a.tasks().first().toMap().value("id").toString();
+    exchange(a, b); exchange(b, a);
+    CHECK(a.tasks().size() == 2 && b.tasks().size() == 2);
+    CHECK(a.nearbyDigest() == b.nearbyDigest());
+
+    // Different fields independently edited while disconnected.
+    CHECK(a.save(id, "PC title", "2026-12-09"));
+    CHECK(b.save(id, "Original", "2026-12-10"));
+    exchange(a, b); exchange(b, a);
+    CHECK(task(a, id).value("title") == "PC title");
+    CHECK(task(a, id).value("due") == "2026-12-10");
+    CHECK(!task(a, id).value("draftConflict").toBool());
+    CHECK(a.nearbyDigest() == b.nearbyDigest());
+    exchange(a, c);
+
+    // All three competing titles stay visible until one is explicitly chosen.
+    CHECK(a.save(id, "A title", "2026-12-10"));
+    CHECK(b.save(id, "B title", "2026-12-10"));
+    CHECK(c.save(id, "C title", "2026-12-10"));
+    exchange(c, b); exchange(a, b); exchange(b, c); exchange(c, a);
+    CHECK(a.nearbyDigest() == b.nearbyDigest() && b.nearbyDigest() == c.nearbyDigest());
+    const auto options = task(a, id).value("versions").toList();
+    CHECK(options.size() == 3);
+    const auto chosenTitle = options.last().toMap().value("title");
+    CHECK(a.resolveChoice(id, 2));
+    exchange(b, a); exchange(a, b); exchange(a, c);
+    CHECK(!task(a, id).value("draftConflict").toBool());
+    CHECK(task(c, id).value("title") == chosenTitle);
+    CHECK(a.nearbyDigest() == b.nearbyDigest() && b.nearbyDigest() == c.nearbyDigest());
+
+    // A delete and a stale offline edit are retained, not auto-deleted.
+    CHECK(a.erase(id) && task(a, id).isEmpty());
+    CHECK(b.setDone(id, true));
+    exchange(a, b); exchange(b, a);
+    CHECK(task(a, id).value("draftConflict").toBool());
+    const auto deletion = task(a, id).value("versions").toList();
+    CHECK(deletion.size() == 2 && deletion.last().toMap().value("deleted").toBool());
+    CHECK(a.resolveChoice(id, 0));
+    exchange(a, b);
+    CHECK(task(a, id).value("done").toBool() && task(b, id).value("done").toBool());
+    CHECK(!task(b, id).value("draftConflict").toBool());
+
+    // Replayed snapshots are idempotent and do not wake another sync.
+    int updates = 0;
+    QObject::connect(&a, &TaskStore::changed, &a, [&]{ ++updates; });
+    exchange(b, a); exchange(b, a);
+    CHECK(updates == 0);
+
+    // Reject malformed input atomically.
+    const auto before = a.nearbyDigest();
+    auto invalid = b.exportNearby();
+    invalid.append(QJsonObject{{"id", "invalid"}});
+    CHECK(!a.importNearby(invalid) && a.nearbyDigest() == before);
+    CHECK(updates == 0);
+
+    TaskStore reopened(tmp.filePath("pc.json"));
+    CHECK(reopened.nearbyDigest() == a.nearbyDigest());
+    CHECK(reopened.erase(id));
+    exchange(reopened, c);
+    CHECK(task(c, id).isEmpty());
+
+    // More than one page: all IDs appear on lexicographic pagination.
+    for (int i = 0; i < 12; ++i) CHECK(a.save({}, QString::number(i), {}));
+    exchange(a, c); exchange(c, a);
+    CHECK(a.nearbyDigest() == c.nearbyDigest() && a.tasks().size() == 13);
+    return 0;
+}

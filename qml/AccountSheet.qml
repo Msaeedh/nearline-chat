@@ -1546,6 +1546,8 @@ Popup {
                     Icon {
                         objectName: "accountSendButton"
                         glyph: "send"
+                        // Pointer taps must not move focus away from the editor on a phone.
+                        focusPolicy: sheet.app.handheld ? Qt.TabFocus : Qt.StrongFocus
                         enabled: sheet.canSend && !sheet.autoSendVoice
                         Accessible.name: qsTr("Send")
                         onClicked: sheet.submit()
@@ -1591,12 +1593,7 @@ Popup {
                             }
                         }
                     }
-                    Action {
-                        Layout.fillWidth: true
-                        objectName: "accountLocalDevicesSyncSetup"
-                        text: qsTr("Online sync setup")
-                        onClicked: sheet.page = sheet.account.authenticated ? 1 : 0
-                    }
+
                 }
             }
         }

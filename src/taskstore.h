@@ -1,48 +1,75 @@
 #pragma once
 
+#include <QByteArray>
+#include <QJsonArray>
+#include <QJsonValue>
+#include <QMap>
 #include <QObject>
-#include <QHash>
-#include <QTimer>
-#include <QJsonObject>
+#include <QString>
 #include <QVariantList>
-#include "taskmerge.h"
+#include <array>
 
 class AccountClient;
 
+// GUI-thread store with no network calls. Only an authenticated, locally paired
+// transport may call the Nearby export/import API.
 class TaskStore final : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList tasks READ tasks NOTIFY changed)
     Q_PROPERTY(QString message READ message NOTIFY changed)
-    Q_PROPERTY(bool authenticated READ authenticated NOTIFY changed)
+    Q_PROPERTY(bool authenticated READ authenticated CONSTANT)
 public:
-    explicit TaskStore(AccountClient *account, QObject *parent = nullptr);
+    explicit TaskStore(AccountClient *legacyAccount, QObject *parent = nullptr);
+    explicit TaskStore(const QString &localFile, QObject *parent = nullptr);
+
     QVariantList tasks() const;
     QString message() const { return message_; }
-    bool authenticated() const;
+    bool authenticated() const { return true; }  // QML compatibility; no sign-in is required.
+
+    // Each complete row stays within this reply page. Fetch next using the
+    // last row's "id" as the exclusive cursor. Empty means end, not deletion.
+    QJsonArray exportNearby(const QString &afterId = {}, int limit = 3) const;
+    bool importNearby(const QJsonArray &rows);
+    QByteArray nearbyDigest() const;
+
     Q_INVOKABLE bool save(const QString &id, const QString &title, const QString &due);
     Q_INVOKABLE bool setDone(const QString &id, bool done);
     Q_INVOKABLE bool erase(const QString &id);
-    Q_INVOKABLE bool resolve(const QString &id, bool keepMine);
+    Q_INVOKABLE bool resolve(const QString &id, bool first);
+    Q_INVOKABLE bool resolveChoice(const QString &id, int choice);
 signals:
     void changed();
 private:
-    using Task = nearline::tasks::Task;
-    struct Row { Task base, draft; std::optional<Task> other; bool dirty = false, restore = false; };
-    static QJsonObject encode(const Task &task);
-    static std::optional<Task> decode(const QJsonObject &object);
-    static QString dueDate(const Task &task);
-    void refreshIdentity();
-    void cycle();
-    bool adopt(const Task &incoming);
+    using Clock = QMap<QString, qint64>;
+    enum Field { Title, Due, Done, Deleted, FieldCount };
+    struct Variant {
+        QJsonValue value;
+        QString author;
+        Clock clock;
+        bool operator==(const Variant &o) const {
+            return value == o.value && author == o.author && clock == o.clock;
+        }
+    };
+    using Versions = QList<Variant>;
+    using Row = std::array<Versions, FieldCount>;
+    static bool validId(const QString &id);
+    static bool validValue(Field field, const QJsonValue &value);
+    static bool includes(const Clock &newer, const Clock &older);
+    static Clock joined(Clock a, const Clock &b);
+    static Clock context(const Row &row);
+    static bool mergeVersions(Versions &versions, const Versions &incoming);
+    static QJsonObject encode(const QString &id, const Row &row);
+    static bool decode(const QJsonObject &object, QString &id, Row &row);
+    static Field conflict(const Row &row);
+    static QList<QJsonValue> choices(const Versions &versions);
+    bool writeField(Row &row, Field field, const QJsonValue &value) const;
     void load();
-    bool persist();
+    void importLegacy(AccountClient *account);
+    bool persist() const;
     bool update(const QString &id, const Row &row);
+    void showError(const QString &message);
     QString fileName_;
-    QString namespace_;
+    QString replica_;
     QString message_;
-    AccountClient *account_;
-    QHash<QString, Row> rows_;
-    QTimer pulse_;
-    qint64 nextRequestAt_ = 0;
-    QString inFlight_;
+    QMap<QString, Row> rows_;
 };

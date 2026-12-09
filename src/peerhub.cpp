@@ -444,6 +444,45 @@ void PeerHub::setDeviceSessionPort(quint16 port) {
     broadcast();
 }
 
+void PeerHub::setOfflinePairPort(quint16 port) {
+    if (offlinePairPort_ == port) return;
+    offlinePairPort_ = port;
+    broadcast();
+}
+void PeerHub::setNearbyTaskPort(quint16 port) {
+    if (nearbyTaskPort_ == port) return;
+    nearbyTaskPort_ = port;
+    broadcast();
+}
+QVariantList PeerHub::offlinePairingRoutes() const {
+    QVariantList result;
+    if (!active_) return result;
+    for (auto it = peers_.cbegin(); it != peers_.cend(); ++it) {
+        const auto &peer = it.value();
+        if (!peer.online || peer.securityConflict || peer.advertisedCertificate.size() != 32
+                || !localAddress(peer.address) || !PrivateHost::allowed(peer.address) || PrivateHost::vpn(peer.address))
+            continue;
+        const auto type = peer.deviceType == "mobile" ? QStringLiteral("phone")
+            : peer.deviceType == "desktop" ? QStringLiteral("pc") : QString();
+        if (type.isEmpty()) continue;
+        result.append(QVariantMap{{"id", it.key()}, {"name", peer.name}, {"device_type", type},
+            {"address", peer.address.toString()}, {"port", peer.offlinePairPort}, {"fingerprint", peer.advertisedCertificate}});
+    }
+    return result;
+}
+QVariantList PeerHub::nearbyTaskRoutes() const {
+    QVariantList result;
+    if (!active_) return result;
+    for (const auto &peer : peers_) {
+        if (!peer.online || peer.securityConflict || !peer.nearbyTaskPort
+            || peer.advertisedCertificate.size() != 32 || !localAddress(peer.address)
+            || !PrivateHost::allowed(peer.address) || PrivateHost::vpn(peer.address)) continue;
+        result.append(QVariantMap{{"address", peer.address.toString()}, {"port", peer.nearbyTaskPort},
+                                   {"fingerprint", peer.advertisedCertificate}});
+    }
+    return result;
+}
+
 QVariantList PeerHub::deviceSessionRoutes() const {
     QVariantList result;
     if (!active_) return result;
@@ -830,11 +869,15 @@ QJsonObject PeerHub::discoveryAnnouncement() const {
         {"interactions", kInteractionProtocolVersion}, {"messageMutation", true}, {"probeToken", probeToken_}, {"sessionAcks", true},
         {"avatarVersion", QString::fromLatin1(sharedAvatarHash_)},
         {"tlsCertificate", QString::fromLatin1(NearlineSecurity::deviceFingerprint().toHex())}};
-    if (deviceSessionPort_) {
-        announcement.insert("deviceSessionPort", deviceSessionPort_);
+    const auto fitPort = [&](const char *key, quint16 port) {
+        if (!port) return;
+        announcement.insert(key, port);
         if (QJsonDocument(announcement).toJson(QJsonDocument::Compact).size() > kMaxDiscovery)
-            announcement.remove("deviceSessionPort");
-    }
+            announcement.remove(key);
+    };
+    fitPort("lp", offlinePairPort_);
+    fitPort("tp", nearbyTaskPort_);
+    fitPort("deviceSessionPort", deviceSessionPort_);
     return announcement;
 }
 QByteArray PeerHub::discoveryStamp() const {
@@ -1003,6 +1046,11 @@ bool PeerHub::observePeer(const QJsonObject &json, const QHostAddress &sender,
     const quint16 transferPort = advertised > 0 && advertised <= 65535 ? quint16(advertised) : 0;
     const int sessionPort = json.value("deviceSessionPort").toInt();
     const quint16 deviceSessionPort = sessionPort > 0 && sessionPort <= 65535 ? quint16(sessionPort) : 0;
+    const auto readPort = [&](const char *key) -> quint16 {
+        const auto value = json.value(key).toInt();
+        return value > 0 && value <= 65535 ? quint16(value) : 0;
+    };
+    const auto offlinePairPort = readPort("lp"), nearbyTaskPort = readPort("tp");
     const auto announcedPhoto = validAvatarDigest(json.value("avatarVersion"));
     const bool interactions = json.value("interactions").toInt() == kInteractionProtocolVersion;
     const bool mutation = json.value("messageMutation").toBool() && interactions;
@@ -1010,6 +1058,7 @@ bool PeerHub::observePeer(const QJsonObject &json, const QHostAddress &sender,
     const bool changed = found->securityConflict || found->deviceType != type || (preferSender && found->address != sender)
         || found->avatarHash != announcedPhoto || becameOnline || found->name != name
         || found->transferPort != transferPort || found->deviceSessionPort != deviceSessionPort || found->interactions != interactions
+        || found->offlinePairPort != offlinePairPort || found->nearbyTaskPort != nearbyTaskPort
         || found->messageMutation != mutation || endpointChanged;
     found->name = name;
     found->deviceType = type;
@@ -1026,6 +1075,8 @@ bool PeerHub::observePeer(const QJsonObject &json, const QHostAddress &sender,
     found->messageMutation = mutation;
     found->transferPort = transferPort;
     found->deviceSessionPort = deviceSessionPort;
+    found->offlinePairPort = offlinePairPort;
+    found->nearbyTaskPort = nearbyTaskPort;
     found->avatarHash = announcedPhoto;
     if (trustedRoute) {
         found->online = true;
