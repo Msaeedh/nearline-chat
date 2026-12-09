@@ -2,17 +2,15 @@ name: Package Nearline Chat
 
 on:
   push:
-    # The work branch is test-only. The dedicated preview branch builds, tests, and publishes one prerelease.
-    branches: [work/issue-9, preview/nearline-1.6.1]
-    paths: ['.github/workflows/release.yml', 'src/**', 'qml/**', 'android/**', 'tests/**', 'CMakeLists.txt']
+    branches: [work/issue-10]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: nearline-package-${{ github.ref }}
-  cancel-in-progress: false
+  group: nearline-issue-10-test-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   QT_VERSION: '6.8.3'
@@ -22,69 +20,11 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       label: ${{ steps.version.outputs.label }}
-      release: ${{ steps.version.outputs.release }}
-      release_kind: ${{ steps.version.outputs.release_kind }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
       - id: version
         shell: bash
         run: |
-          set -euo pipefail
-          release_event=false
-          release_kind=none
-          label="preview-${GITHUB_SHA:0:12}"
-          core="$(sed -nE 's/^project\(NearlineChat VERSION ([0-9]+\.[0-9]+\.[0-9]+).*$/\1/p' CMakeLists.txt)"
-          channel=preview
-          if [[ -f packaging/release-channel.txt ]]; then
-            channel="$(cat packaging/release-channel.txt)"
-          fi
-          case "$channel" in preview|stable) ;; *) echo "Invalid release channel" >&2; exit 2 ;; esac
-          if [[ "$GITHUB_REF" == refs/heads/preview/nearline-1.6.1 ]]; then
-            [[ "$core" == 1.6.1 && -s docs/releases/v1.6.1-preview.1.md ]] || {
-              echo "The unofficial preview requires version 1.6.1 and handwritten preview notes." >&2; exit 2;
-            }
-            printf '%s\n' 'label=v1.6.1-preview.1' 'release=true' 'release_kind=validated-preview' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if [[ "$GITHUB_REF" == refs/heads/master && "$GITHUB_EVENT_NAME" == push ]]; then
-            requested="$(cat packaging/release-version.txt)"
-            if [[ "$channel" == preview ]]; then
-              label="$requested"
-              release_event=true
-              release_kind=preview
-            elif [[ -f packaging/publish-version.txt && "$(cat packaging/publish-version.txt)" == "$requested" ]]; then
-              label="$requested"
-              release_event=true
-              release_kind=stable
-            fi
-          fi
-          if [[ "$channel" == stable && "$release_event" == false && "$GITHUB_REF" != refs/heads/work/issue-9 ]]; then
-            if [[ "v$core" != "$(cat packaging/release-version.txt)" ]]; then
-              echo "Stable candidate version does not match CMakeLists.txt." >&2
-              exit 2
-            fi
-            label="v$core-rc-${GITHUB_SHA:0:12}"
-          fi
-          if [[ "$release_event" == true ]]; then
-            if ! [[ "$label" =~ ^v(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]]; then
-              echo "Expected a version like v0.2.1, with components 0–999." >&2
-              exit 2
-            fi
-            cmake_version="$(sed -nE 's/^project\(NearlineChat VERSION ([0-9]+\.[0-9]+\.[0-9]+).*$/\1/p' CMakeLists.txt)"
-            core="${label#v}"
-            if [[ "$core" != "$cmake_version" ]]; then
-              echo "Release version $label does not match CMake project version $cmake_version" >&2
-              exit 2
-            fi
-            notes="docs/releases/$label.md"
-            if [[ ! -s "$notes" ]] || ! grep -q '[^[:space:]]' "$notes"; then
-              echo "Write version-specific release notes in $notes before publishing." >&2
-              exit 2
-            fi
-          fi
-          printf 'label=%s\nrelease=%s\nrelease_kind=%s\n' "$label" "$release_event" "$release_kind" >> "$GITHUB_OUTPUT"
+          echo "label=preview-${GITHUB_SHA:0:12}" >> "$GITHUB_OUTPUT"
 
   windows:
     needs: version
@@ -209,70 +149,3 @@ jobs:
           path: out/release/*
           if-no-files-found: error
           retention-days: 10
-
-  publish-release:
-    if: ${{ !cancelled() && (needs.version.outputs.release_kind == 'preview' || needs.version.outputs.release_kind == 'stable' || needs.version.outputs.release_kind == 'validated-preview') && needs.android.result == 'success' && needs.windows.result == 'success' }}
-    needs: [version, android, windows]
-    runs-on: ubuntu-24.04
-    concurrency:
-      group: nearline-publish
-      cancel-in-progress: false
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: nearline-android-candidate
-          path: packages
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: nearline-windows
-          path: packages
-      - name: Publish verified packages with the handwritten notes
-        shell: bash
-        working-directory: packages
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          VERSION_LABEL: ${{ needs.version.outputs.label }}
-          RELEASE_KIND: ${{ needs.version.outputs.release_kind }}
-        run: |
-          set -euo pipefail
-          android="NearlineChat-$VERSION_LABEL-android-arm64-preview.apk"
-          windows="NearlineChat-$VERSION_LABEL-windows-x64.zip"
-          sha256sum --strict --check "$android.sha256" "$windows.sha256"
-          assets=("$android" "$android.sha256" "$windows" "$windows.sha256")
-          if gh release view "$VERSION_LABEL" >/dev/null 2>&1; then
-            tagged_sha="$(gh api "repos/$GH_REPO/commits/$VERSION_LABEL" --jq .sha)"
-            [[ "$tagged_sha" == "$GITHUB_SHA" ]] || { echo "A release already exists for a different commit."; exit 1; }
-            echo "Release $VERSION_LABEL already exists at this commit; leaving it unchanged."
-            exit 0
-          fi
-          if [[ "$RELEASE_KIND" == stable ]]; then
-            current="$(gh release view --json tagName --jq .tagName 2>/dev/null || true)"
-            if [[ "$current" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$current" != "$VERSION_LABEL" ]]; then
-              newest="$(printf '%s\n' "$current" "$VERSION_LABEL" | sort -V | tail -n 1)"
-              [[ "$newest" == "$VERSION_LABEL" ]] || { echo "Stable version must be newer than $current."; exit 1; }
-            fi
-          fi
-          ref_count="$(gh api "repos/$GH_REPO/git/matching-refs/tags/$VERSION_LABEL" --jq "[.[] | select(.ref == \"refs/tags/$VERSION_LABEL\")] | length")"
-          options=(--target "$GITHUB_SHA")
-          if [[ "$ref_count" == 1 ]]; then
-            tagged_sha="$(gh api "repos/$GH_REPO/commits/$VERSION_LABEL" --jq .sha)"
-            [[ "$tagged_sha" == "$GITHUB_SHA" ]] || { echo "Tag $VERSION_LABEL points elsewhere." >&2; exit 1; }
-            options=(--verify-tag)
-          fi
-          notes="$GITHUB_WORKSPACE/docs/releases/$VERSION_LABEL.md"
-          test -s "$notes"
-          title="Nearline Chat $VERSION_LABEL"
-          case "$RELEASE_KIND" in
-            preview) options+=(--prerelease); title+=" Preview" ;;
-            validated-preview) options+=(--prerelease --latest=false); title+=" (Nearby pairing preview)" ;;
-            stable) options+=(--latest) ;;
-            *) echo "Unexpected release type." >&2; exit 1 ;;
-          esac
-          gh release create "$VERSION_LABEL" "${assets[@]}" "${options[@]}" \
-            --title "$title" --notes-file "$notes"
