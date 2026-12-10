@@ -149,10 +149,16 @@ ApplicationWindow {
     readonly property bool conversationPageOpen: roomWorkspaceVisible ? !!openRoomId.length
         : ((compact ? mobileConversation : selected) || internetDirect)
     readonly property bool sidebarVisible: !compact || (!roomWorkspaceVisible && !mobileConversation)
-    readonly property bool canGoBack: !nameSheet.opened && !settings.opened && !inviteSheet.opened
+    property var forwardLocations: []
+    property bool replayingNavigation: false
+    readonly property bool pairedConversation: !internetMode && pairedNearbyIds.includes(activePeerId)
+    readonly property bool navigationAvailable: !nameSheet.opened && !settings.opened && !inviteSheet.opened
         && !noticeSheet.opened && !leaveRoomSheet.opened && !deleteChatSheet.opened
-        && !peerProfileSheet.opened && !roomQrScanner.opened && !helpAbout.opened && !mainNavigation.visible
-        && (deviceConnections.opened || internetMode || mobileConversation || selected)
+        && !peerProfileSheet.opened && !roomQrScanner.opened && !helpAbout.opened && !messageReaction.opened
+    readonly property bool canGoBack: navigationAvailable
+        && (mainNavigation.visible || deviceConnections.opened || internetMode || mobileConversation || selected)
+    readonly property bool canGoForward: !handheld && navigationAvailable && !mainNavigation.visible
+        && !deviceConnections.opened && forwardLocations.length > 0
     onOpenRoomIdChanged: rooms.setViewedRoom(internetMode ? openRoomId : "")
     onActiveRoomChanged: {
         if (openRoomId.length && (!activeRoom || activeRoom.id !== openRoomId))
@@ -418,6 +424,7 @@ ApplicationWindow {
     function chooseNetwork(useInternet) {
         if (internetMode === useInternet) return true
         if (!canNavigateCall()) return false
+        clearForwardNavigation()
         stash()
         clearAttachment()
         Qt.inputMethod.hide()
@@ -436,28 +443,68 @@ ApplicationWindow {
         if (!canNavigateCall()) return
         settings.openRoomConnection(page)
     }
+    function navigationLocation() {
+        return {internet: internetMode, direct: !internetMode || internetDirect, peer: activePeerId,
+                room: openRoomId, tab: homeTab}
+    }
+    function clearForwardNavigation() {
+        if (!replayingNavigation && forwardLocations.length) forwardLocations = []
+    }
     function goBack() {
         if (!canGoBack) return false
+        if (mainNavigation.visible) {
+            mainNavigation.close()
+            return true
+        }
         if (deviceConnections.opened) {
             deviceConnections.back()
             return true
         }
-        if (internetDirect) {
-            leaveConversation()
-            return true
+        const previous = navigationLocation()
+        const selfChat = pairedConversation
+        replayingNavigation = true
+        try {
+            if (internetDirect) {
+                leaveConversation()
+            } else if (internetMode) {
+                if (!(openRoomId.length ? showRoomDirectory() : chooseNetwork(false))) return false
+            } else {
+                leaveConversation()
+            }
+        } finally {
+            replayingNavigation = false
         }
-        if (internetMode) {
-            if (openRoomId.length) return showRoomDirectory()
-            return chooseNetwork(false)
-        }
-        leaveConversation()
+        if (!handheld) forwardLocations = forwardLocations.concat(previous)
+        if (selfChat) localPairingSheet.open()
         return true
+    }
+    function goForward() {
+        if (!canGoForward || !canNavigateCall()) return false
+        const destination = forwardLocations[forwardLocations.length - 1]
+        forwardLocations = forwardLocations.slice(0, -1)
+        replayingNavigation = true
+        try {
+            localPairingSheet.close()
+            if (destination.internet && destination.room) {
+                if (!switchRoom(destination.room)) return false
+                if (destination.direct && destination.peer) enterPeer(destination.peer)
+            } else if (destination.internet) {
+                if (!openRooms()) return false
+            } else if (chooseNetwork(false)) {
+                homeTab = destination.tab
+                if (destination.peer) enterPeer(destination.peer)
+            } else return false
+            return true
+        } finally {
+            replayingNavigation = false
+        }
     }
     function enterNearby(peerId) {
         if (accountSheet.docked && accountSheet.opened) accountSheet.close()
         if (chooseNetwork(false)) enterPeer(peerId)
     }
     function switchRoom(roomId) {
+        clearForwardNavigation()
         if (accountSheet.docked && accountSheet.opened) accountSheet.close()
         if (!(activeRoom && roomId === activeRoom.id && internetMode)) {
             if (!canNavigateCall()) return false
@@ -530,6 +577,7 @@ ApplicationWindow {
     }
 
     function enterPeer(peerId) {
+        clearForwardNavigation()
         if (accountSheet.docked && accountSheet.opened) accountSheet.close()
         stash()
         mesh.selectPeer(peerId)
@@ -1646,12 +1694,19 @@ ApplicationWindow {
                                         }
                                         contentItem: RowLayout {
                                             spacing: 8
-                                            Avatar { person: lanMesh.displayName; photo: preferences.profilePhoto; side: 34 }
+                                            Avatar {
+                                                person: lanMesh.displayName
+                                                photo: lanMesh.temporaryProfile ? lanMesh.temporaryProfilePhoto : preferences.profilePhoto
+                                                side: 34
+                                            }
                                             ColumnLayout {
                                                 Layout.fillWidth: true
                                                 spacing: 2
                                                 LabelText { text: lanMesh.displayName || qsTr("This device"); font.weight: Font.DemiBold; Layout.fillWidth: true }
-                                                SmallText { text: qsTr("Your profile"); Layout.fillWidth: true }
+                                                SmallText {
+                                                    text: lanMesh.temporaryProfile ? qsTr("Temporary PC profile") : qsTr("Your profile")
+                                                    Layout.fillWidth: true
+                                                }
                                             }
                                             LabelText { text: "›"; color: win.accent; font.pixelSize: 20; Accessible.ignored: true }
                                         }
@@ -1759,8 +1814,9 @@ ApplicationWindow {
                                     AppIconAction {
                                         objectName: "backToPeopleButton"
                                         glyph: "back"
-                                        Accessible.name: win.internetMode ? qsTr("Back to room") : qsTr("Back to nearby people")
-                                        onClicked: win.leaveConversation()
+                                        Accessible.name: win.pairedConversation ? qsTr("Back to My Devices")
+                                            : win.internetMode ? qsTr("Back to room") : qsTr("Back to nearby people")
+                                        onClicked: win.goBack()
                                     }
                                     Button {
                                         objectName: "chatHeaderProfile"
@@ -1798,7 +1854,8 @@ ApplicationWindow {
                                                         && (connection === "identity-changed" || connection === "upgrade-required")
                                                     text: securityBlocked ? win.nearbyStatus(connection)
                                                         : win.selectedOnline
-                                                          ? (win.internetMode ? win.roomTitle + qsTr(" · Online") : qsTr("Nearby · Ready to chat"))
+                                                          ? (win.pairedConversation ? qsTr("My Devices · Linked-device chat")
+                                                             : win.internetMode ? win.roomTitle + qsTr(" · Online") : qsTr("Nearby · Ready to chat"))
                                                           : qsTr("Offline · History on this device")
                                                     color: securityBlocked ? (win.dark ? "#ffac98" : "#973627") : win.hint
                                                     Layout.fillWidth: true
@@ -2493,7 +2550,7 @@ ApplicationWindow {
     }
 
     function openName(firstRun) {
-        nameField.text = lanMesh.displayName
+        nameField.text = lanMesh.savedDisplayName
         nameSheet.requiredSetup = firstRun === true || win.needsProfile
         nameSheet.fieldError = ""
         nameSheet.photoError = ""
@@ -2517,7 +2574,6 @@ ApplicationWindow {
         }
         const wasRequired = nameSheet.requiredSetup
         lanMesh.displayName = candidate
-        rooms.setDisplayName(candidate)
         nameSheet.close()
         Qt.inputMethod.hide()
         if (wasRequired) {
@@ -2629,6 +2685,13 @@ ApplicationWindow {
                     text: nameSheet.requiredSetup ? qsTr("Welcome to Nearline") : qsTr("Your profile")
                     font.pixelSize: 23
                     font.weight: Font.DemiBold
+                    Layout.fillWidth: true
+                }
+                SmallText {
+                    visible: lanMesh.temporaryProfile
+                    objectName: "temporaryPcProfileNotice"
+                    text: qsTr("Temporary PC profile: %1. Your saved name and photo return when the PC disconnects. Changes below are saved only on this device.").arg(lanMesh.displayName)
+                    wrapMode: Text.WordWrap
                     Layout.fillWidth: true
                 }
                 SmallText { text: qsTr("Choose the name people will see in chats."); wrapMode: Text.WordWrap; Layout.fillWidth: true }
@@ -2759,6 +2822,8 @@ ApplicationWindow {
         }
     }
     function openMessageMenu(roomWide, messageId, position) {
+        if (!win.messageViewingAllowed || messageReaction.opened || !messageId) return
+        if (roomWide !== win.roomWorkspaceVisible) return
         messageReaction.roomWide = roomWide
         messageReaction.openFor(messageId, position)
     }
@@ -2963,15 +3028,15 @@ ApplicationWindow {
         }
     }
 
-    Drawer {
+    Popup {
         id: mainNavigation
         objectName: "mainNavigationDrawer"
         parent: Overlay.overlay
-        edge: Qt.LeftEdge
+        // Explicit side sheet. Android's system edge gestures never open it.
+        x: 0
+        y: 0
         width: Math.min(290, win.width * 0.86)
         height: parent ? parent.height : win.height
-        interactive: win.handheld && win.mainNavigationAvailable
-        dragMargin: 20
         modal: true
         focus: true
         padding: 0
@@ -3089,10 +3154,14 @@ ApplicationWindow {
         app: win
         bridge: localPairing
         devices: win.ownNearbyDevices
-        candidates: win.sortedNearby.filter(peer => peer.online && peer.name === lanMesh.displayName)
-            .map(peer => ({id: peer.id, name: peer.name, device_type: peer.deviceType === "mobile" ? "phone" : "pc", online: peer.online}))
+        Component.onCompleted: {
+            if ("chatPeerIds" in localPairingSheet)
+                localPairingSheet.chatPeerIds = Qt.binding(() => lanMesh.peers.map(peer => peer.id))
+        }
         onControlsRequested: function(peerId) { deviceConnections.open(peerId) }
-        onChatRequested: function(peerId) { win.enterNearby(peerId) }
+        onChatRequested: function(peerId) {
+            if (win.pairedNearbyIds.includes(peerId)) win.enterNearby(peerId)
+        }
     }
     Connections {
         target: deviceCompanion
@@ -3609,11 +3678,19 @@ ApplicationWindow {
         enabled: !win.handheld && win.canGoBack
         onActivated: win.goBack()
     }
+    Shortcut {
+        sequence: "Alt+Right"
+        enabled: win.canGoForward
+        onActivated: win.goForward()
+    }
     TapHandler {
         parent: win.contentItem
-        enabled: !win.handheld && win.canGoBack
+        enabled: !win.handheld && (win.canGoBack || win.canGoForward)
         acceptedDevices: PointerDevice.Mouse
-        acceptedButtons: Qt.BackButton
-        onTapped: win.goBack()
+        acceptedButtons: Qt.BackButton | Qt.ForwardButton
+        onTapped: (point, button) => {
+            if (button === Qt.BackButton) win.goBack()
+            else if (button === Qt.ForwardButton) win.goForward()
+        }
     }
 }

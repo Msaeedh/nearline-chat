@@ -48,8 +48,8 @@ public final class NearlineApprovedInput extends AccessibilityService {
 
     public static boolean enabled() { return service != null; }
 
-    /** Only after the local target user accepts this session in the local dialog. */
-    public static boolean grant(Activity activity, long session) {
+    /** Only after the owner has authorized this peer and Android approved this projection. */
+    public static boolean grant(Context activity, long session) {
         if (Build.VERSION.SDK_INT < 34 || Looper.myLooper() != Looper.getMainLooper() ||
                 session <= 0 || service == null || !usable(activity) ||
                 !geometryMatches(activity, session)) return false;

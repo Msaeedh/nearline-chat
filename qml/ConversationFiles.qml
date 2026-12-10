@@ -151,13 +151,15 @@ Popup {
         RowLayout {
             Layout.fillWidth: true
             visible: sheet.rows.length > 0
-            ComboBox {
+            NLComboBox {
+                theme: sheet.appWindow
                 id: statusPicker
                 Layout.fillWidth: true
                 model: [qsTr("All downloads"), qsTr("Downloaded"), qsTr("Failed to download")]
                 Accessible.name: qsTr("Download status filter")
             }
-            ComboBox {
+            NLComboBox {
+                theme: sheet.appWindow
                 Layout.fillWidth: true
                 visible: sheet.downloaded.length > 0
                 model: [qsTr("Older than 30 days"), qsTr("At least 10 MiB")]

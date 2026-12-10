@@ -55,11 +55,23 @@ int main(int argc, char **argv) {
     CHECK(!root.value("rows").toArray().isEmpty());
     CHECK(!host.command({{"action", "enter"}, {"name", ".."}}).value("ok").toBool());
     CHECK(!host.command({{"action", "mkdir"}, {"name", "NeverCreatesAtVolumeList"}}).value("ok").toBool());
+    const auto volumeName = QStringLiteral("Drive ") + QChar::fromLatin1(drive);
+    const auto driveContents = host.command({{"action", "enter"}, {"name", volumeName}});
+    if (!driveContents.value("ok").toBool()) {
+        qCritical("Drive-list entry failed: %s", qPrintable(driveContents.value("error").toString()));
+        return 2;
+    }
+    CHECK(driveContents.value("rows").isArray() && driveContents.value("back").toBool()
+        && !driveContents.value("volumes").toBool());
+    CHECK(host.command({{"action", "list"}}).value("ok").toBool());
+    CHECK(host.command({{"action", "back"}}).value("volumes").toBool());
+    CHECK(host.command({{"action", "enter"}, {"name", volumeName}}).value("ok").toBool());
     host.stop();
     CHECK(!host.command({{"action", "list"}}).value("ok").toBool());
 
     WindowsLinkedStorage storage;
     CHECK(!storage.startVolume('!'));
+    CHECK(storage.browseError() == WindowsLinkedStorage::BrowseError::Unavailable);
     CHECK(storage.startVolume(drive));
     std::vector<WindowsLinkedStorage::Entry> rows;
     CHECK(storage.list(leaf, rows));

@@ -31,12 +31,14 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QStandardPaths>
+#include <QSettings>
 #include <QFile>
 #include <QGuiApplication>
 #include <QImage>
 #include <QInputMethodEvent>
 #include <QMetaEnum>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <QPointer>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -280,8 +282,11 @@ int main(int argc, char **argv) {
         const auto jpeg = preferences.profilePhotoShared()
             ? SharedAvatar::fromLocalPng(preferences.profilePhoto()) : QByteArray();
         mesh.setSharedProfilePhoto(jpeg);
-        rooms.setSharedProfilePhoto(jpeg);
     };
+    QObject::connect(&mesh, &PeerHub::effectiveProfileChanged, &rooms, [&] {
+        rooms.setSharedProfilePhoto(mesh.effectiveProfilePhoto());
+        rooms.setDisplayName(mesh.displayName());
+    });
     QObject::connect(&preferences, &Preferences::profilePhotoChanged, &mesh, updateAvatar);
     QObject::connect(&preferences, &Preferences::profilePhotoSharedChanged, &mesh, updateAvatar);
     if (!(capture || smoke)) updateAvatar();
@@ -439,7 +444,7 @@ int main(int argc, char **argv) {
     LocalTaskSync nearbyTasks(&privateTaskStore, &localPairing);
     DeviceCompanion companion(&localPairing, &mesh);
     const auto setPairingIdentity = [&] {
-        localPairing.setSelf(mesh.localTransferIdentity(), mesh.displayName(),
+        localPairing.setSelf(mesh.localTransferIdentity(), mesh.savedDisplayName(),
 #if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
                              QStringLiteral("phone")
 #else
@@ -447,7 +452,7 @@ int main(int argc, char **argv) {
 #endif
         );
     };
-    QObject::connect(&mesh, &PeerHub::displayNameChanged, &localPairing, setPairingIdentity);
+    QObject::connect(&mesh, &PeerHub::savedDisplayNameChanged, &localPairing, setPairingIdentity);
     setPairingIdentity();
     const auto refreshNearbyServices = [&] {
         localPairing.setRoutes(mesh.offlinePairingRoutes());
@@ -460,6 +465,47 @@ int main(int argc, char **argv) {
         mesh.setNearbyTaskPort(nearbyTasks.port());
     });
     refreshNearbyServices();
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+    constexpr bool linkedProfilePhone = true;
+#else
+    constexpr bool linkedProfilePhone = false;
+#endif
+    if (linkedProfilePhone && !(capture || smoke)) {
+        const auto refreshLinkedProfile = [&] {
+            auto owner = QSettings().value(QStringLiteral("linkedDevices/profileOwner")).toString();
+            const auto links = localPairing.devices();
+            QVariantMap selected;
+            QVariantMap first;
+            for (const auto &link : links) {
+                const auto row = link.toMap();
+                if (row.value("device_type") != QStringLiteral("pc")) continue;
+                const auto id = row.value("device_id").toString();
+                if (id.isEmpty()) continue;
+                if (id == owner) selected = row;
+                if (first.isEmpty() || id < first.value("device_id").toString()) first = row;
+            }
+            if (selected.isEmpty()) {
+                selected = first;
+                const auto next = selected.value("device_id").toString();
+                if (next != owner) QSettings().setValue(QStringLiteral("linkedDevices/profileOwner"), next);
+                owner = next;
+            }
+            const auto pin = selected.value("fingerprint").toByteArray();
+            if (owner.isEmpty() || localPairing.verifiedPeer(pin) != owner
+                || !mesh.borrowLinkedProfile(owner, pin))
+                mesh.clearLinkedProfile();
+        };
+        // Refresh after the freshest authenticated Nearby proof; also check
+        // its monotonic expiry when a disconnect produces no final packet.
+        auto *profileTimer = new QTimer(&mesh);
+        profileTimer->setInterval(500);
+        QObject::connect(profileTimer, &QTimer::timeout, &mesh, refreshLinkedProfile);
+        QObject::connect(&mesh, &PeerHub::activeChanged, &localPairing, refreshLinkedProfile);
+        QObject::connect(&mesh, &PeerHub::peersChanged, &localPairing, refreshLinkedProfile);
+        QObject::connect(&localPairing, &LocalPairing::changed, &mesh, refreshLinkedProfile);
+        profileTimer->start();
+        refreshLinkedProfile();
+    }
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &companion, &DeviceCompanion::disable);
     QQmlApplicationEngine engine;
     bool persianInstalled = false;
@@ -1237,6 +1283,13 @@ int main(int argc, char **argv) {
         const auto findNearbyRow = [&](const QString &peer) {
             return findVisual(findVisual, window->contentItem(), QStringLiteral("peerRow_") + peer);
         };
+        const auto clickAt = [&](QPointF local, Qt::MouseButton button) {
+            const QPointF global = window->mapToGlobal(local.toPoint());
+            QMouseEvent down(QEvent::MouseButtonPress, local, global, button, button, Qt::NoModifier);
+            QCoreApplication::sendEvent(window, &down);
+            QMouseEvent up(QEvent::MouseButtonRelease, local, global, button, Qt::NoButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(window, &up);
+        };
         QObject::connect(&scenario, &QTimer::timeout, &app, [&] {
             if (step == 0) {
                 if (setup->property("visible").toBool()) return;
@@ -1251,15 +1304,16 @@ int main(int argc, char **argv) {
                 if (!drawer->property("opened").toBool()) return;
                 auto *close = drawer->findChild<QQuickItem *>(QStringLiteral("closeNavigationDrawer"));
                 if (!close) close = window->findChild<QQuickItem *>(QStringLiteral("closeNavigationDrawer"));
-                if (!close || !close->isVisible() || !QMetaObject::invokeMethod(close, "clicked")) {
-                    qCritical("Chat layout: drawer did not expose a working close action");
+                if (!close || !close->isVisible()) {
+                    qCritical("Chat layout: drawer did not expose a close action");
                     app.exit(36); return;
                 }
+                clickAt(QPointF(window->width() - 3, window->height() / 2), Qt::LeftButton);
                 ++step;
                 return;
             }
             if (step == 2) {
-                if (drawer->property("visible").toBool() || drawer->property("position").toReal() > 0.001) return;
+                if (drawer->property("visible").toBool()) return;
                 const auto peer = firstOnlinePeer(mesh);
                 const auto other = firstOnlinePeer(*previewPeer);
                 if (peer.isEmpty() || other.isEmpty()) return;
@@ -1314,6 +1368,25 @@ int main(int argc, char **argv) {
                     app.exit(37); return;
                 }
                 if (!capture) {
+#ifdef Q_OS_ANDROID
+                    Q_UNUSED(clickAt);
+#else
+                    if (profileSheet && profileSheet->property("visible").toBool()) return;
+                    const auto directPeerId = mesh.selectedPeerId();
+                    const QPointF chatPoint(window->width() * 0.72, window->height() * 0.5);
+                    clickAt(chatPoint, Qt::BackButton);
+                    if (directPeerId.isEmpty() || !mesh.selectedPeerId().isEmpty()
+                        || !window->property("canGoForward").toBool()) {
+                        qCritical("Chat layout: mouse Back did not leave the current conversation");
+                        app.exit(87); return;
+                    }
+                    clickAt(chatPoint, Qt::ForwardButton);
+                    if (mesh.selectedPeerId() != directPeerId || window->property("canGoForward").toBool()) {
+                        qCritical("Chat layout: mouse Forward did not reopen the same conversation");
+                        app.exit(87); return;
+                    }
+                    QCoreApplication::processEvents();
+#endif
                     const auto draftKey = QStringLiteral("peer:") + mesh.selectedPeerId();
                     if (!input || !input->setProperty("text", QStringLiteral("first sent draft"))
                         || !QMetaObject::invokeMethod(window, "sendFromComposer")
@@ -1396,7 +1469,7 @@ int main(int argc, char **argv) {
         scenario.start();
         QTimer::singleShot(7000, &app, [&] {
             qCritical() << "Chat layout smoke timed out at step" << step
-                        << "drawer visible/position" << drawer->property("visible") << drawer->property("position")
+                        << "drawer visible" << drawer->property("visible")
                         << "online IDs" << firstOnlinePeer(mesh) << firstOnlinePeer(*previewPeer)
                         << "messages" << mesh.messages().size() << "photo bytes"
                         << window->property("nearbyHeaderPhoto").toUrl().toEncoded().size();

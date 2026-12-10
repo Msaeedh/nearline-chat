@@ -196,7 +196,7 @@ PeerHub::PeerHub(DiscoveryOptions options, QObject *parent)
       history_(options_.savePreferences && options_.saveHistory ? QStringLiteral("nearby-v1") : QString()),
       id_(history_.ownId()), probeToken_(newId()) {
     clock_.start();
-    displayName_ = options_.savePreferences
+    displayName_ = savedDisplayName_ = options_.savePreferences
         ? normalizedDisplayName(QSettings().value("discovery/displayName").toString())
         : QString();
     if (options_.savePreferences) {
@@ -427,11 +427,42 @@ QString PeerHub::normalizedDisplayName(const QString &name) const {
 
 void PeerHub::setDisplayName(const QString &name) {
     const auto next = normalizedDisplayName(name);
-    if (next.isEmpty() || displayName_ == next) return;
-    displayName_ = next;
-    if (options_.savePreferences) QSettings().setValue("discovery/displayName", displayName_);
-    emit displayNameChanged();
+    if (next.isEmpty() || savedDisplayName_ == next) return;
+    savedDisplayName_ = next;
+    if (options_.savePreferences) QSettings().setValue("discovery/displayName", savedDisplayName_);
+    emit savedDisplayNameChanged();
+    if (!temporaryProfile()) applyEffectiveProfile(savedDisplayName_, savedSharedAvatar_, {});
+}
+
+void PeerHub::applyEffectiveProfile(const QString &name, const QByteArray &photo, const QString &owner) {
+    const bool renamed = name != displayName_;
+    if (!renamed && photo == sharedAvatar_ && owner == profileOwner_) return;
+    displayName_ = name;
+    profileOwner_ = owner;
+    sharedAvatar_ = photo;
+    sharedAvatarHash_ = photoDigest(sharedAvatar_);
+    if (renamed) emit displayNameChanged();
+    emit effectiveProfileChanged();
     broadcast();
+}
+
+QUrl PeerHub::temporaryProfilePhoto() const {
+    return temporaryProfile() ? SharedAvatar::url(sharedAvatar_) : QUrl{};
+}
+
+bool PeerHub::borrowLinkedProfile(const QString &id, const QByteArray &pin) {
+    auto peer = peers_.constFind(id);
+    if (!active_ || pin.size() != 32 || peer == peers_.cend() || !routeReady(*peer)
+        || nearbyPinnedCertificate(id) != pin || peer->verifiedPairingType != QStringLiteral("desktop")
+        || peer->verifiedPairingName.isEmpty()) return false;
+    const auto photo = peer->trustedAvatarKnown && peer->cachedAvatarHash == peer->trustedAvatarHash
+        ? peer->cachedAvatar : QByteArray{};
+    applyEffectiveProfile(peer->verifiedPairingName, photo, id);
+    return true;
+}
+
+void PeerHub::clearLinkedProfile() {
+    if (temporaryProfile()) applyEffectiveProfile(savedDisplayName_, savedSharedAvatar_, {});
 }
 
 void PeerHub::setLocalTransferPort(quint16 port) {
@@ -1647,9 +1678,8 @@ void PeerHub::acknowledgeInteraction(const QString &peerId, const QString &opera
 }
 
 void PeerHub::setSharedProfilePhoto(QByteArray jpeg) {
-    sharedAvatar_ = std::move(jpeg);
-    sharedAvatarHash_ = photoDigest(sharedAvatar_);
-    broadcast();
+    savedSharedAvatar_ = std::move(jpeg);
+    if (!temporaryProfile()) applyEffectiveProfile(savedDisplayName_, savedSharedAvatar_, {});
 }
 
 void PeerHub::savePeerMetadata(const QString &id, Peer &peer, bool force) {

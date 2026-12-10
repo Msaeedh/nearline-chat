@@ -15,6 +15,7 @@ Item {
     signal chatRequested(string peerId)
     property var candidates: bridge.candidates || []
     property var devices: bridge.devices || []
+    property var chatPeerIds: []
     readonly property string phase: bridge.state || "idle"
     readonly property var challengePhases: ["connecting", "enterCode", "showCode", "confirmPhone",
         "waitingForPhone", "waitingForPc"]
@@ -24,7 +25,7 @@ Item {
     function open() { panel.open() }
     function close() { panel.close() }
     function rowId(row) { return String(row.id || row.peerId || row.device_id || "") }
-    function rowName(row) { return row.name || row.device_name || qsTr("Nearby device") }
+    function rowName(row) { return row.device_label || row.name || row.device_name || qsTr("Nearby device") }
     function rowPhone(row) { return ["phone", "mobile", "android"].indexOf(row.type || row.device_type || row.deviceType) >= 0 }
     function rowOnline(row) { return !!(row.online ?? row.localSessionAvailable ?? row.available ?? row.reachable) }
     function alreadyPaired(peerId) {
@@ -46,6 +47,7 @@ Item {
     }
 
     component Copy: Label {
+        textFormat: Text.PlainText
         color: root.app.ink
         wrapMode: Text.Wrap
     }
@@ -75,11 +77,8 @@ Item {
         modal: true
         focus: true
         closePolicy: Popup.CloseOnEscape
-        onOpened: {
-            if (root.phone && !root.busy && !root.ready) root.bridge.enablePhonePairing()
-        }
         onClosed: {
-            if (root.phone && root.ready) root.bridge.cancel()
+            if (root.phone && (root.ready || root.busy)) root.bridge.cancel()
         }
         background: Rectangle {
             radius: 12
@@ -165,7 +164,8 @@ Item {
                                     }
                                     Action {
                                         text: qsTr("Chat or send files")
-                                        enabled: root.rowOnline(own.modelData) && !root.busy
+                                        enabled: !root.busy && (root.rowOnline(own.modelData)
+                                                                 || root.chatPeerIds.includes(root.rowId(own.modelData)))
                                         onClicked: {
                                             panel.close()
                                             root.chatRequested(root.rowId(own.modelData))
@@ -190,15 +190,15 @@ Item {
                     Muted {
                         Layout.fillWidth: true
                         text: root.phone
-                            ? qsTr("Keep My Devices open, then choose this phone on your computer. Read the six-digit code here and type it on the computer.")
-                            : qsTr("Use the same profile name on both devices, and keep Nearline open on your phone. Select the phone below, then enter the code shown on it.")
+                            ? qsTr("Turn on pairing and keep this page open. Your computer can then select this phone.")
+                            : qsTr("Turn on pairing in My Devices on your phone, then choose it here.")
                     }
                     Action {
                         Layout.fillWidth: true
                         visible: root.phone
                         objectName: "nearbyPairingPhoneReady"
                         enabled: !root.busy
-                        text: root.ready ? qsTr("Stop waiting for a computer") : qsTr("Ready to pair")
+                        text: root.ready ? qsTr("Stop waiting for a computer") : qsTr("Turn on pairing for two minutes")
                         onClicked: {
                             if (root.ready) root.bridge.cancel()
                             else root.bridge.enablePhonePairing()
@@ -209,7 +209,7 @@ Item {
                         visible: !root.phone && !root.candidates.some(function(candidate) {
                             return root.rowPhone(candidate) && !root.alreadyPaired(root.rowId(candidate))
                         })
-                        text: qsTr("No eligible Nearby phone with your profile name was found.")
+                        text: qsTr("No nearby phones have pairing turned on.")
                     }
                     Repeater {
                         model: root.phone ? [] : root.candidates
@@ -221,13 +221,66 @@ Item {
                             visible: root.rowPhone(modelData) && !root.alreadyPaired(root.rowId(modelData))
                             enabled: !root.busy && !!root.rowId(modelData)
                             text: qsTr("Pair %1").arg(root.rowName(modelData))
-                            onClicked: root.begin(root.rowId(modelData))
+                            onClicked: {
+                                deviceConfirm.candidate = modelData
+                                deviceConfirm.open()
+                            }
                         }
                     }
                     Item { Layout.fillHeight: true }
                 }
             }
         }
+    }
+
+    Popup {
+        id: deviceConfirm
+        objectName: "nearbyPairingConfirmCandidate"
+        property var candidate: null
+        parent: Overlay.overlay
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(430, Math.max(100, root.app.width - 24))
+        padding: 14
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape
+        background: Rectangle {
+            radius: 12
+            color: root.app.sidebar
+            border.color: root.app.divider
+        }
+        contentItem: ColumnLayout {
+            Heading {
+                Layout.fillWidth: true
+                text: deviceConfirm.candidate ? qsTr("Pair with %1?").arg(root.rowName(deviceConfirm.candidate)) : ""
+            }
+            Muted {
+                Layout.fillWidth: true
+                text: deviceConfirm.candidate && deviceConfirm.candidate.address
+                    ? qsTr("Device type: Phone\nLocal address: %1").arg(deviceConfirm.candidate.address)
+                    : qsTr("Device type: Phone")
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                Action { text: qsTr("Cancel"); onClicked: deviceConfirm.close() }
+                Action {
+                    objectName: "nearbyPairingSendCode"
+                    text: qsTr("Send pairing request")
+                    enabled: !!deviceConfirm.candidate && root.candidates.some(function(c) {
+                        const reviewed = deviceConfirm.candidate
+                        return root.rowId(c) === root.rowId(reviewed)
+                            && root.rowName(c) === root.rowName(reviewed) && c.address === reviewed.address
+                    })
+                    onClicked: {
+                        const id = root.rowId(deviceConfirm.candidate)
+                        deviceConfirm.close()
+                        root.begin(id)
+                    }
+                }
+            }
+        }
+        onClosed: candidate = null
     }
 
     Popup {
@@ -296,7 +349,10 @@ Item {
             }
             Heading {
                 Layout.fillWidth: true
-                text: root.bridge.peerName ? qsTr("Pair with %1").arg(root.bridge.peerName) : qsTr("Pair Nearby devices")
+                text: root.bridge.peerName
+                    ? (root.phone ? qsTr("%1 [PC] requested pairing").arg(root.bridge.peerName)
+                                  : qsTr("Pair with %1").arg(root.bridge.peerName))
+                    : qsTr("Pair Nearby devices")
             }
             Muted {
                 Layout.fillWidth: true
@@ -365,6 +421,15 @@ Item {
                 if (root.phase === "enterCode" && challenge.visible) enteredCode.forceActiveFocus()
             })
         } else if (challenge.visible) challenge.close()
+    }
+
+    Connections {
+        target: root.bridge
+        function onLinkEstablished(deviceId) {
+            if (!panel.opened) return
+            panel.close()
+            Qt.callLater(function() { root.controlsRequested(deviceId) })
+        }
     }
 
     onPhaseChanged: syncChallenge()

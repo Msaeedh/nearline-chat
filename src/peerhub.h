@@ -21,6 +21,9 @@ class PeerHub final : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool active READ active WRITE setActive NOTIFY activeChanged)
     Q_PROPERTY(QString displayName READ displayName WRITE setDisplayName NOTIFY displayNameChanged)
+    Q_PROPERTY(QString savedDisplayName READ savedDisplayName NOTIFY savedDisplayNameChanged)
+    Q_PROPERTY(bool temporaryProfile READ temporaryProfile NOTIFY effectiveProfileChanged)
+    Q_PROPERTY(QUrl temporaryProfilePhoto READ temporaryProfilePhoto NOTIFY effectiveProfileChanged)
     Q_PROPERTY(QVariantList peers READ peers NOTIFY peersChanged)
     Q_PROPERTY(QVariantList messages READ messages NOTIFY messagesChanged)
     Q_PROPERTY(QString selectedPeerId READ selectedPeerId NOTIFY selectedPeerChanged)
@@ -55,6 +58,12 @@ public:
     void setActive(bool active);
     QString displayName() const { return displayName_; }
     void setDisplayName(const QString &name);
+    QString savedDisplayName() const { return savedDisplayName_; }
+    bool temporaryProfile() const { return !profileOwner_.isEmpty(); }
+    QUrl temporaryProfilePhoto() const;
+    QByteArray effectiveProfilePhoto() const { return sharedAvatar_; }
+    bool borrowLinkedProfile(const QString &id, const QByteArray &pin);
+    void clearLinkedProfile();
     Q_INVOKABLE QString normalizedDisplayName(const QString &name) const;
     QVariantList peers() const;
     QVariantList messages() const;
@@ -127,6 +136,8 @@ public:
 signals:
     void activeChanged();
     void displayNameChanged();
+    void savedDisplayNameChanged();
+    void effectiveProfileChanged();
     void peersChanged();
     void messagesChanged();
     void attachmentUploadChanged();
@@ -253,7 +264,9 @@ private:
     QHash<QString, QPointer<QTcpSocket>> probeFlights_;
     QString id_;
     QString probeToken_;
-    QString displayName_;
+    void applyEffectiveProfile(const QString &name, const QByteArray &photo, const QString &owner);
+    QString displayName_, savedDisplayName_, profileOwner_;
+    QByteArray savedSharedAvatar_;
     QByteArray sharedAvatar_;
     QByteArray sharedAvatarHash_;
     QSet<QString> avatarRequests_;

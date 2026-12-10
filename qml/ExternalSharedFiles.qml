@@ -138,7 +138,8 @@ Dialog {
             RowLayout {
                 visible: !!sheet.share.canOffer && sheet.catalog.length > 0
                 Layout.fillWidth: true
-                ComboBox {
+                NLComboBox {
+                    theme: sheet.app
                     id: catalogPicker
                     Layout.fillWidth: true
                     enabled: !!sheet.share.ready

@@ -8,6 +8,17 @@ Pair both devices in Nearline and keep them on the same local network. In **Devi
 - **Compare folders** still compares one real directory at a time by name, type, and size. Equal sizes do not prove equal contents.
 - **Stop device session** revokes the Nearline session. Losing the connection, losing permission, locking the sharing device, or reaching the session limit also ends access. The browser clears its live listing and comparison; it does not save a copy of the other device’s storage index.
 
+### If Windows shows a drive but won’t open it
+
+Try opening the same drive on the sharing PC in File Explorer while signed in as the same user. Do not run Nearline as administrator. If the drive was disconnected or changed, reconnect it and refresh the volume list.
+
+- **NL-1341:** The drive is no longer available. Reconnect or unlock the drive on the PC, then refresh.
+- **NL-1342:** Windows denied access. Check what File Explorer permits for the signed-in user.
+- **NL-1343:** Nearline could not verify the selected local mount. Use an eligible local drive, not a mapped share or redirection.
+- **NL-1344:** Windows could not list that folder. Try opening the same location on the PC; if it works there, include the code and the drive’s filesystem when reporting the issue.
+
+[Explorer / This PC integration design (not shipped)](windows-explorer-storage-design.md)
+
 ## Physical-device acceptance checks
 
 1. On Android 11+, deny all-files permission on the first attempt and confirm no lists open. Try again, grant it, and verify internal storage and any mounted removable volume appear without a folder picker. Confirm other apps’ private and restricted directories are absent or inaccessible.

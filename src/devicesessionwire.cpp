@@ -167,6 +167,7 @@ void DeviceSessionWire::onEncrypted() {
     peerPin_ = NearlineSecurity::fingerprint(socket_->peerCertificate());
     peerId_ = pairing_->verifiedPeer(peerPin_);
     if (peerId_.isEmpty()) { finish(Failure::Identity); return; }
+    socket_->setSocketOption(QAbstractSocket::LowDelayOption, 1);
     identity_ = {"nearline-verified-local-pair", peerId_.toStdString(), peerPin_.toHex().toStdString()};
     policy_ = std::make_unique<Policy>(identity_.account, ownPin_.toHex().toStdString());
     phase_ = incoming_ ? AwaitOffer : AwaitAnswer;
@@ -251,7 +252,8 @@ bool DeviceSessionWire::consume(char kind, const QByteArray &payload) {
         switch (reason) {
         case Failure::RemoteUnavailable: case Failure::Busy: case Failure::Declined: case Failure::Backgrounded:
         case Failure::Protocol: case Failure::CapabilityUnavailable: case Failure::LockPermission:
-        case Failure::NoExtendedDisplay:
+        case Failure::NoExtendedDisplay: case Failure::PermissionNotConfigured: case Failure::PermissionDisabled:
+        case Failure::PlatformPermission: case Failure::DisplaySelectionRequired:
             finish(reason);
             return true;
         default: return false;

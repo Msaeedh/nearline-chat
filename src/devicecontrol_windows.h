@@ -35,6 +35,8 @@ public:
     [[nodiscard]] bool pointerMove(int dx, int dy);
     [[nodiscard]] bool pointerClick(bool right);
     [[nodiscard]] bool pointerScroll(int steps);
+    [[nodiscard]] bool pointerButton(bool down);
+    [[nodiscard]] bool pointerGesture(int action);
     void stop();
 
     // Capture the approved extended display or the ordinary session’s primary display.
@@ -42,7 +44,7 @@ public:
     [[nodiscard]] QImage frame();
 
     // Coordinates are normalized to the primary display: finite values [0,1].
-    // Primitives do not hold buttons/keys across separate commands.
+    // The touchpad may hold the left button until release or session teardown.
     [[nodiscard]] bool move(double x, double y);
     [[nodiscard]] bool click(double x, double y, Button button);
     [[nodiscard]] bool scroll(double x, double y, int steps);
@@ -60,6 +62,8 @@ private:
     bool control_ = false;
     bool lock_ = false;
     bool pointer_ = false;
+    bool leftHeld_ = false;
+    bool desktopShownByPad_ = false;
 #if defined(Q_OS_WIN)
     void *sessionWindow_ = nullptr;
     QString extendedToken_;

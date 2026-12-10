@@ -10,6 +10,10 @@ Window {
     property int rightClicks: 0
     property int movement: 0
     property int scroll: 0
+    property int buttonsDown: 0
+    property int buttonsUp: 0
+    property int gesture: -1
+    property string inputLog: ""
     QtObject {
         id: theme
         property color raised: "#20242c"
@@ -24,7 +28,15 @@ Window {
             if (right) win.rightClicks++
             else win.leftClicks++
         }
-        function touchpadMove(x, y) { win.movement += Math.abs(x) + Math.abs(y) }
+        function touchpadMove(x, y) { win.movement += Math.abs(x) + Math.abs(y); win.inputLog += "M" }
+        function touchpadButton(down) {
+            if (down) win.buttonsDown++
+            else win.buttonsUp++
+            win.inputLog += down ? "D" : "U"
+            return true
+        }
+        function touchpadGesture(action) { win.gesture = action }
+        function touchpadText(text) { return text.length > 0 }
         function touchpadScroll(steps) { win.scroll += steps }
     }
     PhoneTouchpad { anchors.fill: parent; app: theme; bridge: recorder }

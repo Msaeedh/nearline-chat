@@ -51,7 +51,7 @@ LocalPairing::LocalPairing(QObject *parent) : QObject(parent) {
         if (phase_ == Phase::Idle) return;
         const bool waitUser = phase_ == Phase::Ready || phase_ == Phase::Show
             || phase_ == Phase::Enter || phase_ == Phase::PhoneApprove || phase_ == Phase::Done;
-        if (!age_.isValid() || age_.elapsed() >= (waitUser ? 90000 : 10000))
+        if (!age_.isValid() || age_.elapsed() >= (phase_ == Phase::Ready ? 120000 : waitUser ? 90000 : 10000))
             clear(error(1104, tr("Pairing expired. Start a new request.")));
     });
 }
@@ -89,7 +89,7 @@ QString LocalPairing::error(int number, const QString &message) const {
 
 void LocalPairing::acceptNearby(const QString &id, QSslSocket *socket, const QJsonObject &hello) {
     const auto route = routes_.value(id);
-    if (phase_ != Phase::Ready || socket_ || route.name != selfName_ || route.type != "pc"
+    if (phase_ != Phase::Ready || socket_ || route.type != "pc"
             || route.pin != NearlineSecurity::fingerprint(socket->peerCertificate())
             || pairs_.contains(id) || !verifiedPeer(route.pin).isEmpty()) return;
     peerId_ = id;
@@ -108,10 +108,12 @@ void LocalPairing::setSelf(const QString &id, const QString &displayName, const 
     selfName_ = name.size() <= 100 ? name : QString{};
     selfType_ = type;
     if (reload) load();
+    emit candidatesChanged();
     emit changed();
 }
 
 void LocalPairing::setRoutes(const QVariantList &routes) {
+    const auto previous = candidates();
     routes_.clear();
     for (const auto &candidate : routes) {
         const auto row = candidate.toMap();
@@ -126,6 +128,7 @@ void LocalPairing::setRoutes(const QVariantList &routes) {
         routes_.insert(id, Route{id, name, type, address, pin, quint16(port)});
         if (routes_.size() >= 128) break;
     }
+    if (previous != candidates()) emit candidatesChanged();
 }
 
 QString LocalPairing::verifiedPeer(const QByteArray &pin) const {
@@ -135,11 +138,46 @@ QString LocalPairing::verifiedPeer(const QByteArray &pin) const {
     return {};
 }
 
+QString LocalPairing::label(const QString &name, const QString &type, const QString &suffix) {
+    return QStringLiteral("%1 [%2 %3]").arg(name, type == "phone" ? tr("Phone") : tr("PC"), suffix);
+}
+
+QString LocalPairing::freeSuffix(const QString &id, const QHash<QString, Pair> &rows) {
+    const auto bytes = digest(id.toUtf8());
+    const auto start = qFromBigEndian<quint32>(bytes.constData()) % 10000;
+    for (unsigned offset = 0; offset < 10000; ++offset) {
+        const auto candidate = QStringLiteral("%1").arg((start + offset) % 10000, 4, 10, QLatin1Char('0'));
+        bool used = false;
+        for (const auto &row : rows) if (row.suffix == candidate) { used = true; break; }
+        if (!used) return candidate;
+    }
+    return {};
+}
+
 QVariantList LocalPairing::devices() const {
     QVariantList rows;
-    for (auto it = pairs_.cbegin(); it != pairs_.cend(); ++it)
-        rows.push_back(QVariantMap{{"device_id", it.key()}, {"device_name", it->name},
-            {"device_type", it->type}, {"fingerprint", it->pin}});
+    auto ids = pairs_.keys();
+    ids.sort();
+    for (const auto &id : ids) {
+        const auto &pair = pairs_[id];
+        rows.push_back(QVariantMap{{"device_id", id}, {"device_name", pair.name},
+            {"device_type", pair.type}, {"fingerprint", pair.pin}, {"device_suffix", pair.suffix},
+            {"device_label", label(pair.name, pair.type, pair.suffix)}});
+    }
+    return rows;
+}
+
+QVariantList LocalPairing::candidates() const {
+    QVariantList rows;
+    if (selfType_ != "pc") return rows;
+    auto ids = routes_.keys();
+    ids.sort();
+    for (const auto &id : ids) {
+        const auto &route = routes_[id];
+        if (route.type != "phone" || !route.port || pairs_.contains(id) || !verifiedPeer(route.pin).isEmpty()) continue;
+        rows.push_back(QVariantMap{{"id", id}, {"name", route.name}, {"device_type", route.type},
+                                   {"online", true}, {"address", route.address}});
+    }
     return rows;
 }
 
@@ -160,8 +198,8 @@ bool LocalPairing::begin(const QString &id) {
     if (phase_ != Phase::Idle || selfType_ != "pc" || selfId_.isEmpty() || selfName_.isEmpty()) return false;
     const auto route = routes_.value(id);
     if (pairs_.size() >= pairLimit || pairs_.contains(id) || !verifiedPeer(route.pin).isEmpty()
-            || route.type != "phone" || route.name != selfName_ || !route.port) {
-        clear(error(1102, tr("Update both devices and keep My Devices open on the phone.")));
+            || route.type != "phone" || !route.port) {
+        clear(error(1102, tr("On the phone, open My Devices and turn on pairing mode.")));
         return false;
     }
     peerId_ = id;
@@ -234,7 +272,7 @@ void LocalPairing::encrypted() {
 
 bool LocalPairing::matchIncoming(const QString &id, const QString &name) const {
     const auto route = routes_.value(id);
-    return validId(id) && id == peerId_ && id != selfId_ && name == selfName_ && route.name == name
+    return validId(id) && id == peerId_ && id != selfId_ && !name.trimmed().isEmpty() && name.size() <= 100
         && route.type == "pc" && route.pin == peerPin_ && socket_
         && !pairs_.contains(id)
         && verifiedPeer(peerPin_).isEmpty() && pairs_.size() < pairLimit;
@@ -275,7 +313,7 @@ void LocalPairing::read() {
 bool LocalPairing::consume(const QJsonObject &msg) {
     const auto op = msg.value("op").toString();
     if (phase_ == Phase::Commit && !incoming_ && op == "unavailable" && msg.size() == 1) {
-        clear(error(1126, tr("The phone is not ready. Reopen My Devices on the phone.")));
+        clear(error(1126, tr("The phone is not ready. Enable pairing from My Devices on the phone.")));
         return true;
     }
     if (phase_ == Phase::Hello && op == "nearline-pair-hello" && msg.size() == 4) {
@@ -290,7 +328,10 @@ bool LocalPairing::consume(const QJsonObject &msg) {
                      {"commit", QString::fromLatin1(commitment(nonce_, false).toHex())}});
     }
     if (phase_ == Phase::Commit && op == "commit" && msg.size() == 4
-            && msg.value("id").toString() == peerId_ && msg.value("name").toString() == selfName_) {
+            && msg.value("id").toString() == peerId_) {
+        const auto name = msg.value("name").toString().trimmed();
+        if (name.isEmpty() || name.size() > 100) return false;
+        peerName_ = name;
         peerCommit_ = decode32(msg.value("commit"));
         if (peerCommit_.isEmpty()) return false;
         phase_ = Phase::PhoneReveal;
@@ -378,6 +419,7 @@ void LocalPairing::clear(const QString &message, bool paired, bool graceful) {
             }
         } else { socket->abort(); socket->deleteLater(); }
     }
+    const auto completedId = paired ? peerId_ : QString{};
     phase_ = Phase::Idle;
     state_ = paired ? QStringLiteral("paired") : QStringLiteral("idle");
     message_ = message;
@@ -388,15 +430,17 @@ void LocalPairing::clear(const QString &message, bool paired, bool graceful) {
     attempts_ = 0;
     watchdog_.stop();
     emit changed();
+    if (!completedId.isEmpty()) emit linkEstablished(completedId);
 }
 
 bool LocalPairing::remember() {
     if (!validId(peerId_) || peerId_ == selfId_ || peerPin_.size() != 32
             || pairs_.contains(peerId_) || !verifiedPeer(peerPin_).isEmpty() || pairs_.size() >= pairLimit) return false;
     auto next = pairs_;
-    next.insert(peerId_, {peerName_, incoming_ ? QStringLiteral("pc") : QStringLiteral("phone"), peerPin_});
+    next.insert(peerId_, {peerName_, incoming_ ? QStringLiteral("pc") : QStringLiteral("phone"), peerPin_, freeSuffix(peerId_, pairs_)});
     if (!persist(next)) return false;
     pairs_ = next;
+    emit candidatesChanged();
     return true;
 }
 
@@ -410,6 +454,7 @@ bool LocalPairing::forget(const QString &id) {
         return false;
     }
     pairs_ = next;
+    emit candidatesChanged();
     emit changed();
     return true;
 }
@@ -426,7 +471,7 @@ bool LocalPairing::persist(const QHash<QString, Pair> &rows) const {
     QJsonArray list;
     for (auto it = rows.cbegin(); it != rows.cend(); ++it)
         list.append(QJsonObject{{"id", it.key()}, {"name", it->name}, {"type", it->type},
-                                 {"pin", QString::fromLatin1(it->pin.toHex())}});
+                                 {"pin", QString::fromLatin1(it->pin.toHex())}, {"suffix", it->suffix}});
     const auto bytes = QJsonDocument(QJsonObject{{"self", selfId_}, {"pin", QString::fromLatin1(pin.toHex())},
                                                    {"devices", list}}).toJson(QJsonDocument::Compact);
     QSaveFile file(path);
@@ -449,7 +494,12 @@ void LocalPairing::load() {
         const auto peerPin = decode32(o.value("pin"));
         if (!validId(id) || id == selfId_ || name.isEmpty() || name.size() > 100 || type.isEmpty()
                 || peerPin.isEmpty() || peerPin == pin || pairs_.contains(id) || !verifiedPeer(peerPin).isEmpty()) continue;
-        pairs_.insert(id, {name, type, peerPin});
+        auto suffix = o.value("suffix").toString();
+        static const QRegularExpression digits(QStringLiteral("^[0-9]{4}$"));
+        bool duplicate = false;
+        for (const auto &row : pairs_) if (row.suffix == suffix) { duplicate = true; break; }
+        if (duplicate || !digits.match(suffix).hasMatch()) suffix = freeSuffix(id, pairs_);
+        pairs_.insert(id, {name, type, peerPin, suffix});
         if (pairs_.size() >= pairLimit) break;
     }
 }

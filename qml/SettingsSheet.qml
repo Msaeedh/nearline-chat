@@ -91,7 +91,7 @@ Popup {
     }
 
     function beginProfile() {
-        settingsProfileName.text = localMesh.displayName
+        settingsProfileName.text = localMesh.savedDisplayName
         prefs.beginProfileEdit()
         profileNameError = ""
         profilePhotoError = ""
@@ -110,7 +110,6 @@ Popup {
             return
         }
         localMesh.displayName = name
-        roomHub.setDisplayName(name)
         settingsProfileName.text = name
         profileNameError = ""
         profilePhotoError = ""
@@ -610,7 +609,8 @@ Popup {
                         }
                         Rule {}
                         CopyText { text: qsTr("Theme"); font.weight: Font.DemiBold }
-                        ComboBox {
+                        NLComboBox {
+                            theme: sheet.appWindow
                             id: themeDropdown
                             objectName: "themeDropdown"
                             Layout.fillWidth: true
@@ -918,7 +918,8 @@ Popup {
                             CopyText { text: qsTr("Private network address") }
                             RowLayout {
                                 Layout.fillWidth: true
-                                ComboBox {
+                                NLComboBox {
+                                    theme: sheet.appWindow
                                     id: hostAddress
                                     objectName: "hostNetworkInput"
                                     Accessible.name: qsTr("Private network address")
@@ -1188,6 +1189,11 @@ Popup {
                         spacing: 8
                         Eyebrow { text: qsTr("YOUR PROFILE") }
                         Title { text: qsTr("Your name and photo") }
+                        Helper {
+                            visible: sheet.localMesh.temporaryProfile
+                            objectName: "settingsTemporaryPcProfileNotice"
+                            text: qsTr("Temporary PC profile: %1. Your saved phone profile returns when the PC disconnects. Changes below update only your saved phone profile.").arg(sheet.localMesh.displayName)
+                        }
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 10

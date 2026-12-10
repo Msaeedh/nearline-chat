@@ -86,6 +86,18 @@ public final class NearlineLinkedStorage {
         return supported() && Environment.isExternalStorageManager();
     }
 
+    public static boolean systemAllowed() { return granted(); }
+
+    /** Starts a previously authorized session using already-granted OS access. */
+    public static boolean activateExisting(Context context, long session) {
+        if (context == null || Looper.myLooper() != Looper.getMainLooper()) return false;
+        synchronized (LOCK) {
+            if (active != null || pending != 0 || session <= highest) return false;
+            highest = session;
+            return activateLocked(session, context);
+        }
+    }
+
     private static boolean unlocked(Context context) {
         KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);
         PowerManager power = context.getSystemService(PowerManager.class);

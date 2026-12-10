@@ -1,6 +1,6 @@
 # Troubleshoot Device Connections
 
-Install this version on both devices. A saved pairing carries over; do not clear app data or unpair just to update. Connect both devices to the same local network and keep Nearline open on the device receiving a request. In **Device Connections**, select the feature, then approve it on the receiving device. Being paired does not grant screen, input, audio, folder, Wake-on-LAN, or lock permission automatically.
+Install this version on both devices. A saved pairing carries over; do not clear app data or unpair just to update. Connect both devices to the same local network. In **Device Connections**, set and save which tools the paired device may use once, on each device. Once configured, tool requests run directly or are rejected by the saved settings. Pairing alone never grants screen, input, audio, storage, or lock permission. See [trusted device setup](trusted-device-access.md) for when the OS still requires local setup or consent.
 
 The app now opens device requests using the same authenticated and encrypted Nearby listener as messages and pairing. It does not publish a second port that may be missing from discovery or unreachable. Polling passive lock state does not create an approval session or interrupt one already open.
 
@@ -19,7 +19,7 @@ The app now opens device requests using the same authenticated and encrypted Nea
 | NL-1325 | An already approved session was disconnected unexpectedly. |
 | NL-1326 | The connection or approval took too long. Retry from Device Connections. |
 | NL-1327 | The receiving user declined the request. |
-| NL-1328 | Nearline was not the active app on the receiving device when the request arrived. |
+| NL-1328 | Android must be in the foreground to ask for this system permission. |
 | NL-1329 | A session response was invalid. Check that both devices run the same release. |
 | NL-1330 | The encrypted connection could not be verified. No session was granted. |
 | NL-1331 | The app could not send the approval response. |
@@ -27,6 +27,10 @@ The app now opens device requests using the same authenticated and encrypted Nea
 | NL-1333 | Android lock permission must be granted on the target phone first. |
 | NL-1334 | Windows could not find a separate extended display. This feature does not create one. |
 | NL-1335 | The pairing was removed or no longer verified during the session. |
+| NL-1341 | The receiving device has not saved permissions for this paired device. |
+| NL-1342 | The receiving device’s saved permissions don’t allow this tool. |
+| NL-1343 | The operating system did not grant required access on the receiving device. |
+| NL-1344 | Select an extended display on the PC’s access settings. |
 
 A plain “Device session ended” means the session was stopped normally. If an issue remains, include the code, version on each device, whether ordinary Nearby messaging worked, and the feature selected. Do not include pairing codes or private content.
 

@@ -1298,7 +1298,8 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 Quiet { text: qsTr("Notifications"); Layout.fillWidth: true }
-                ComboBox {
+                NLComboBox {
+                    theme: view.app
                     id: roomNotificationMode
                     objectName: "roomNotificationMode"
                     Accessible.name: qsTr("Room notification preference")

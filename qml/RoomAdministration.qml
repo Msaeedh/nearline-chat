@@ -69,7 +69,8 @@ Popup {
                 RowLayout {
                     visible: admin.relay.roomOwner
                     Layout.fillWidth: true
-                    ComboBox {
+                    NLComboBox {
+                        theme: admin.app
                         id: duration
                         Accessible.name: qsTr("Invite lifetime")
                         Layout.fillWidth: true

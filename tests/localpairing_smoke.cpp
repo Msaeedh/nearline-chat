@@ -43,7 +43,9 @@ int main(int argc, char **argv) {
     const auto selfId = QString::fromLatin1(fileRead(own + ".id"));
     LocalPairing pairing;
     pairing.useNearby(&hub);
-    pairing.setSelf(selfId, QStringLiteral("Saeed"), phone ? QStringLiteral("phone") : QStringLiteral("pc"));
+    const auto selfName = phone ? QStringLiteral("Phone owner profile") : QStringLiteral("Windows requester");
+    const auto peerName = phone ? QStringLiteral("Windows requester") : QStringLiteral("Phone owner profile");
+    pairing.setSelf(selfId, selfName, phone ? QStringLiteral("phone") : QStringLiteral("pc"));
     const auto selfPin = NearlineSecurity::deviceFingerprint();
     if (selfPin.size() != 32 || !fileWrite(own + ".pin", selfPin.toHex())) return 3;
     if (args[3] == "tasks") {
@@ -81,9 +83,15 @@ int main(int argc, char **argv) {
     if (args[3] == "reload") {
         const auto pin = QByteArray::fromHex(fileRead(other + ".pin"));
         const auto otherId = QString::fromLatin1(fileRead(other + ".id"));
-        return pairing.verifiedPeer(pin) == otherId && pairing.forget(otherId) && pairing.devices().isEmpty() ? 0 : 4;
+        pairing.setSelf(selfId, QStringLiteral("Renamed after restart"), phone ? QStringLiteral("phone") : QStringLiteral("pc"));
+        const auto row = pairing.devices().value(0).toMap();
+        return pairing.verifiedPeer(pin) == otherId && row.value("device_name") == peerName
+            && row.value("device_suffix").toString().size() == 4
+            && row.value("device_suffix").toString().toLatin1() == fileRead(own + ".suffix")
+            && row.value("device_label").toString().startsWith(peerName + QStringLiteral(" ["))
+            && pairing.forget(otherId) && pairing.devices().isEmpty() ? 0 : 4;
     }
-    hub.setDisplayName(QStringLiteral("Saeed"));
+    hub.setDisplayName(selfName);
     QObject::connect(&hub, &PeerHub::peersChanged, &app, [&] {
         pairing.setRoutes(hub.offlinePairingRoutes());
     });
@@ -140,6 +148,11 @@ int main(int argc, char **argv) {
         }
     });
     bool began = false, didType = false, didCancel = false;
+    QString completedId;
+    QObject::connect(&pairing, &LocalPairing::linkEstablished, &app, [&](const QString &id) {
+        if (cancel || !completedId.isEmpty()) { app.exit(58); return; }
+        completedId = id;
+    });
     QTimer tick;
     tick.setInterval(50);
     QObject::connect(&tick, &QTimer::timeout, &app, [&] {
@@ -151,13 +164,24 @@ int main(int argc, char **argv) {
         for (const auto &row : routes) {
             const auto route = row.toMap();
             if (route.value("id") != otherId) continue;
-            if (!phone && !hub.nearbyPairingPeer(otherId).isEmpty() && route.value("port").toInt() > 0) found = true;
+            if (!began && !phone && !hub.nearbyPairingPeer(otherId).isEmpty()) {
+                const auto candidates = pairing.candidates();
+                if (route.value("port").toInt() <= 0) {
+                    if (!candidates.isEmpty() || !fileWrite("pc-saw-disabled", "ok")) { app.exit(56); return; }
+                } else {
+                    if (candidates.size() != 1 || candidates.first().toMap().value("name").toString() != peerName) {
+                        app.exit(57); return;
+                    }
+                    found = true;
+                }
+            }
         }
-        if (!began && (phone || found)) {
+        if (!began && (phone ? fileRead("pc-saw-disabled") == "ok" : found)) {
             began = true;
             if (phone ? !pairing.enablePhonePairing() : !pairing.begin(otherId)) { app.exit(5); return; }
         }
-        if (phone && pairing.state() == "showCode" && !fileWrite("code", pairing.code().toLatin1())) {
+        if (phone && pairing.state() == "showCode" && (pairing.peerName() != peerName
+            || !pairing.devices().isEmpty() || !fileWrite("code", pairing.code().toLatin1()))) {
             app.exit(7); return;
         }
         if (phone && pairing.state() == "confirmPhone") {
@@ -174,8 +198,9 @@ int main(int argc, char **argv) {
             if (!pairing.confirm(code)) { app.exit(11); return; }
         }
         if (pairing.state() == "paired" && !sessionTest) {
-            if (cancel || pairing.verifiedPeer(otherPin) != otherId || pairing.devices().size() != 1
-                    || !session.listenForOffers()) { app.exit(12); return; }
+            const auto suffix = pairing.devices().value(0).toMap().value("device_suffix").toString();
+            if (cancel || completedId != otherId || pairing.verifiedPeer(otherPin) != otherId || pairing.devices().size() != 1
+                    || suffix.size() != 4 || !fileWrite(own + ".suffix", suffix.toLatin1()) || !session.listenForOffers()) { app.exit(12); return; }
             sessionTest = true;
             return;
         }

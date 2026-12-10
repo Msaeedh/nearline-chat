@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(NearlineChat VERSION 1.6.4 LANGUAGES CXX)
+project(NearlineChat VERSION 1.6.5 LANGUAGES CXX)
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network Multimedia QuickDialogs2)
 qt_standard_project_setup(REQUIRES 6.8)
@@ -91,7 +91,7 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
     target_link_libraries(NearlineAndroidControlUiTest PRIVATE Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::QuickDialogs2)
     qt_add_resources(NearlineAndroidControlUiTest nearline_android_control_test_qml PREFIX "/nearline" FILES
         tests/AndroidControlFixture.qml qml/DeviceConnections.qml qml/LinkedStorageBrowser.qml
-        qml/PhoneTouchpad.qml qml/NLButton.qml qml/wallpapers/dark.png)
+        qml/PhoneTouchpad.qml qml/TouchpadGesture.qml qml/NLButton.qml qml/NLComboBox.qml qml/wallpapers/dark.png)
     add_test(NAME nearline-qml-android-control COMMAND NearlineAndroidControlUiTest)
     set_tests_properties(nearline-qml-android-control PROPERTIES TIMEOUT 20
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
@@ -124,12 +124,15 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
     add_executable(NearlinePhoneTouchpadTest tests/phone_touchpad_test.cpp)
     target_link_libraries(NearlinePhoneTouchpadTest PRIVATE Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2)
     qt_add_resources(NearlinePhoneTouchpadTest nearline_phone_touchpad_test_qml PREFIX "/nearline" FILES
-        tests/PhoneTouchpadFixture.qml qml/PhoneTouchpad.qml qml/NLButton.qml)
+        tests/PhoneTouchpadFixture.qml qml/PhoneTouchpad.qml qml/TouchpadGesture.qml qml/NLButton.qml)
     add_test(NAME nearline-qml-phone-touchpad COMMAND NearlinePhoneTouchpadTest)
     set_tests_properties(nearline-qml-phone-touchpad PROPERTIES TIMEOUT 20
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
     add_executable(NearlineDeviceSessionPolicyTest release-dev/device_session_policy_test.cpp)
     add_test(NAME nearline-device-session-policy COMMAND NearlineDeviceSessionPolicyTest)
+    add_executable(NearlineTrustedDeviceAccessTest tests/trusteddeviceaccess_test.cpp)
+    target_link_libraries(NearlineTrustedDeviceAccessTest PRIVATE Qt6::Core)
+    add_test(NAME nearline-trusted-device-access COMMAND NearlineTrustedDeviceAccessTest)
     if(WIN32)
         add_executable(NearlineWindowsDeviceGuardTest
             release-dev/devicecontrol_windows_guard_test.cpp src/devicecontrol_windows.cpp)
@@ -194,6 +197,8 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
     endif()
     add_test(NAME nearline-peer-exchange COMMAND NearlinePeerTest)
     add_test(NAME nearline-nearby-pairing COMMAND NearlinePeerTest --nearby-pairing)
+    add_test(NAME nearline-nearby-temporary-profile COMMAND NearlinePeerTest --temporary-profile)
+    set_tests_properties(nearline-nearby-temporary-profile PROPERTIES TIMEOUT 20)
     add_test(NAME nearline-peer-one-way-discovery COMMAND NearlinePeerTest --one-way-beacon)
     add_test(NAME nearline-peer-resume-no-discovery COMMAND NearlinePeerTest --resume-no-discovery)
     add_test(NAME nearline-qml-quit-session COMMAND NearlineChat --smoke --quit-preview)

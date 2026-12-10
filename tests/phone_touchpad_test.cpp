@@ -56,5 +56,34 @@ int main(int argc, char **argv)
     touch({point(0, Point::Updated, start + remaining)});
     touch({point(0, Point::Released, start + remaining)});
     CHECK(count("scroll") != 0 && count("movement") == moved && count("leftClicks") == 1 && count("rightClicks") == 1);
+    // A double tap where the second contact moves should hold the
+    // left button before transmitting movement, then always release it.
+    touch({point(0, Point::Pressed, start)});
+    touch({point(0, Point::Released, start)});
+    window->setProperty("inputLog", QString());
+    touch({point(0, Point::Pressed, start)});
+    touch({point(0, Point::Updated, start + QPoint(40, 0))});
+    touch({point(0, Point::Released, start + QPoint(40, 0))});
+    CHECK(count("buttonsDown") == 1 && count("buttonsUp") == 1);
+    CHECK(window->property("inputLog").toString() == "DMU");
+
+    const auto swipe = [&](int fingers, QPoint shift) {
+        QList<Point> press, move, lift;
+        for (int i = 0; i < fingers; ++i) {
+            const QPoint position(40 + i * 55, 75);
+            press.append(point(i, Point::Pressed, position));
+            move.append(point(i, Point::Updated, position + shift));
+            lift.append(point(i, Point::Released, position + shift));
+        }
+        touch(press);
+        touch(move);
+        touch(lift);
+    };
+    swipe(3, QPoint(0, 60));
+    CHECK(count("gesture") == 0);
+    swipe(3, QPoint(0, -55));
+    CHECK(count("gesture") == 1);
+    swipe(4, QPoint(60, 0));
+    CHECK(count("gesture") == 3);
     return 0;
 }

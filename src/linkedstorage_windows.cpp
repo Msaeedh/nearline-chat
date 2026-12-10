@@ -193,6 +193,41 @@ bool localVolume(wchar_t letter)
     return available && (same(fs, L"NTFS") || same(fs, L"exFAT") || same(fs, L"FAT32") || same(fs, L"ReFS"));
 }
 
+std::wstring volumeRoot(wchar_t letter)
+{
+    const wchar_t mount[] = {letter, L':', L'\\', 0};
+    wchar_t result[64]{};
+    if (!GetVolumeNameForVolumeMountPointW(mount, result, static_cast<DWORD>(std::size(result))))
+        return {};
+    std::wstring path(result);
+    // Mount Manager returns a Volume GUID root with a final separator. Opening
+    // it without the separator would open a raw volume instead of a directory.
+    if (path.rfind(L"\\\\?\\Volume{", 0) != 0 || path.size() < 5
+        || path.find(L"}\\") != path.size() - 2)
+        return {};
+    return path;
+}
+
+using BrowseError = WindowsLinkedStorage::BrowseError;
+
+BrowseError failedOpen(DWORD error)
+{
+    switch (error) {
+    case ERROR_ACCESS_DENIED:
+    case ERROR_SHARING_VIOLATION:
+    case ERROR_PRIVILEGE_NOT_HELD:
+        return BrowseError::Denied;
+    case ERROR_PATH_NOT_FOUND:
+    case ERROR_FILE_NOT_FOUND:
+    case ERROR_NOT_READY:
+    case ERROR_DEVICE_NOT_CONNECTED:
+    case ERROR_INVALID_DRIVE:
+        return BrowseError::Unavailable;
+    default:
+        return BrowseError::Enumeration;
+    }
+}
+
 bool restrictedRootEntry(const std::wstring &name)
 {
     // Do not expose protected system directories even if a particular
@@ -227,6 +262,7 @@ struct Rename {
 
 struct WindowsLinkedStorage::Impl {
     std::vector<Handle> rootChain;
+    BrowseError browseError = BrowseError::None;
     std::vector<Handle> stageChain;
     Handle stage;
     std::wstring targetName;
@@ -249,58 +285,75 @@ std::vector<char> WindowsLinkedStorage::localVolumes()
     return result;
 }
 
+WindowsLinkedStorage::BrowseError WindowsLinkedStorage::browseError() const
+{
+    return d->browseError;
+}
+
 bool WindowsLinkedStorage::startVolume(char letter)
 {
     stop();
-    if (!unelevated() || !native().create || !native().set || !localVolume(wchar_t(letter))) return false;
-    const std::wstring path = std::wstring(L"\\\\?\\") + wchar_t(letter) + L":\\";
-    Handle root(CreateFileW(path.c_str(), FILE_TRAVERSE | FILE_READ_ATTRIBUTES,
+    d->browseError = BrowseError::Unavailable;
+    if (!native().create || !native().set || !localVolume(wchar_t(letter))) return false;
+    if (!unelevated()) { d->browseError = BrowseError::Denied; return false; }
+    // Resolve the letter before opening, then open the exact Mount Manager
+    // target. Do not compare the spelling returned by GetFinalPathNameByHandle:
+    // aliases and root path formatting can differ for the same volume.
+    const auto path = volumeRoot(wchar_t(letter));
+    if (path.empty()) { d->browseError = BrowseError::Identity; return false; }
+    Handle root(CreateFileW(path.c_str(), FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES,
         FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
         FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    if (!root) { d->browseError = failedOpen(GetLastError()); return false; }
     BY_HANDLE_FILE_INFORMATION info{};
-    if (!root || !GetFileInformationByHandle(root.get(), &info) ||
-        (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || GetFileType(root.get()) != FILE_TYPE_DISK)
+    if (!GetFileInformationByHandle(root.get(), &info)) {
+        d->browseError = failedOpen(GetLastError());
         return false;
-    // Verify the opened object is a volume root, not a redirected local
-    // directory if a drive mapping changed between validation and open.
-    wchar_t finalPath[1024]{};
-    const auto n = GetFinalPathNameByHandleW(root.get(), finalPath, static_cast<DWORD>(std::size(finalPath)),
-                                            VOLUME_NAME_GUID | FILE_NAME_OPENED);
-    if (!n || n >= std::size(finalPath)) return false;
-    const std::wstring resolved(finalPath, n);
-    if (resolved.rfind(L"\\\\?\\Volume{", 0) != 0 || resolved.find(L"}\\") != resolved.size() - 2)
+    }
+    const auto current = volumeRoot(wchar_t(letter));
+    if (!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+        || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+        || GetFileType(root.get()) != FILE_TYPE_DISK || !same(path, current)) {
+        d->browseError = BrowseError::Identity;
         return false;
+    }
     d->rootChain.push_back(std::move(root));
+    d->browseError = BrowseError::None;
     return true;
 }
 
 void WindowsLinkedStorage::stop() { cancelWrite(); d->rootChain.clear(); }
 
-bool WindowsLinkedStorage::list(const std::string &path, std::vector<Entry> &entries)
+bool WindowsLinkedStorage::list(const std::string &path, std::vector<Entry> &entries, bool *truncated)
 {
     entries.clear();
+    if (truncated) *truncated = false;
+    d->browseError = BrowseError::Enumeration;
     std::vector<Handle> chain;
     std::vector<std::wstring> parts;
     if (!d->root() || !storagePath(path, parts)) return false;
     auto directory = descend(d->root(), parts, parts.size(), chain);
-    // Duplicate the root via a new handle for a fresh enumeration position.
-    Handle rootList;
-    if (parts.empty()) {
-        rootList = Handle(ReOpenFile(directory, FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
-                                   FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_FLAG_BACKUP_SEMANTICS));
-        directory = rootList.get();
-    }
     if (!directory) return false;
+    // The pinned root handle already has list rights. Ask the filesystem to
+    // restart enumeration, rather than reopening the volume by another name.
+    auto informationClass = FileIdBothDirectoryRestartInfo;
 
     alignas(FILE_ID_BOTH_DIR_INFO) unsigned char buffer[32768];
     std::vector<Entry> result;
     std::size_t scanned = 0;
-    while (GetFileInformationByHandleEx(directory, FileIdBothDirectoryInfo, buffer, sizeof(buffer))) {
+    while (GetFileInformationByHandleEx(directory, informationClass, buffer, sizeof(buffer))) {
+        informationClass = FileIdBothDirectoryInfo;
         DWORD offset = 0;
         for (;;) {
             auto *item = reinterpret_cast<const FILE_ID_BOTH_DIR_INFO *>(buffer + offset);
             constexpr auto nameOffset = offsetof(FILE_ID_BOTH_DIR_INFO, FileName);
-            if (++scanned > ListingLimit * 2 || item->FileNameLength % sizeof(wchar_t) ||
+            if (++scanned > ListingLimit * 2 || result.size() >= ListingLimit) {
+                if (truncated) *truncated = true;
+                entries = std::move(result);
+                d->browseError = BrowseError::None;
+                return true;
+            }
+            if (item->FileNameLength % sizeof(wchar_t) ||
                 item->FileNameLength > sizeof(buffer) - offset - nameOffset)
                 return false;
             const std::wstring name(item->FileName, item->FileNameLength / sizeof(wchar_t));
@@ -311,7 +364,6 @@ bool WindowsLinkedStorage::list(const std::string &path, std::vector<Entry> &ent
                 auto opened = child(directory, name, folder ? FILE_LIST_DIRECTORY | FILE_TRAVERSE : FILE_READ_DATA, folder);
                 auto encoded = utf8(name);
                 if (opened && !encoded.empty()) {
-                    if (result.size() >= ListingLimit) return false;
                     BY_HANDLE_FILE_INFORMATION fileInfo{};
                     if (folder || GetFileInformationByHandle(opened.get(), &fileInfo)) {
                         const auto size = (std::uint64_t(fileInfo.nFileSizeHigh) << 32)
@@ -328,8 +380,13 @@ bool WindowsLinkedStorage::list(const std::string &path, std::vector<Entry> &ent
             offset += item->NextEntryOffset;
         }
     }
-    if (GetLastError() != ERROR_NO_MORE_FILES) return false;
+    const auto error = GetLastError();
+    if (error != ERROR_NO_MORE_FILES && (error != ERROR_FILE_NOT_FOUND || scanned != 0)) {
+        d->browseError = failedOpen(error);
+        return false;
+    }
     entries = std::move(result);
+    d->browseError = BrowseError::None;
     return true;
 }
 

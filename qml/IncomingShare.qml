@@ -107,7 +107,8 @@ Popup {
             text: sheet.problem
             visible: text.length > 0
         }
-        ComboBox {
+        NLComboBox {
+            theme: sheet.app
             id: picker
             Layout.fillWidth: true
             visible: sheet.hasShare

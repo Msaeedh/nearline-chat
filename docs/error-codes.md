@@ -75,6 +75,10 @@ This catalog is incremental; an error without a code may still occur. Success, o
 | NL-1338 | Android storage permission was not granted before the request ended. |
 | NL-1339 | The opted-in device could not open or share local storage. |
 | NL-1340 | The linked device could not complete the requested file or folder operation. |
+| NL-1341 | The selected Windows drive was removed, is not ready, or is no longer eligible. |
+| NL-1342 | Windows denied access to the selected drive or directory. |
+| NL-1343 | Nearline could not verify the Windows mount as the selected local volume. |
+| NL-1344 | Windows could not enumerate the selected directory. |
 
 ## Rooms
 

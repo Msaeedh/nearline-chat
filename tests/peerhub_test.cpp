@@ -310,9 +310,75 @@ int nearbySecurePairingInvitation() {
     return 0;
 }
 
+int nearbyTemporaryProfile() {
+    QUdpSocket left, right;
+    CHECK(left.bind(QHostAddress::LocalHost, 0, QUdpSocket::DontShareAddress));
+    CHECK(right.bind(QHostAddress::LocalHost, 0, QUdpSocket::DontShareAddress));
+    PeerHub::DiscoveryOptions a, b;
+    a.bindPort = left.localPort();
+    b.bindPort = right.localPort();
+    a.loopbackTargets = {b.bindPort};
+    b.loopbackTargets = {a.bindPort};
+    a.heartbeatMs = b.heartbeatMs = 100;
+    a.expiryMs = b.expiryMs = 1300;
+    a.savePreferences = b.savePreferences = a.saveHistory = b.saveHistory = false;
+    b.loopbackSimulatedPhone = true;
+    left.close();
+    right.close();
+    PeerHub pc(a), phone(b);
+    const auto pcId = pc.localTransferIdentity();
+    const auto phoneId = phone.localTransferIdentity();
+    QImage photo(20, 20, QImage::Format_RGB32);
+    photo.fill(Qt::red);
+    const auto pcPhoto = SharedAvatar::encode(photo);
+    photo.fill(Qt::blue);
+    const auto phonePhoto = SharedAvatar::encode(photo);
+    CHECK(!pcPhoto.isEmpty() && !phonePhoto.isEmpty() && pcPhoto != phonePhoto);
+    pc.setDisplayName(QStringLiteral("Owner PC"));
+    phone.setDisplayName(QStringLiteral("My phone"));
+    pc.setSharedProfilePhoto(pcPhoto);
+    phone.setSharedProfilePhoto(phonePhoto);
+
+    CHECK(until([&] { return !phone.nearbyPinnedCertificate(pcId).isEmpty(); }));
+    const auto pcPin = phone.nearbyPinnedCertificate(pcId);
+    CHECK(!phone.borrowLinkedProfile(pcId, QByteArray(32, 'x')) && !phone.temporaryProfile());
+    CHECK(until([&] { return phone.borrowLinkedProfile(pcId, pcPin)
+        && phone.temporaryProfilePhoto() == SharedAvatar::url(pcPhoto); }));
+    CHECK(phone.temporaryProfile() && phone.displayName() == "Owner PC"
+        && phone.savedDisplayName() == "My phone");
+    CHECK(until([&] {
+        for (const auto &row : pc.peers()) {
+            const auto v = row.toMap();
+            if (v.value("id").toString() == phoneId)
+                return v.value("name") == "Owner PC" && v.value("photo").toUrl() == SharedAvatar::url(pcPhoto);
+        }
+        return false;
+    }));
+    phone.setDisplayName(QStringLiteral("My new local name"));
+    photo.fill(Qt::green);
+    const auto editedPhonePhoto = SharedAvatar::encode(photo);
+    CHECK(!editedPhonePhoto.isEmpty() && editedPhonePhoto != phonePhoto);
+    phone.setSharedProfilePhoto(editedPhonePhoto);
+    CHECK(phone.displayName() == "Owner PC" && phone.effectiveProfilePhoto() == pcPhoto);
+    pc.setDisplayName(QStringLiteral("Renamed PC"));
+    pc.setSharedProfilePhoto({});
+    CHECK(until([&] { return phone.borrowLinkedProfile(pcId, pcPin)
+        && phone.displayName() == "Renamed PC" && phone.temporaryProfilePhoto().isEmpty(); }));
+    pc.setActive(false);
+    CHECK(until([&] { return !phone.borrowLinkedProfile(pcId, pcPin); }));
+    phone.clearLinkedProfile();
+    CHECK(phone.displayName() == "My new local name" && phone.savedDisplayName() == "My new local name"
+        && phone.effectiveProfilePhoto() == editedPhonePhoto && !phone.temporaryProfile());
+    pc.setActive(true);
+    CHECK(until([&] { return phone.borrowLinkedProfile(pcId, pcPin); }));
+    CHECK(phone.displayName() == "Renamed PC" && phone.savedDisplayName() == "My new local name");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     if (app.arguments().contains(QStringLiteral("--nearby-pairing"))) return nearbySecurePairingInvitation();
+    if (app.arguments().contains(QStringLiteral("--temporary-profile"))) return nearbyTemporaryProfile();
     app.setApplicationName("Nearline Chat Test");
     app.setApplicationVersion("1.4.0");
     app.setOrganizationName("Nearline Test");

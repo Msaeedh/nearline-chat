@@ -153,7 +153,8 @@ Popup {
             color: sheet.appWindow.hint
         }
 
-        ComboBox {
+        NLComboBox {
+            theme: sheet.appWindow
             id: filter
             objectName: "privateTaskBucket"
             Layout.fillWidth: true

@@ -44,12 +44,40 @@ Item {
         onTapped: trigger.openCentered()
     }
     TapHandler {
-        enabled: !trigger.choosing
+        id: deliberateHold
+        enabled: trigger.enabled && !trigger.choosing && trigger.visible
         acceptedDevices: PointerDevice.TouchScreen | PointerDevice.Stylus
         gesturePolicy: TapHandler.DragThreshold
-        onLongPressed: {
-            if (trigger.messageId.length) trigger.menuRequested(trigger.messageId, point.scenePosition)
+        longPressThreshold: 0.65
+        property int generation: 0
+        property string pressedMessage: ""
+        property bool armed: false
+        onPressedChanged: {
+            if (pressed) {
+                ++generation
+                pressedMessage = trigger.messageId
+                armed = false
+            } else if (armed) {
+                const expected = generation
+                const id = pressedMessage
+                const pos = point.scenePosition
+                armed = false
+                // Wait for the initiating finger's release. It must not land
+                // on an action in a menu that opened underneath that finger.
+                Qt.callLater(function() {
+                    if (expected !== deliberateHold.generation || !deliberateHold.enabled
+                            || !id || id !== trigger.messageId) return
+                    const local = trigger.mapFromItem(null, pos.x, pos.y)
+                    if (local.x >= 0 && local.x <= trigger.width && local.y >= 0 && local.y <= trigger.height)
+                        trigger.menuRequested(id, pos)
+                })
+            }
         }
+        onCanceled: {
+            ++generation
+            armed = false
+        }
+        onLongPressed: armed = pressed && pressedMessage.length > 0 && pressedMessage === trigger.messageId
     }
     TapHandler {
         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad

@@ -329,15 +329,24 @@ bool dispatch(INPUT *events, UINT size)
     const UINT sent = SendInput(size, events, sizeof(INPUT));
     if (sent == size)
         return true;
-    // The only incomplete primitives possible are a single bounded input
-    // pair. Best-effort release strictly on the original unlocked desktop.
-    if (sent > 0) {
-        auto release = events[sent];
-        const bool keyUp = release.type == INPUT_KEYBOARD && (release.ki.dwFlags & KEYEVENTF_KEYUP);
-        const bool mouseUp = release.type == INPUT_MOUSE &&
-                (release.mi.dwFlags & (MOUSEEVENTF_LEFTUP | MOUSEEVENTF_RIGHTUP | MOUSEEVENTF_MIDDLEUP));
-        if ((keyUp || mouseUp) && sessionLockState() == LockState::Unlocked && onDefaultInputDesktop())
-            SendInput(1, &release, sizeof(INPUT));
+    // A partial chord can leave more than one modifier pressed. Only
+    // release keys/buttons whose matching DOWN was actually sent by us.
+    for (UINT tail = sent; tail < size && sent > 0; ++tail) {
+        auto release = events[tail];
+        for (UINT prior = 0; prior < sent; ++prior) {
+            const auto &down = events[prior];
+            const bool keyPair = release.type == INPUT_KEYBOARD && down.type == INPUT_KEYBOARD
+                && (release.ki.dwFlags & KEYEVENTF_KEYUP) && !(down.ki.dwFlags & KEYEVENTF_KEYUP)
+                && release.ki.wVk == down.ki.wVk && release.ki.wScan == down.ki.wScan;
+            const bool mousePair = release.type == INPUT_MOUSE && down.type == INPUT_MOUSE &&
+                (((release.mi.dwFlags & MOUSEEVENTF_LEFTUP) && (down.mi.dwFlags & MOUSEEVENTF_LEFTDOWN))
+                 || ((release.mi.dwFlags & MOUSEEVENTF_RIGHTUP) && (down.mi.dwFlags & MOUSEEVENTF_RIGHTDOWN))
+                 || ((release.mi.dwFlags & MOUSEEVENTF_MIDDLEUP) && (down.mi.dwFlags & MOUSEEVENTF_MIDDLEDOWN)));
+            if (!keyPair && !mousePair) continue;
+            if (sessionLockState() == LockState::Unlocked && onDefaultInputDesktop())
+                SendInput(1, &release, sizeof(INPUT));
+            break;
+        }
     }
     return false;
 }
@@ -405,6 +414,16 @@ bool WindowsDeviceControl::startExtendedDisplay(const QString &displayToken)
 
 void WindowsDeviceControl::stop()
 {
+    if (leftHeld_) {
+        // Release only on the ordinary unlocked desktop, never through an
+        // operating-system consent or lock screen.
+        leftHeld_ = false;
+        if (guiThread() && sessionLockState() == LockState::Unlocked && onDefaultInputDesktop()) {
+            auto up = mouse(MOUSEEVENTF_LEFTUP);
+            (void)dispatch(&up, 1);
+        }
+    }
+    desktopShownByPad_ = false;
     view_ = control_ = lock_ = pointer_ = false;
     extendedToken_.clear();
     extendedMonitor_ = 0;
@@ -415,7 +434,6 @@ void WindowsDeviceControl::stop()
         WTSUnRegisterSessionNotification(window);
         DestroyWindow(window);
     }
-    // Primitives always pair key/button press and release in the same call.
 }
 
 QImage WindowsDeviceControl::frame()
@@ -445,7 +463,7 @@ QImage WindowsDeviceControl::frame()
     return image;
 }
 
-bool WindowsDeviceControl::pointerActive() { return pointer_ && checkUnlocked(); }
+bool WindowsDeviceControl::pointerActive() { return (pointer_ || control_) && checkUnlocked(); }
 
 bool WindowsDeviceControl::pointerMove(int dx, int dy)
 {
@@ -457,7 +475,7 @@ bool WindowsDeviceControl::pointerMove(int dx, int dy)
 
 bool WindowsDeviceControl::pointerClick(bool right)
 {
-    if (!pointerActive()) return false;
+    if (!pointerActive() || leftHeld_) return false;
     INPUT events[]{mouse(right ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_LEFTDOWN),
                    mouse(right ? MOUSEEVENTF_RIGHTUP : MOUSEEVENTF_LEFTUP)};
     return dispatch(events, 2);
@@ -468,6 +486,36 @@ bool WindowsDeviceControl::pointerScroll(int steps)
     if (!steps || steps < -4 || steps > 4 || !pointerActive()) return false;
     auto event = mouse(MOUSEEVENTF_WHEEL, static_cast<DWORD>(steps * WHEEL_DELTA));
     return dispatch(&event, 1);
+}
+
+bool WindowsDeviceControl::pointerButton(bool down)
+{
+    if (!pointerActive()) return false;
+    if (leftHeld_ == down) return true;
+    auto event = mouse(down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP);
+    if (!dispatch(&event, 1)) return false;
+    leftHeld_ = down;
+    return true;
+}
+
+bool WindowsDeviceControl::pointerGesture(int action)
+{
+    if (action < 0 || action > 3 || !pointerActive() || leftHeld_) return false;
+    if (action < 2) {
+        const bool show = action == 0;
+        if (desktopShownByPad_ == show) return true;
+        INPUT events[]{keyboard(VK_LWIN, 0, 0), keyboard('D', 0, 0),
+                       keyboard('D', 0, KEYEVENTF_KEYUP), keyboard(VK_LWIN, 0, KEYEVENTF_KEYUP)};
+        if (!dispatch(events, 4)) return false;
+        desktopShownByPad_ = show;
+        return true;
+    }
+    const WORD direction = action == 2 ? VK_LEFT : VK_RIGHT;
+    INPUT events[]{keyboard(VK_LWIN, 0, 0), keyboard(VK_LCONTROL, 0, 0),
+                   keyboard(direction, 0, KEYEVENTF_EXTENDEDKEY),
+                   keyboard(direction, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
+                   keyboard(VK_LCONTROL, 0, KEYEVENTF_KEYUP), keyboard(VK_LWIN, 0, KEYEVENTF_KEYUP)};
+    return dispatch(events, 6);
 }
 
 bool WindowsDeviceControl::move(double x, double y)
@@ -530,7 +578,7 @@ bool WindowsDeviceControl::key(Key value)
 
 bool WindowsDeviceControl::text(const QString &value)
 {
-    if (value.isEmpty() || value.size() > 128 || !control_ || !checkUnlocked())
+    if (value.isEmpty() || value.size() > 128 || !pointerActive())
         return false;
     std::vector<INPUT> events;
     events.reserve(static_cast<std::size_t>(value.size() * 2));
@@ -569,6 +617,8 @@ bool WindowsDeviceControl::pointerActive() { return false; }
 bool WindowsDeviceControl::pointerMove(int, int) { return false; }
 bool WindowsDeviceControl::pointerClick(bool) { return false; }
 bool WindowsDeviceControl::pointerScroll(int) { return false; }
+bool WindowsDeviceControl::pointerButton(bool) { return false; }
+bool WindowsDeviceControl::pointerGesture(int) { return false; }
 void WindowsDeviceControl::stop() {}
 bool WindowsDeviceControl::checkUnlocked() { return false; }
 QVariantList WindowsDeviceControl::extendedDisplays() { return {}; }

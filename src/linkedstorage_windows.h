@@ -22,9 +22,11 @@ public:
     WindowsLinkedStorage();
     ~WindowsLinkedStorage();
     static std::vector<char> localVolumes();
+    enum class BrowseError { None, Unavailable, Denied, Identity, Enumeration };
     bool startVolume(char letter);
+    BrowseError browseError() const;
     void stop();
-    bool list(const std::string &relativeDirectory, std::vector<Entry> &entries);
+    bool list(const std::string &relativeDirectory, std::vector<Entry> &entries, bool *truncated = nullptr);
     bool read(const std::string &relativeFile, std::uint64_t offset,
               std::size_t limit, std::vector<unsigned char> &chunk);
     bool makeDirectory(const std::string &relativeDirectory);

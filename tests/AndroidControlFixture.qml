@@ -14,12 +14,14 @@ Window {
     property alias deviceRows: recorder.devices
     property alias offeredStorage: recorder.requestedStorage
     property int actions: 0
+    property int savedAccess: -1
     property string target: ""
     QtObject {
         id: theme
         property color canvas: "#15161a"
         property color raised: "#20242c"
         property color sidebar: "#17181c"
+        property color tone: "#212630"
         property color divider: "#535962"
         property color ink: "#ffffff"
         property color hint: "#dddddd"
@@ -46,6 +48,7 @@ Window {
         property bool requestedPointer: false
         property bool clipboardEnabled: false
         property bool storageBusy: false
+        property bool storageComparisonAvailable: false
         property bool storageCanGoBack: false
         property string storageLocation: ""
         property var storageRows: []
@@ -79,6 +82,12 @@ Window {
                 state = "storageOpening"
             }
         }
+        property int savedPermission: -1
+        function accessPermissions(id) { return savedPermission }
+        function setAccessPermissions(id, mask) { savedPermission = mask; win.savedAccess = mask; return true }
+        function accessDisplay(id) { return "" }
+        function availableExtendedDisplays() { return [] }
+        function setAccessDisplay(id, token) { return true }
         function watchLockStatus(watch) {}
     }
     DeviceConnections {

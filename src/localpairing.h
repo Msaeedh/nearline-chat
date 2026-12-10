@@ -21,6 +21,7 @@ class LocalPairing final : public QObject {
     Q_PROPERTY(QString message READ message NOTIFY changed)
     Q_PROPERTY(QString code READ code NOTIFY changed)
     Q_PROPERTY(QString peerName READ peerName NOTIFY changed)
+    Q_PROPERTY(QVariantList candidates READ candidates NOTIFY candidatesChanged)
     Q_PROPERTY(QVariantList devices READ devices NOTIFY changed)
 public:
     explicit LocalPairing(QObject *parent = nullptr);
@@ -29,6 +30,7 @@ public:
     void setRoutes(const QVariantList &routes);
     QString verifiedPeer(const QByteArray &certificatePin) const;
     QVariantList devices() const;
+    QVariantList candidates() const;
     QString state() const { return state_; }
     QString message() const { return message_; }
     QString code() const { return visibleCode_; }
@@ -45,13 +47,17 @@ public:
 
 signals:
     void changed();
+    void candidatesChanged();
+    void linkEstablished(const QString &deviceId);
 
 private:
     struct Route { QString id, name, type, address; QByteArray pin; quint16 port = 0; };
-    struct Pair { QString name, type; QByteArray pin; };
+    struct Pair { QString name, type; QByteArray pin; QString suffix; };
     enum class Phase { Idle, Ready, Tls, Hello, Commit, PcReveal, PhoneReveal, Enter,
                        Show, PhoneApprove, Done, Receipt };
     static QString normalizedType(const QString &platform);
+    static QString label(const QString &name, const QString &type, const QString &suffix);
+    static QString freeSuffix(const QString &id, const QHash<QString, Pair> &rows);
     static bool validId(const QString &id);
     void acceptNearby(const QString &id, QSslSocket *socket, const QJsonObject &hello);
     QString error(int number, const QString &message) const;

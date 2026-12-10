@@ -31,15 +31,33 @@ Item {
         onTapped: point => editingMenu.popup(point.position)
     }
     TapHandler {
-        enabled: editing.field.enabled && Qt.platform.os === "android"
+        id: hold
+        enabled: editing.visible && editing.field.enabled && Qt.platform.os === "android"
         acceptedDevices: PointerDevice.TouchScreen
         gesturePolicy: TapHandler.DragThreshold
-        onLongPressed: {
-            if (editing.field.selectionStart === editing.field.selectionEnd && editing.field.text.length) {
-                editing.field.cursorPosition = editing.field.positionAt(point.position.x)
-                editing.field.selectWord()
+        longPressThreshold: 0.65
+        property bool armed: false
+        property int generation: 0
+        onLongPressed: armed = pressed
+        onCanceled: { ++generation; armed = false }
+        onPressedChanged: {
+            if (pressed) {
+                ++generation
+                armed = false
+            } else if (armed) {
+                const expected = generation
+                const pos = point.position
+                armed = false
+                Qt.callLater(function() {
+                    if (expected !== hold.generation || !hold.enabled || !editing.field.activeFocus
+                            || !editing.contains(pos)) return
+                    if (editing.field.selectionStart === editing.field.selectionEnd && editing.field.text.length) {
+                        editing.field.cursorPosition = editing.field.positionAt(pos.x)
+                        editing.field.selectWord()
+                    }
+                    editingMenu.popup(pos)
+                })
             }
-            editingMenu.popup(point.position)
         }
     }
 

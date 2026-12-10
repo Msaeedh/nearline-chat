@@ -236,6 +236,16 @@ public final class NearlineActivity extends QtActivity {
             activity.runOnUiThread(() -> NearlineControlApproval.choose(activity, id));
     }
 
+    /** Called after saved owner authorization and system-approved projection. */
+    public static boolean grantTrustedDeviceInput(long id) {
+        final Context context = application;
+        if (id <= 0 || context == null || !NearlineApprovedInput.controlEnabled()) return false;
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            if (NearlineProjection.state(id) == 2) NearlineApprovedInput.grant(context, id);
+        });
+        return true;
+    }
+
     public static byte[] readDeviceScreen(long id) {
         return NearlineProjection.takeFrame(application, id);
     }
@@ -296,16 +306,21 @@ public final class NearlineActivity extends QtActivity {
     /** Only after local consent for this authenticated session; true means queued, not granted. */
     public static boolean requestDeviceStorage(long id) {
         final NearlineActivity foreground = resumed.get();
-        if (id <= 0 || foreground == null || foreground.isFinishing() || foreground.isDestroyed()) return false;
+        final Context context = application;
+        if (id <= 0 || context == null) return false;
+        final boolean granted = NearlineLinkedStorage.systemAllowed();
+        if (!granted && (foreground == null || foreground.isFinishing() || foreground.isDestroyed())) return false;
         synchronized (LINKED_STORAGE_REQUEST_LOCK) {
             if (queuedLinkedStorage != 0) return false;
             queuedLinkedStorage = id;
         }
-        foreground.runOnUiThread(() -> {
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
             synchronized (LINKED_STORAGE_REQUEST_LOCK) {
                 if (queuedLinkedStorage != id) return;
                 queuedLinkedStorage = 0;
-                if (resumed.get() == foreground && !foreground.isDestroyed()
+                if (granted) {
+                    NearlineLinkedStorage.activateExisting(context, id);
+                } else if (foreground != null && resumed.get() == foreground && !foreground.isDestroyed()
                         && NearlineLinkedStorage.request(foreground, id)) foreground.ownedLinkedStorage = id;
             }
         });

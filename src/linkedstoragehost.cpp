@@ -17,6 +17,16 @@
 namespace {
 const auto ok = QJsonObject{{"ok", true}};
 const auto failed = QJsonObject{{"ok", false}};
+#ifdef Q_OS_WIN
+QJsonObject windowsBrowseFailure(nearline::WindowsLinkedStorage::BrowseError error) {
+    using Error = nearline::WindowsLinkedStorage::BrowseError;
+    const auto kind = error == Error::Unavailable ? "windows-volume-unavailable"
+        : error == Error::Denied ? "windows-browse-denied"
+        : error == Error::Identity ? "windows-volume-identity"
+        : "windows-enumeration";
+    return {{"ok", false}, {"error", QString::fromLatin1(kind)}};
+}
+#endif
 bool safeName(const QString &name) {
     static const QRegularExpression blocked(QStringLiteral(R"([/\\:<>|?*"\x00-\x1f])"));
     return !name.isEmpty() && name.size() <= 180 && name != "." && name != ".."
@@ -105,6 +115,7 @@ QJsonObject LinkedStorageHost::command(const QJsonObject &request) {
             d->handles.removeLast();
         }
         QMap<QString, State::Entry> listed;
+        QJsonObject browseFailure = failed;
         bool success = false;
         bool truncated = false;
 #ifdef Q_OS_WIN
@@ -120,7 +131,7 @@ QJsonObject LinkedStorageHost::command(const QJsonObject &request) {
             const auto root = d->handles.constFirst();
             if (!enteredVolume || (root.size() == 1 && d->store.startVolume(root.at(0).toLatin1()))) {
                 std::vector<nearline::WindowsLinkedStorage::Entry> entries;
-                success = d->store.list(d->relative().toUtf8().toStdString(), entries);
+                success = d->store.list(d->relative().toUtf8().toStdString(), entries, &truncated);
                 for (const auto &row : entries) {
                     const auto leaf = QString::fromUtf8(row.name.data(), qsizetype(row.name.size()));
                     if (!safeName(leaf)) continue;
@@ -128,7 +139,10 @@ QJsonObject LinkedStorageHost::command(const QJsonObject &request) {
                     listed.insert(leaf, {leaf, row.directory, qint64(row.size)});
                 }
             }
-            if (!success && enteredVolume) d->store.stop();
+            if (!success) {
+                browseFailure = windowsBrowseFailure(d->store.browseError());
+                if (enteredVolume) d->store.stop();
+            }
         }
 #elif defined(Q_OS_ANDROID)
         const auto parent = jt(d->directoryHandle());
@@ -151,7 +165,7 @@ QJsonObject LinkedStorageHost::command(const QJsonObject &request) {
         if (!success) {
             d->path = previousPath;
             d->handles = previousHandles;
-            return failed;
+            return browseFailure;
         }
         d->entries = listed;
         QJsonArray rows;

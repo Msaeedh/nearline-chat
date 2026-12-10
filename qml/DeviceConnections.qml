@@ -21,15 +21,35 @@ Item {
     readonly property var device: (bridge.devices || []).find(item => String(item.device_id) === selectedId) || null
     readonly property bool targetPc: !!device && device.device_type === "pc"
     readonly property bool reachable: !!device && !!device.localSessionAvailable
-    readonly property bool wakeReady: targetPc && !!device.wakeConfigured
+    readonly property bool viewerTouchpad: android && bridge.state === "viewing"
+                                             && bridge.controlling && !bridge.androidTarget
+    property bool editingAccess: false
+    property int accessDraft: 639
+    property string accessError: ""
+    readonly property var accessOptions: [
+        { bit: 1, title: qsTr("View this screen") },
+        { bit: 2, title: qsTr("Control this device"), requires: 1 },
+        { bit: 4, title: qsTr("Sync text clipboard"), shown: pc, requires: 2 },
+        { bit: 8, title: qsTr("Listen to playback audio") },
+        { bit: 16, title: qsTr("Lock this device") },
+        { bit: 32, title: qsTr("Read and change local files") },
+        { bit: 64, title: qsTr("Use this PC with a phone touchpad and keyboard"), shown: pc },
+        { bit: 512, title: qsTr("View an existing extended display"), shown: pc }
+    ]
+    function setupAccess() {
+        if (!device) return
+        const saved = bridge.accessPermissions(selectedId)
+        accessDraft = saved < 0 ? (pc ? 639 : 59) : saved
+        accessError = ""
+        editingAccess = true
+    }
     readonly property var tools: [
         {id:"view", tag:"VIEW", title:qsTr("Screen viewer"), detail:qsTr("Watch the other device without sending input."), tone:"#6da5cf"},
-        {id:"control", tag:"CTRL", title:qsTr("Remote control"), detail:qsTr("Request permission to type and interact remotely."), tone:"#8b90d9", shown: targetPc || !!device && device.device_type === "phone"},
+        {id:"control", tag:"CTRL", title:qsTr("Remote control"), detail:qsTr("Type and interact remotely if the other device has enabled it."), tone:"#8b90d9", shown: targetPc || !!device && device.device_type === "phone"},
         {id:"pointer", tag:"PAD", title:qsTr("Phone touchpad"), detail:qsTr("Use this phone as a mouse for your PC."), tone:"#b695d8", shown: android && targetPc},
         {id:"display", tag:"EXT", title:qsTr("Extended display"), detail:qsTr("View one approved extra display from your PC."), tone:"#83a8dc", shown: android && targetPc},
         {id:"storage", tag:"FILE", title:qsTr("Device storage"), detail:qsTr("Browse and manage storage the other device allows."), tone:"#68b6a5"},
         {id:"audio", tag:"AUDIO", title:qsTr("Playback audio"), detail:qsTr("Listen to audio from the other device."), tone:"#d19875"},
-        {id:"wake", tag:"WAKE", title:qsTr("Wake-on-LAN"), detail:qsTr("Set up or wake a compatible PC on the local network."), tone:"#c5a669", shown: targetPc},
         {id:"lock", tag:"LOCK", title:qsTr("Device lock"), detail:qsTr("Send a lock request to the selected device."), tone:"#c88789", shown: targetPc || !!device && device.canRequestPhoneLock === true}
     ]
     readonly property var tool: tools.find(item => item.id === toolId) || null
@@ -44,6 +64,8 @@ Item {
         if (peerId && (bridge.devices || []).some(row => String(row.device_id) === peerId))
             selectedId = peerId
         ensureSelection()
+        if (peerId && device && bridge.accessPermissions(selectedId) < 0)
+            setupAccess()
     }
     function ensureSelection() {
         const rows = bridge.devices || []
@@ -58,44 +80,36 @@ Item {
         remoteText.clear()
         bridge.stop()
         toolId = ""
+        editingAccess = false
         opened = false
     }
     function back() {
-        if (idle && toolId) {
-            toolId = ""
-        } else {
-            close()
-        }
+        if (idle && editingAccess) editingAccess = false
+        else close()
     }
     function startTool(id) {
-        if (!idle || !device || (!reachable && !(id === "wake" && wakeReady))) return
+        if (!idle || !device || !reachable) return
+        toolId = id
+        let sent = false
         switch (id) {
-        case "view": bridge.startViewing(selectedId, false); break
-        case "control": bridge.startViewing(selectedId, true); break
-        case "pointer": bridge.startTouchpad(selectedId); break
-        case "display": bridge.requestExtendedDisplay(selectedId); break
-        case "storage": bridge.requestStorage(selectedId); break
-        case "audio": bridge.requestAudio(selectedId); break
-        case "lock": bridge.requestLock(selectedId); break
-        case "wake": wakeReady ? bridge.wakePc(selectedId) : bridge.configureWake(selectedId); break
+        case "view": sent = bridge.startViewing(selectedId, false); break
+        case "control": sent = bridge.startViewing(selectedId, true); break
+        case "pointer": sent = bridge.startTouchpad(selectedId); break
+        case "display": sent = bridge.requestExtendedDisplay(selectedId); break
+        case "storage": sent = bridge.requestStorage(selectedId); break
+        case "audio": sent = bridge.requestAudio(selectedId); break
+        case "lock": sent = bridge.requestLock(selectedId); break
         }
-    }
-    function actionLabel(id) {
-        switch (id) {
-        case "view": return qsTr("Request screen view")
-        case "control": return qsTr("Request control")
-        case "pointer": return qsTr("Connect touchpad")
-        case "display": return qsTr("Request extended display")
-        case "storage": return qsTr("Browse device storage")
-        case "audio": return qsTr("Request playback audio")
-        case "lock": return qsTr("Request device lock")
-        case "wake": return wakeReady ? qsTr("Wake PC") : qsTr("Set up Wake-on-LAN")
-        }
-        return qsTr("Connect")
+        if (!sent) toolId = ""
     }
     Connections {
         target: devicePanel.bridge
-        function onChanged() { if (devicePanel.opened && devicePanel.idle) devicePanel.ensureSelection() }
+        function onChanged() {
+            if (devicePanel.opened && devicePanel.bridge.state === "idle") {
+                devicePanel.ensureSelection()
+                devicePanel.toolId = ""
+            }
+        }
     }
 
     component Action: NLButton {
@@ -208,7 +222,6 @@ Item {
                 Copy {
                     Layout.fillWidth: true
                     text: devicePanel.idle ? (devicePanel.tool ? devicePanel.tool.title : qsTr("Device Connections"))
-                          : devicePanel.bridge.state === "offer" ? qsTr("Incoming device request")
                           : qsTr("Device session")
                     Accessible.role: Accessible.Heading
                     font.pixelSize: devicePanel.wide ? 24 : 19
@@ -242,13 +255,16 @@ Item {
                         anchors.margins: 12
                         spacing: 7
                         Copy { Layout.fillWidth: true; text: qsTr("Choose a device"); font.bold: true }
-                        Basic.ComboBox {
+                        NLComboBox {
+                            theme: devicePanel.app
                             id: devicePicker
                             objectName: "deviceConnectionsPicker"
                             Layout.fillWidth: true
                             visible: count > 0
-                            model: devicePanel.bridge.devices
-                            textRole: "device_name"
+                            model: (devicePanel.bridge.devices || []).map(function(device) {
+                                return { label: device.device_label || device.device_name }
+                            })
+                            textRole: "label"
                             currentIndex: (devicePanel.bridge.devices || []).findIndex(device => String(device.device_id) === devicePanel.selectedId)
                             Accessible.name: qsTr("Linked device")
                             palette.text: devicePanel.app.ink
@@ -260,6 +276,7 @@ Item {
                             onActivated: function(index) {
                                 devicePanel.selectedId = String(devicePanel.bridge.devices[index].device_id)
                                 devicePanel.toolId = ""
+                                devicePanel.editingAccess = false
                             }
                         }
                         Muted {
@@ -284,13 +301,13 @@ Item {
                 }
                 Muted {
                     Layout.fillWidth: true
-                    visible: !devicePanel.toolId && !!devicePanel.device
-                    text: qsTr("Choose a tool below. The other device approves new access requests.")
+                    visible: !devicePanel.toolId && !devicePanel.editingAccess && !!devicePanel.device
+                    text: qsTr("Choose a tool. Access follows the permissions saved on the other device.")
                 }
                 GridLayout {
                     objectName: "deviceToolsGrid"
                     Layout.fillWidth: true
-                    visible: !devicePanel.toolId && !!devicePanel.device
+                    visible: !devicePanel.toolId && !devicePanel.editingAccess && !!devicePanel.device
                     columns: devicePanel.wide ? 3 : devicePanel.width >= 525 ? 2 : 1
                     columnSpacing: 11
                     rowSpacing: 9
@@ -307,7 +324,8 @@ Item {
                             hoverEnabled: true
                             Accessible.name: modelData.title
                             Accessible.description: modelData.detail
-                            onClicked: devicePanel.toolId = modelData.id
+                            enabled: devicePanel.reachable
+                            onClicked: devicePanel.startTool(modelData.id)
                             background: Rectangle {
                                 color: toolCard.hovered || toolCard.down ? devicePanel.app.tone : devicePanel.app.sidebar
                                 border.color: toolCard.visualFocus ? devicePanel.app.accent : devicePanel.app.divider
@@ -327,60 +345,95 @@ Item {
                         }
                     }
                 }
+                Action {
+                    objectName: "editTrustedDeviceAccess"
+                    Layout.fillWidth: true
+                    visible: !!devicePanel.device && !devicePanel.editingAccess
+                    text: devicePanel.device && devicePanel.device.savedAccessPermissions >= 0
+                        ? qsTr("Edit access to this device")
+                        : qsTr("Set access to this device")
+                    onClicked: devicePanel.setupAccess()
+                }
                 Rectangle {
                     Layout.fillWidth: true
-                    visible: !!devicePanel.tool
-                    implicitHeight: toolContent.implicitHeight + 24
+                    visible: !!devicePanel.device && devicePanel.editingAccess
+                    implicitHeight: accessContent.implicitHeight + 24
                     radius: 13
                     color: devicePanel.app.sidebar
                     border.color: devicePanel.app.divider
                     ColumnLayout {
-                        id: toolContent
+                        id: accessContent
                         anchors.fill: parent
                         anchors.margins: 12
-                        spacing: 10
-                        Badge { label: devicePanel.tool ? devicePanel.tool.tag : ""; tint: devicePanel.tool ? devicePanel.tool.tone : devicePanel.app.accent }
-                        Copy { Layout.fillWidth: true; text: devicePanel.tool ? devicePanel.tool.detail : "" }
+                        spacing: 8
+                        Copy { Layout.fillWidth: true; text: qsTr("What this linked device may do"); font.bold: true }
                         Muted {
                             Layout.fillWidth: true
-                            text: {
-                                switch (devicePanel.toolId) {
-                                case "view": return qsTr("View-only access cannot click or type on the remote device.")
-                                case "control": return qsTr("The other device can share its screen without approving input.")
-                                case "pointer": return qsTr("Tap, drag and scroll on a dedicated touchpad after the PC approves.")
-                                case "display": return qsTr("The PC chooses which extended display to share.")
-                                case "storage": return qsTr("An approved session grants read and write access to storage the operating system permits. It ends when you disconnect or the host revokes access.")
-                                case "audio": return qsTr("Only playback audio is shared. Protected apps may block capture.")
-                                case "wake": return qsTr("A PC needs compatible network and power settings before it can be woken.")
-                                case "lock": return qsTr("The other device must accept before it locks.")
+                            text: qsTr("Save once to enable these tools without another Nearline prompt. You can change or revoke access here. Your operating system may still ask for permission.")
+                        }
+                        Repeater {
+                            model: devicePanel.accessOptions.filter(option => option.shown !== false)
+                            CheckBox {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                text: modelData.title
+                                palette.windowText: devicePanel.app.ink
+                                palette.highlight: devicePanel.app.accent
+                                enabled: !modelData.requires || !!(devicePanel.accessDraft & modelData.requires)
+                                checked: !!(devicePanel.accessDraft & modelData.bit)
+                                onToggled: {
+                                    if (checked) devicePanel.accessDraft |= modelData.bit
+                                    else {
+                                        devicePanel.accessDraft &= ~modelData.bit
+                                        if (modelData.bit === 1) devicePanel.accessDraft &= ~6
+                                        if (modelData.bit === 2) devicePanel.accessDraft &= ~4
+                                    }
                                 }
-                                return ""
                             }
-                            visible: text.length > 0
                         }
-                        Primary {
-                            objectName: "runDeviceTool"
-                            text: devicePanel.actionLabel(devicePanel.toolId)
-                            enabled: devicePanel.reachable || devicePanel.toolId === "wake" && devicePanel.wakeReady
-                            onClicked: devicePanel.startTool(devicePanel.toolId)
+                        NLComboBox {
+                            theme: devicePanel.app
+                            id: savedDisplayPicker
+                            Layout.fillWidth: true
+                            visible: devicePanel.pc && !!(devicePanel.accessDraft & 512) && count > 0
+                            model: devicePanel.pc && devicePanel.editingAccess ? devicePanel.bridge.availableExtendedDisplays() : []
+                            textRole: "label"
+                            valueRole: "token"
+                            currentIndex: model.findIndex(row => row.token === devicePanel.bridge.accessDisplay(devicePanel.selectedId))
+                            displayText: currentIndex < 0 ? qsTr("Choose an extended display") : currentText
+                            Accessible.name: qsTr("Extended display to share")
+                            palette.text: devicePanel.app.ink
+                            palette.buttonText: devicePanel.app.ink
+                            palette.base: devicePanel.app.sidebar
+                            palette.button: devicePanel.app.raised
+                            palette.highlight: devicePanel.app.accent
+                            palette.highlightedText: devicePanel.app.accentInk
                         }
+                        ClipboardToggle { visible: devicePanel.pc }
                         Action {
-                            text: qsTr("Forget wake setup")
-                            visible: devicePanel.toolId === "wake" && devicePanel.wakeReady
-                            onClicked: devicePanel.bridge.forgetWake(devicePanel.selectedId)
-                        }
-                        ClipboardToggle {
-                            visible: devicePanel.pc && devicePanel.toolId === "control"
-                        }
-                        Action {
-                            visible: devicePanel.android && devicePanel.toolId === "control"
+                            visible: devicePanel.android
                             text: qsTr("Android input settings")
                             onClicked: devicePanel.bridge.openAndroidInputSettings()
                         }
                         Action {
-                            visible: devicePanel.android && devicePanel.toolId === "lock"
-                            text: devicePanel.bridge.androidLockAllowed ? qsTr("Disable local lock permission") : qsTr("Enable local lock permission")
+                            visible: devicePanel.android
+                            text: devicePanel.bridge.androidLockAllowed ? qsTr("Disable Android lock permission") : qsTr("Enable Android lock permission")
                             onClicked: devicePanel.bridge.setAndroidLockPermission(!devicePanel.bridge.androidLockAllowed)
+                        }
+                        Muted { Layout.fillWidth: true; visible: text.length > 0; text: devicePanel.accessError }
+                        Primary {
+                            objectName: "saveTrustedDeviceAccess"
+                            text: qsTr("Save permissions")
+                            onClicked: {
+                                const token = savedDisplayPicker.visible && savedDisplayPicker.currentIndex >= 0
+                                    ? savedDisplayPicker.currentValue : ""
+                                if (!devicePanel.bridge.setAccessDisplay(devicePanel.selectedId, token)
+                                        || !devicePanel.bridge.setAccessPermissions(devicePanel.selectedId, devicePanel.accessDraft)) {
+                                    devicePanel.accessError = qsTr("Could not save access settings. Check the pairing and try again.")
+                                    return
+                                }
+                                devicePanel.editingAccess = false
+                            }
                         }
                     }
                 }
@@ -397,97 +450,6 @@ Item {
                 Layout.fillWidth: true
                 text: devicePanel.bridge.message || ""
                 visible: text.length > 0
-            }
-            ColumnLayout {
-                Layout.fillWidth: true
-                visible: devicePanel.bridge.state === "offer" && devicePanel.bridge.requestedExtendedDisplay
-                Basic.ComboBox {
-                    id: extendedDisplayPicker
-                    Layout.fillWidth: true
-                    model: devicePanel.bridge.extendedDisplays
-                    textRole: "label"
-                    valueRole: "token"
-                    Accessible.name: qsTr("Extended display to share")
-                    palette.text: devicePanel.app.ink
-                    palette.buttonText: devicePanel.app.ink
-                    palette.base: devicePanel.app.sidebar
-                    palette.button: devicePanel.app.raised
-                    palette.highlight: devicePanel.app.accent
-                    palette.highlightedText: devicePanel.app.accentInk
-                }
-                NLButton {
-                    text: qsTr("Share this display only")
-                    enabled: extendedDisplayPicker.currentIndex >= 0
-                    base: devicePanel.app.raised; ink: devicePanel.app.ink
-                    stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
-                    onClicked: devicePanel.bridge.approveExtendedDisplay(extendedDisplayPicker.currentValue)
-                }
-            }
-
-            Flow {
-                visible: devicePanel.bridge.state === "offer"
-                Layout.fillWidth: true
-                Layout.preferredHeight: implicitHeight
-                spacing: 8
-                NLButton {
-                    visible: !devicePanel.bridge.requestedExtendedDisplay && !devicePanel.bridge.requestedPointer && !devicePanel.bridge.requestedLock && !devicePanel.bridge.requestedWakeSetup && !devicePanel.bridge.requestedAudio && !devicePanel.bridge.requestedStorage
-                    text: qsTr("Share screen only")
-                    base: devicePanel.app.raised; ink: devicePanel.app.ink
-                    stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
-                    onClicked: devicePanel.bridge.approve(false)
-                }
-                NLButton {
-                    objectName: "approveDeviceStorage"
-                    text: qsTr("Allow read/write storage access")
-                    visible: devicePanel.bridge.requestedStorage
-                    base: devicePanel.app.raised; ink: devicePanel.app.ink
-                    stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
-                    onClicked: devicePanel.bridge.approve(true)
-                }
-                NLButton {
-                    text: qsTr("Share playback audio")
-                    visible: devicePanel.bridge.requestedAudio
-                    base: devicePanel.app.raised; ink: devicePanel.app.ink
-                    stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
-                    onClicked: devicePanel.bridge.approve(true)
-                }
-                NLButton {
-                    text: qsTr("Allow Wake-on-LAN setup")
-                    visible: Qt.platform.os === "windows" && devicePanel.bridge.requestedWakeSetup
-                    base: devicePanel.app.raised; ink: devicePanel.app.ink
-                    stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
-                    onClicked: devicePanel.bridge.approve(true)
-                }
-                NLButton {
-                    text: Qt.platform.os === "android" ? qsTr("Lock this phone now") : qsTr("Lock this PC now")
-                    visible: (Qt.platform.os === "windows" || Qt.platform.os === "android") && devicePanel.bridge.requestedLock
-                    base: devicePanel.app.raised; ink: devicePanel.app.ink
-                    stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
-                    onClicked: devicePanel.bridge.approve(true)
-                }
-                NLButton {
-                    text: qsTr("Allow touchpad")
-                    visible: Qt.platform.os === "windows" && devicePanel.bridge.requestedPointer
-                    base: devicePanel.app.raised; ink: devicePanel.app.ink
-                    stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
-                    onClicked: devicePanel.bridge.approve(true)
-                }
-                NLButton {
-                    text: qsTr("Allow requested input")
-                    visible: devicePanel.bridge.requestedControl
-                          && (Qt.platform.os === "windows" || (Qt.platform.os === "android" && devicePanel.bridge.androidInputEnabled))
-                    base: devicePanel.app.raised; ink: devicePanel.app.ink
-                    stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
-                    onClicked: devicePanel.bridge.approve(true)
-                }
-            }
-
-            NLButton {
-                visible: devicePanel.bridge.state === "androidInputApproval"
-                text: qsTr("Review phone control request")
-                base: devicePanel.app.raised; ink: devicePanel.app.ink
-                stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
-                onClicked: devicePanel.bridge.chooseAndroidInputApp()
             }
             Label {
                 visible: devicePanel.bridge.controlling && devicePanel.bridge.androidTarget
@@ -542,8 +504,17 @@ Item {
                     const index = keys.indexOf(event.key)
                     if (index >= 0) event.accepted = devicePanel.bridge.key(index)
                 }
+                TouchpadGesture {
+                    anchors.fill: parent
+                    visible: devicePanel.viewerTouchpad
+                    enabled: devicePanel.viewerTouchpad
+                    bridge: devicePanel.bridge
+                    pointerGain: viewerPad.item ? viewerPad.item.pointerGain : 1.0
+                    scrollGain: viewerPad.item ? viewerPad.item.scrollGain : 1.0
+                    dragGesture: viewerPad.item ? viewerPad.item.dragGesture : true
+                }
                 TapHandler {
-                    enabled: devicePanel.bridge.controlling && remoteImage.paintedWidth > 0
+                    enabled: !devicePanel.viewerTouchpad && devicePanel.bridge.controlling && remoteImage.paintedWidth > 0
                     onTapped: function(point) {
                         const position = remoteImage.normalized(point.position)
                         if (devicePanel.bridge.tap(position.x, position.y)) remoteImage.forceActiveFocus()
@@ -571,6 +542,15 @@ Item {
                     }
                 }
             }
+            Loader {
+                id: viewerPad
+                Layout.fillWidth: true
+                visible: active
+                active: devicePanel.viewerTouchpad
+                sourceComponent: PhoneTouchpad {
+                    app: devicePanel.app; bridge: devicePanel.bridge; controlsOnly: true
+                }
+            }
             RowLayout {
                 visible: devicePanel.bridge.controlling && devicePanel.bridge.androidTarget
                 NLButton {
@@ -594,7 +574,7 @@ Item {
                 }
             }
             RowLayout {
-                visible: devicePanel.bridge.controlling
+                visible: devicePanel.bridge.controlling && !devicePanel.viewerTouchpad
                 Layout.fillWidth: true
                 TextField {
                     id: remoteText
@@ -614,16 +594,14 @@ Item {
                     onClicked: { if (devicePanel.bridge.typeText(remoteText.text)) remoteText.clear() }
                 }
             }
-            ClipboardToggle {
-                visible: devicePanel.pc && devicePanel.bridge.state === "offer" && devicePanel.bridge.requestedClipboard
-            }
             Item {
                 Layout.fillHeight: true
                 visible: !["viewing", "touchpad", "storageBrowsing"].includes(devicePanel.bridge.state)
             }
             Action {
                 objectName: "stopDeviceSession"
-                text: devicePanel.bridge.state === "offer" ? qsTr("Decline") : qsTr("Stop device session")
+                visible: devicePanel.bridge.state !== "touchpad"
+                text: qsTr("Stop device session")
                 onClicked: { remoteText.clear(); devicePanel.bridge.stop() }
             }
         }

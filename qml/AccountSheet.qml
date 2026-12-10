@@ -1022,7 +1022,8 @@ Popup {
                         Layout.fillWidth: true
                         text: qsTr("Set where you receive files from other people. They send to you, not to a device. If the preferred computer is offline the service tries an available linked phone.")
                     }
-                    ComboBox {
+                    NLComboBox {
+                        theme: sheet.app
                         id: destination
                         objectName: "accountFileDestination"
                         Layout.fillWidth: true

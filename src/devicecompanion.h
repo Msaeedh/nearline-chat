@@ -2,6 +2,7 @@
 
 #include <QObject>
 #include <QHash>
+#include <QSet>
 #include <QVariantMap>
 #include <QAudioSink>
 #include <QIODevice>
@@ -38,7 +39,6 @@ class DeviceCompanion final : public QObject {
     Q_PROPERTY(bool requestedClipboard READ requestedClipboard NOTIFY changed)
     Q_PROPERTY(bool clipboardEnabled READ clipboardEnabled WRITE setClipboardEnabled NOTIFY changed)
     Q_PROPERTY(bool requestedAudio READ requestedAudio NOTIFY changed)
-    Q_PROPERTY(bool requestedWakeSetup READ requestedWakeSetup NOTIFY changed)
     Q_PROPERTY(bool requestedLock READ requestedLock NOTIFY changed)
     Q_PROPERTY(bool androidLockAllowed READ androidLockAllowed NOTIFY changed)
     Q_PROPERTY(bool requestedPointer READ requestedPointer NOTIFY changed)
@@ -83,7 +83,6 @@ public:
     bool clipboardEnabled() const { return clipboardEnabled_; }
     void setClipboardEnabled(bool value);
     bool requestedAudio() const { return requested_ == Policy::Audio; }
-    bool requestedWakeSetup() const { return requested_ == Policy::WakeSetup; }
     bool requestedLock() const { return requested_ == Policy::Lock; }
     bool requestedPointer() const { return requested_ == Policy::Pointer; }
     bool requestedControl() const { return (requested_ & Policy::Control) != 0; }
@@ -96,10 +95,12 @@ public:
     Q_INVOKABLE bool requestExtendedDisplay(const QString &id);
     Q_INVOKABLE void approveExtendedDisplay(const QString &token);
     Q_INVOKABLE bool enableIncoming();
+    Q_INVOKABLE int accessPermissions(const QString &id) const;
+    Q_INVOKABLE bool setAccessPermissions(const QString &id, int permissions);
+    Q_INVOKABLE QVariantList availableExtendedDisplays() const;
+    Q_INVOKABLE QString accessDisplay(const QString &id) const;
+    Q_INVOKABLE bool setAccessDisplay(const QString &id, const QString &token);
     Q_INVOKABLE bool requestAudio(const QString &id);
-    Q_INVOKABLE bool configureWake(const QString &id);
-    Q_INVOKABLE bool wakePc(const QString &id);
-    Q_INVOKABLE void forgetWake(const QString &id);
     Q_INVOKABLE bool requestLock(const QString &id);
     Q_INVOKABLE void watchLockStatus(bool watch);
     Q_INVOKABLE void setAndroidLockPermission(bool enable);
@@ -108,6 +109,9 @@ public:
     Q_INVOKABLE bool touchpadMove(int dx, int dy);
     Q_INVOKABLE bool touchpadClick(bool right);
     Q_INVOKABLE bool touchpadScroll(int steps);
+    Q_INVOKABLE bool touchpadButton(bool down);
+    Q_INVOKABLE bool touchpadGesture(int action);
+    Q_INVOKABLE bool touchpadText(const QString &text);
     Q_INVOKABLE bool startViewing(const QString &id, bool requestControl);
     Q_INVOKABLE void approve(bool control);
     Q_INVOKABLE void openAndroidInputSettings();
@@ -125,9 +129,11 @@ signals:
     void storageComparisonChanged();
 private:
     using Policy = NearlineDeviceSession::Policy;
-    QString wakeKey(const QString &id) const;
+    QString accessKey(const QString &id) const;
+    void refreshTrustedAccess();
     bool startSession(const QString &id, quint32 caps);
     void receive(quint32 cap, const QJsonObject &args);
+    bool sendTouchpad(const QJsonObject &args);
     void tick();
     void audioTick();
     void beginStorageHost(qint64 android = 0);
@@ -181,9 +187,12 @@ private:
     std::unique_ptr<QFile> storageUpload_;
     std::unique_ptr<QTemporaryFile> storageDownload_;
     QElapsedTimer storageAge_, storageRequestAge_;
-    QElapsedTimer androidApprovalAge_, lockAge_, wakeRate_;
+    QElapsedTimer androidApprovalAge_, lockAge_;
     QString requestedDevice_;
     quint32 requested_ = 0, granted_ = 0;
+    QSet<QString> trustedAccessKeys_;
+    bool incomingTrustedSession_ = false;
+    quint32 incomingTrustedPermissions_ = 0;
     bool wantsListener_ = false;
     bool androidInputEnabled_ = false, androidTarget_ = false, androidWantsControl_ = false;
     bool androidStarted_ = false;
