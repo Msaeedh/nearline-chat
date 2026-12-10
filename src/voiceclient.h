@@ -9,11 +9,16 @@
 #include <QObject>
 #include <QPointer>
 #include <QTimer>
+#include <QUrl>
 #include <QVariantList>
 
 class QAudioSource;
 class QAudioSink;
 class QIODevice;
+class QCamera;
+class QMediaCaptureSession;
+class QVideoSink;
+class QVideoFrame;
 class RelayClient;
 
 class VoiceClient final : public QObject {
@@ -26,6 +31,13 @@ class VoiceClient final : public QObject {
     Q_PROPERTY(QString statusText READ statusText NOTIFY changed)
     Q_PROPERTY(bool microphoneNeedsSettings READ microphoneNeedsSettings NOTIFY changed)
     Q_PROPERTY(bool canRetryMicrophone READ canRetryMicrophone NOTIFY changed)
+    Q_PROPERTY(bool videoSupported READ videoSupported NOTIFY changed)
+    Q_PROPERTY(bool videoCall READ videoCall NOTIFY changed)
+    Q_PROPERTY(bool groupVideoActive READ groupVideoActive NOTIFY changed)
+    Q_PROPERTY(bool cameraOn READ cameraOn NOTIFY videoChanged)
+    Q_PROPERTY(bool cameraCanSwitch READ cameraCanSwitch NOTIFY videoChanged)
+    Q_PROPERTY(QUrl localVideo READ localVideo NOTIFY videoChanged)
+    Q_PROPERTY(QVariantList remoteVideo READ remoteVideo NOTIFY videoChanged)
     Q_PROPERTY(bool muted READ muted WRITE setMuted NOTIFY changed)
 public:
     explicit VoiceClient(QObject *parent = nullptr);
@@ -39,6 +51,17 @@ public:
     QString peerName() const { return peerName_; }
     QVariantList participants() const { return participants_; }
     bool groupActive() const { return groupActive_; }
+    bool videoSupported() const { return videoSupported_; }
+    bool videoCall() const { return videoCall_; }
+    bool groupVideoActive() const { return groupVideoActive_; }
+    bool cameraOn() const;
+    bool cameraCanSwitch() const;
+    QUrl localVideo() const { return localVideo_; }
+    QVariantList remoteVideo() const { return remoteVideo_; }
+    Q_INVOKABLE void dialVideo(const QString &peerId);
+    Q_INVOKABLE void joinGroupVideo();
+    Q_INVOKABLE void setCameraOn(bool on);
+    Q_INVOKABLE void switchCamera();
     bool muted() const { return muted_; }
     QString statusText() const;
 
@@ -54,6 +77,7 @@ public:
     Q_INVOKABLE void setMuted(bool muted);
 signals:
     void changed();
+    void videoChanged();
 
 private:
     void command(const QString &action, const QString &peer = {});
@@ -71,6 +95,13 @@ private:
     void onCaptureReady();
     void handleAudio(const QString &encoded);
     void pumpOutput();
+    bool secureVideoRoute(const QUrl &url) const;
+    bool videoMayCapture() const;
+    void openCamera();
+    void stopVideo();
+    void cameraFrame(const QVideoFrame &frame);
+    void receiveVideo(const QJsonArray &frames);
+    void clearRemoteVideo();
 
     QPointer<RelayClient> relay_;
     QMetaObject::Connection relayState_, relayDestroyed_;
@@ -85,6 +116,17 @@ private:
     bool mediaOpened_ = false, permissionPending_ = false, captureUnavailable_ = false;
     bool microphoneNeedsSettings_ = false;
     quint64 generation_ = 0;
+    QCamera *camera_ = nullptr;
+    QMediaCaptureSession *videoSession_ = nullptr;
+    QVideoSink *videoSink_ = nullptr;
+    QElapsedTimer videoCadence_;
+    bool videoSupported_ = false, videoCall_ = false, groupVideoActive_ = false;
+    bool cameraPermissionPending_ = false;
+    quint64 cameraGeneration_ = 0;
+    int cameraIndex_ = 0;
+    QByteArray sendVideo_;
+    QUrl localVideo_;
+    QVariantList remoteVideo_;
     int failures_ = 0;
     QString state_ = QStringLiteral("idle");
     QString mode_, peerName_, notice_, mediaNotice_;

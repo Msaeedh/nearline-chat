@@ -47,6 +47,8 @@ public:
     QHostAddress peerEndpoint() const;
     QByteArray peerFingerprint() const { return peerPin_; }
     bool sendLockResult(bool confirmed);
+    bool sendShutdownRequest();
+    bool sendShutdownResult(bool submitted);
     bool sendStorageRequest(const QJsonObject &request);
     bool sendStorageReply(const QJsonObject &reply);
     bool sendClipboardText(const QString &text);
@@ -64,6 +66,8 @@ signals:
     void frameReceived(const QByteArray &jpeg);
     void wakeSetupReceived(const QJsonObject &endpoint);
     void lockResultReceived(bool confirmed);
+    void shutdownRequestReceived();
+    void shutdownResultReceived(bool submitted);
     void lockStateReceived(NearlineDeviceLock::State state);
     void lockProbeFinished();
     void sessionStopped();
@@ -100,6 +104,7 @@ private:
     int inputsPerSecond_ = 0;
     Phase phase_ = Idle;
     bool incoming_ = false, lockProbe_ = false;
+    bool shutdownResultHandled_ = false;
     quint32 offered_ = 0, granted_ = 0;
     quint64 sequence_ = 0;
     QElapsedTimer phaseAge_;

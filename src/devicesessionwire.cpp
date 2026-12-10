@@ -92,6 +92,7 @@ bool DeviceSessionWire::validCaps(quint32 c) {
         && (!(c & SessionPolicy::WakeSetup) || c == SessionPolicy::WakeSetup)
         && (!(c & SessionPolicy::Lock) || c == SessionPolicy::Lock)
         && (!(c & SessionPolicy::ExtendedDisplay) || c == SessionPolicy::ExtendedDisplay)
+        && (!(c & SessionPolicy::Shutdown) || c == SessionPolicy::Shutdown)
         && (!(c & SessionPolicy::Control) || (c & SessionPolicy::Screen))
         && (!(c & SessionPolicy::Clipboard) || (c & SessionPolicy::Control));
 }
@@ -312,6 +313,21 @@ bool DeviceSessionWire::consume(char kind, const QByteArray &payload) {
         emit lockResultReceived(value.value("confirmed").toBool());
         return true;
     }
+    if (phase_ == Active && granted_ == SessionPolicy::Shutdown) {
+        if (incoming_ && op == "shutdown-request" && value.size() == 1
+                && sessionAge_.elapsed() < 5000 && policy_->authorize(identity_, SessionPolicy::Shutdown, 1, now)) {
+            sequence_ = 1;
+            emit shutdownRequestReceived();
+            return true;
+        }
+        if (!incoming_ && sequence_ == 1 && !shutdownResultHandled_
+                && op == "shutdown-result" && value.size() == 2 && value.value("submitted").isBool()) {
+            shutdownResultHandled_ = true;
+            emit shutdownResultReceived(value.value("submitted").toBool());
+            return true;
+        }
+        return false;
+    }
     if (phase_ != Active || !incoming_ || op != "input" || value.size() != 4
         || !value.value("args").isObject() || !caps || (caps & (caps - 1)) || !(caps & (SessionPolicy::Control | SessionPolicy::Pointer)))
         return false;
@@ -353,6 +369,20 @@ bool DeviceSessionWire::sendWakeSetup(const QJsonObject &endpoint) {
 bool DeviceSessionWire::sendLockResult(bool confirmed) {
     return phase_ == Active && incoming_ && granted_ == SessionPolicy::Lock
         && sendControl({{"op", "lock-result"}, {"confirmed", confirmed}});
+}
+
+bool DeviceSessionWire::sendShutdownRequest() {
+    if (phase_ != Active || incoming_ || granted_ != SessionPolicy::Shutdown || sequence_) return false;
+    // Spend the request before sending. A broken connection must not allow retry
+    // within this session or prompt the backend to resend automatically.
+    sequence_ = 1;
+    return sendControl({{"op", "shutdown-request"}});
+}
+bool DeviceSessionWire::sendShutdownResult(bool submitted) {
+    if (phase_ != Active || !incoming_ || granted_ != SessionPolicy::Shutdown
+            || sequence_ != 1 || shutdownResultHandled_) return false;
+    shutdownResultHandled_ = true;
+    return sendControl({{"op", "shutdown-result"}, {"submitted", submitted}});
 }
 
 bool DeviceSessionWire::sendStorageRequest(const QJsonObject &request) {
@@ -422,6 +452,7 @@ void DeviceSessionWire::finish(Failure failure, bool graceful) {
     peerId_.clear();
     ownPin_.clear();
     sequence_ = 0;
+    shutdownResultHandled_ = false;
     offered_ = granted_ = 0;
     sessionAge_.invalidate();
     inputRate_.invalidate();

@@ -102,6 +102,7 @@ public:
     Q_INVOKABLE bool setAccessDisplay(const QString &id, const QString &token);
     Q_INVOKABLE bool requestAudio(const QString &id);
     Q_INVOKABLE bool requestLock(const QString &id);
+    Q_INVOKABLE bool requestShutdown(const QString &id);
     Q_INVOKABLE void watchLockStatus(bool watch);
     Q_INVOKABLE void setAndroidLockPermission(bool enable);
     bool androidLockAllowed() const { return androidLockAllowed_; }
@@ -187,7 +188,7 @@ private:
     std::unique_ptr<QFile> storageUpload_;
     std::unique_ptr<QTemporaryFile> storageDownload_;
     QElapsedTimer storageAge_, storageRequestAge_;
-    QElapsedTimer androidApprovalAge_, lockAge_;
+    QElapsedTimer androidApprovalAge_, lockAge_, shutdownAge_;
     QString requestedDevice_;
     quint32 requested_ = 0, granted_ = 0;
     QSet<QString> trustedAccessKeys_;

@@ -25,6 +25,8 @@ public:
 
     [[nodiscard]] static bool supported();
     [[nodiscard]] static LockState lockState();
+    // OS receipt only. Never force-close apps or restart the PC.
+    [[nodiscard]] static bool submitGracefulShutdown();
 
     // Capabilities stay disabled until a successful start. Control requires
     // view. Lock may be independently approved without exposing the screen.

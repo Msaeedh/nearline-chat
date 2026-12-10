@@ -515,6 +515,14 @@ Item {
                 onClicked: { Qt.inputMethod.hide(); view.voiceClient.joinGroup() }
             }
             Pill {
+                visible: !!view.voiceClient.videoSupported
+                enabled: view.relay.state === "online" && view.relay.roomGroupCalls !== false
+                         && !view.app.voiceBusy && !view.recording
+                text: view.voiceClient.groupVideoActive ? qsTr("Join video") : qsTr("Group video")
+                objectName: "joinRoomVideoButton"
+                onClicked: { Qt.inputMethod.hide(); view.voiceClient.joinGroupVideo() }
+            }
+            Pill {
                 text: qsTr("More")
                 Accessible.name: qsTr("Room options")
                 objectName: "roomOptionsButton"

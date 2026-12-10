@@ -1160,8 +1160,9 @@ ApplicationWindow {
                             spacing: 2
                             LabelText {
                                 Layout.fillWidth: true
-                                text: voice.state === "incoming" ? qsTr("Incoming voice call") :
+                                text: voice.state === "incoming" ? (voice.videoCall ? qsTr("Incoming video call") : qsTr("Incoming voice call")) :
                                       voice.state === "outgoing" ? qsTr("Calling…") :
+                                      voice.videoCall ? (voice.mode === "group" ? qsTr("Group video") : qsTr("Video call")) :
                                       voice.mode === "group" ? qsTr("Group voice") : qsTr("Voice call")
                                 font.weight: Font.DemiBold
                             }
@@ -1184,6 +1185,61 @@ ApplicationWindow {
                             visible: voice.state !== "incoming"
                             objectName: "leaveCallButton"
                             onClicked: voice.leave()
+                        }
+                    }
+                    RowLayout {
+                        visible: voice.videoCall && voice.state === "active"
+                        Layout.fillWidth: true
+                        Action {
+                            text: voice.cameraOn ? qsTr("Camera off") : qsTr("Camera on")
+                            objectName: "callCameraToggle"
+                            onClicked: voice.setCameraOn(!voice.cameraOn)
+                        }
+                        Action {
+                            text: qsTr("Switch camera")
+                            objectName: "callSwitchCamera"
+                            visible: voice.cameraCanSwitch
+                            onClicked: voice.switchCamera()
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+                    GridLayout {
+                        visible: voice.videoCall && voice.state === "active"
+                        Layout.fillWidth: true
+                        columns: voice.remoteVideo.length > 1 ? 2 : 1
+                        Repeater {
+                            model: voice.remoteVideo.length
+                            delegate: Rectangle {
+                                required property int index
+                                readonly property var participant: voice.remoteVideo[index] || ({})
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: win.compact ? 100 : 150
+                                color: win.raised
+                                radius: 8
+                                Image {
+                                    anchors.fill: parent
+                                    anchors.margins: 4
+                                    source: parent.participant.source || ""
+                                    cache: false
+                                    fillMode: Image.PreserveAspectFit
+                                }
+                                SmallText {
+                                    anchors.centerIn: parent
+                                    visible: !(parent.participant.source && String(parent.participant.source).length)
+                                    text: (parent.participant.name || "") + " · " + qsTr("Camera off")
+                                }
+                                Image {
+                                    anchors.right: parent.right
+                                    anchors.bottom: parent.bottom
+                                    anchors.margins: 8
+                                    width: 64
+                                    height: 48
+                                    visible: parent.index === 0 && voice.cameraOn
+                                    source: voice.localVideo
+                                    cache: false
+                                    fillMode: Image.PreserveAspectFit
+                                }
+                            }
                         }
                     }
                     SmallText {
@@ -1896,6 +1952,14 @@ ApplicationWindow {
                                         objectName: "dialCallButton"
                                         Accessible.name: qsTr("Start voice call with ") + mesh.selectedPeerName
                                         onClicked: { Qt.inputMethod.hide(); voice.dial(win.activePeerId) }
+                                    }
+                                    Action {
+                                        text: qsTr("Video")
+                                        visible: win.internetMode && voice.videoSupported
+                                        enabled: win.selectedOnline && win.relayReady && !win.voiceBusy && !attachments.recording
+                                        objectName: "dialVideoButton"
+                                        Accessible.name: qsTr("Start video call with ") + mesh.selectedPeerName
+                                        onClicked: { Qt.inputMethod.hide(); voice.dialVideo(win.activePeerId) }
                                     }
                                     AppIconAction {
                                         id: conversationActions

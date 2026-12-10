@@ -1,15 +1,15 @@
-name: Test Nearline Issue 14 on Windows and Android
+name: Test Nearline Issue 15 on Windows and Android
 
 on:
   push:
-    branches: [work/issue-14]
+    branches: [work/issue-15]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: nearline-1.6.5-preview-${{ github.ref }}
+  group: nearline-issue-15-test-${{ github.ref }}
   cancel-in-progress: false
 
 env:

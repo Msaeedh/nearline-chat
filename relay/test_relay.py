@@ -432,6 +432,53 @@ class RelayHttpTests(unittest.TestCase):
         self.assertEqual(self.voice(self.a)["state"], "idle")
         self.voice(self.b, "accept", status=409)
 
+    def test_video_only_after_accept_and_only_to_call_members(self):
+        image = base64.b64encode(b"\xff\xd8camera-frame\xff\xd9").decode("ascii")
+        outsider = str(uuid4())
+        for person in (self.a, self.b, outsider):
+            self.sync(person)
+        self.assertTrue(self.voice(self.a, videoCapable=True)["videoSupported"])
+        self.voice(self.a, "dial-video", to=self.b, videoCapable=True, status=409)
+        self.voice(self.b, videoCapable=True)
+        self.assertEqual(self.voice(self.a, "dial-video", to=self.b, videoCapable=True)["state"], "outgoing")
+        self.voice(self.a, videoCapable=True, image=image, cameraOn=True)
+        invite = self.voice(self.b, videoCapable=True)
+        self.assertEqual((invite["state"], invite["video"], invite["frames"]), ("incoming", True, []))
+        self.voice(self.b, "accept", status=409)
+        accepted = self.voice(self.b, "accept", videoCapable=True)
+        self.assertEqual((accepted["state"], accepted["frames"]), ("active", []))
+        self.voice(self.a, videoCapable=True, image=image, cameraOn=True)
+        self.assertEqual(self.voice(outsider, videoCapable=True)["frames"], [])
+        self.assertEqual(self.voice(self.b, videoCapable=True)["frames"], [{"id": self.a, "jpeg": image}])
+        self.assertEqual(self.voice(self.b, videoCapable=True)["frames"], [])
+        self.voice(self.a, videoCapable=True)
+        self.assertFalse(self.voice(self.b, videoCapable=True)["participants"][0]["cameraOn"])
+        self.voice(self.b, "leave", videoCapable=True)
+        self.assertEqual(self.voice(self.a, videoCapable=True)["state"], "idle")
+
+    def test_video_group_independent_and_bounded(self):
+        observer, fourth = str(uuid4()), str(uuid4())
+        for person in (self.a, self.b, observer, fourth):
+            self.sync(person)
+        self.voice(self.a, "join-group-video", status=400)
+        self.voice(self.a, "join-group-video", videoCapable=True)
+        self.voice(self.b, "join-group-video", videoCapable=True)
+        self.voice(observer, "join-group-video", videoCapable=True)
+        self.voice(fourth, "join-group")
+        self.assertFalse(self.voice(fourth)["video"])
+        invalid = base64.b64encode(b"not jpeg").decode("ascii")
+        overflow = base64.b64encode(b"\xff\xd8" + b"x"*24577 + b"\xff\xd9").decode("ascii")
+        for value in (invalid, overflow):
+            self.voice(self.a, videoCapable=True, image=value, cameraOn=True, status=400)
+        frame = base64.b64encode(b"\xff\xd8camera-frame\xff\xd9").decode("ascii")
+        self.voice(self.a, videoCapable=True, image=frame, cameraOn=True)
+        self.voice(self.b, videoCapable=True, image=frame, cameraOn=True)
+        self.assertEqual({row["id"] for row in self.voice(observer, videoCapable=True)["frames"]},
+                         {self.a, self.b})
+        self.assertEqual(self.voice(fourth)["frames"], [])
+        self.voice(self.b, "leave", videoCapable=True)
+        self.assertEqual(self.voice(observer, videoCapable=True)["state"], "active")
+
     def test_group_voice_scoping_mixing_expiry_and_limit(self):
         others = [str(uuid4()) for _ in range(3)]
         for i in (self.a, self.b, *others):

@@ -151,7 +151,7 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
         if (!NearlineDeviceAccess::allowed(permission, caps)) {
             wire_.refuse(SessionFailure::PermissionDisabled); return;
         }
-        if (localLockState() != LockState::Unlocked) {
+        if (caps != Policy::Shutdown && localLockState() != LockState::Unlocked) {
             wire_.refuse(SessionFailure::CapabilityUnavailable); return;
         }
 #ifdef Q_OS_ANDROID
@@ -181,6 +181,9 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
                 && (!Win::supported() || type != "phone")) {
             wire_.refuse(SessionFailure::CapabilityUnavailable); return;
         }
+        if (caps == Policy::Shutdown && (!Win::supported() || type != "phone")) {
+            wire_.refuse(SessionFailure::CapabilityUnavailable); return;
+        }
         incomingTrustedSession_ = true;
         incomingTrustedPermissions_ = quint32(permission);
         requested_ = caps;
@@ -188,7 +191,9 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
         // Never emit an interactive Nearline offer: the persisted, explicit
         // owner grant is the approval. OS prompts are still started normally.
         state_ = QStringLiteral("offer");
-        if (caps == Policy::ExtendedDisplay) {
+        if (caps == Policy::Shutdown) {
+            if (!wire_.approveLocally(Policy::Shutdown)) wire_.refuse(SessionFailure::CapabilityUnavailable);
+        } else if (caps == Policy::ExtendedDisplay) {
             extendedDisplayOptions_ = Win::extendedDisplays();
             if (extendedDisplayOptions_.isEmpty()) { wire_.refuse(SessionFailure::NoExtendedDisplay); return; }
             auto token = accessDisplay(id);
@@ -219,6 +224,12 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
             if (producing) audioTimer_.start();
             setState(producing ? "audioSharing" : "audioListening",
                      producing ? tr("Playback audio is shared. Stop ends the session.") : tr("Listening to playback audio. No screen or remote input."));
+            return;
+        }
+        if (caps == Policy::Shutdown) {
+            shutdownAge_.start();
+            setState(producing ? "shutdownServing" : "shutdownWaiting", tr("Waiting for the shutdown request result…"));
+            if (!producing && !wire_.sendShutdownRequest()) stop();
             return;
         }
         if (caps == Policy::Lock) {
@@ -266,6 +277,25 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
         setState("idle", confirmed ? tr("The device confirmed that it is locked.")
                                    : withCode(DiagnosticCode::DeviceLockNotConfirmed, tr("The device did not confirm the lock.")));
     });
+    connect(&wire_, &DeviceSessionWire::shutdownRequestReceived, this, [this] {
+        if (state_ != "shutdownServing" || !incomingTrustedSession_
+                || !NearlineDeviceAccess::allowed(accessPermissions(requestedDevice_), Policy::Shutdown)) {
+            stop();
+            return;
+        }
+        const bool submitted = Win::submitGracefulShutdown();
+        if (!wire_.sendShutdownResult(submitted)) { stop(); return; }
+        // Keep the result buffered through orderly TLS closure.
+        wire_.endVoluntarily();
+    });
+    connect(&wire_, &DeviceSessionWire::shutdownResultReceived, this, [this](bool submitted) {
+        if (state_ != "shutdownWaiting") return;
+        const auto result = submitted
+            ? tr("Windows accepted the shutdown request. Unsaved work may still block shutdown.")
+            : withCode(DiagnosticCode::ShutdownNotAccepted, tr("Windows did not accept the shutdown request."));
+        stop();
+        setState("idle", result);
+    });
     connect(&wire_, &DeviceSessionWire::sessionStopped, this, [this] {
         resetStorage();
         audioTimer_.stop();
@@ -286,7 +316,9 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
         windows_.stop();
         const bool waitingLock = requestedLock() && (state_ == "connecting" || state_ == "waitingLock");
         const auto lockMessage = state_ == "lockReported" ? message_ : QString();
+        const bool waitingShutdown = requested_ == Policy::Shutdown && state_ == "shutdownWaiting" && !incomingTrustedSession_;
         lockAge_.invalidate();
+        shutdownAge_.invalidate();
         requested_ = granted_ = 0;
         incomingTrustedPermissions_ = 0;
         incomingTrustedSession_ = false;
@@ -295,6 +327,8 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
         imageUrl_.clear();
         emit frameChanged();
         setState("idle", !lockMessage.isEmpty() ? lockMessage
+                   : waitingShutdown ? withCode(DiagnosticCode::ShutdownNotConfirmed,
+                       tr("No shutdown receipt was received. The PC may already be shutting down."))
                    : wire_.failure() != SessionFailure::None ? sessionFailureText(wire_.failure())
                    : waitingLock ? withCode(DiagnosticCode::DeviceLockSessionEnded, tr("Lock was not confirmed. The request ended."))
                                  : sessionFailureText(SessionFailure::None));
@@ -595,6 +629,20 @@ bool DeviceCompanion::requestLock(const QString &id) {
     return false;
 }
 
+bool DeviceCompanion::requestShutdown(const QString &id) {
+#ifdef Q_OS_ANDROID
+    if (QGuiApplication::applicationState() != Qt::ApplicationActive) return false;
+    for (const auto &entry : pairing_->devices()) {
+        const auto row = entry.toMap();
+        if (row.value("device_id").toString() == id && row.value("device_type") == "pc")
+            return startSession(id, Policy::Shutdown);
+    }
+#else
+    Q_UNUSED(id)
+#endif
+    return false;
+}
+
 void DeviceCompanion::setAndroidLockPermission(bool enable) {
 #ifdef Q_OS_ANDROID
     if (state_ != "idle" || QGuiApplication::applicationState() != Qt::ApplicationActive) return;
@@ -634,7 +682,9 @@ bool DeviceCompanion::startSession(const QString &id, quint32 caps) {
         requestedDevice_ = id;
         androidTarget_ = row.value("device_type") == "phone";
         tick_.start();
-        setState("connecting", tr("Waiting for approval on the other device…"));
+        if (caps == Policy::Shutdown) shutdownAge_.start();
+        setState("connecting", caps == Policy::Shutdown ? tr("Sending shutdown request…")
+                                                       : tr("Waiting for approval on the other device…"));
         return true;
     }
     setState("idle", withCode(DiagnosticCode::LinkedDeviceRequired, tr("Pair this device in My Devices first.")));
@@ -766,6 +816,10 @@ void DeviceCompanion::tick() {
         emit changed();
     }
     if (!peerHub_->active() && state_ != "idle") { stop(); return; }
+    if (requested_ == Policy::Shutdown && shutdownAge_.isValid() && shutdownAge_.elapsed() >= 7000) {
+        stop();
+        return;
+    }
     pollLockStates();
     if ((state_ == "storageSharing" || state_ == "storageBrowsing") && storageAge_.elapsed() >= 10 * 60 * 1000) {
         stop(); return;

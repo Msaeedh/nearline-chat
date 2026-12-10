@@ -26,6 +26,11 @@ int main(int argc, char **argv)
     CHECK(allowed(saved, Policy::Screen | Policy::Control | Policy::Clipboard));
     CHECK(!allowed(saved, Policy::Lock) && !allowed(saved, Policy::WakeSetup));
     CHECK(!allowed(configured(settings, reusedId), Policy::Storage));
+    CHECK(!allowed(-1, Policy::Shutdown) && !allowed(0, Policy::Shutdown));
+    CHECK(!allowed(639, Policy::Shutdown)); // Legacy desktop defaults must not opt in.
+    settings.setValue(recorded, Policy::Shutdown);
+    CHECK(allowed(configured(settings, recorded), Policy::Shutdown));
+    CHECK(!allowed(configured(settings, reusedId), Policy::Shutdown));
     settings.setValue(recorded, QStringLiteral("missing"));
     CHECK(configured(settings, recorded) == -1);
     settings.setValue(recorded, Policy::WakeSetup);

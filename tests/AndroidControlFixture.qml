@@ -14,6 +14,7 @@ Window {
     property alias deviceRows: recorder.devices
     property alias offeredStorage: recorder.requestedStorage
     property int actions: 0
+    property int shutdownRequests: 0
     property int savedAccess: -1
     property string target: ""
     QtObject {
@@ -76,6 +77,7 @@ Window {
             state = "connecting"
             return true
         }
+        function requestShutdown(id) { win.shutdownRequests++; win.target = id; return true }
         function approve(control) {
             if (control && requestedStorage) {
                 win.actions++

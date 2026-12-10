@@ -87,6 +87,23 @@ int main(int argc, char **argv)
     auto *stop = item("stopDeviceSession");
     CHECK(tap(stop) && window->property("stage").toString() == "idle");
     CHECK(page->property("toolId").toString().isEmpty() && page->isVisible());
+    auto *shutdown = window->findChild<QObject *>(QStringLiteral("shutdownConfirmation"));
+    CHECK(shutdown && window->property("shutdownRequests").toInt() == 0);
+    // The launcher is Android-only. Trigger the same dialog on the desktop
+    // fixture and use actual touch events to test Cancel and confirmation.
+    const auto openShutdown = [&]() {
+        return QMetaObject::invokeMethod(shutdown, "confirmDevice", Q_ARG(QVariant, QVariant("fixture-pc")),
+                                         Q_ARG(QVariant, QVariant("Studio PC")));
+    };
+    CHECK(openShutdown());
+    wait(250);
+    CHECK(window->property("shutdownRequests").toInt() == 0 && tap(item("cancelShutdown")));
+    wait(200);
+    CHECK(window->property("shutdownRequests").toInt() == 0 && openShutdown());
+    wait(250);
+    CHECK(tap(item("submitShutdown")) && window->property("shutdownRequests").toInt() == 1
+          && window->property("target").toString() == "fixture-pc");
+    wait(200);
     window->setProperty("deviceRows", QVariantList{QVariantMap{{"device_id", "fixture-phone"},
         {"device_name", "Studio phone"}, {"device_type", "phone"}, {"localSessionAvailable", false}}});
     wait(60);

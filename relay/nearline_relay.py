@@ -45,7 +45,9 @@ ROOM_CREATE_WINDOW = 60
 ROOM_CREATE_LIMIT = 6
 ROOM_CREATE_SOURCE_LIMIT = 4
 MAX_VOICE_PCM = 6400
-MAX_VOICE_BODY = 10 * 1024
+MAX_VIDEO_JPEG = 24 * 1024
+MAX_VOICE_BODY = 44 * 1024
+VIDEO_FRAME_TTL = 0.9
 MAX_GROUP_PEOPLE = 4
 VOICE_POLL_MIN = 0.055
 VOICE_OFFER_TTL = 25
@@ -166,14 +168,18 @@ class VoiceCall:
     caller: str = ""
     active: bool = False
     audio: dict = field(default_factory=dict)
+    video: bool = False
+    images: dict = field(default_factory=dict)
     offer_id: str = field(default_factory=lambda: str(uuid4()))
 
     def remove(self, identity):
         self.participants.pop(identity, None)
+        self.images.pop(identity, None)
         self.audio = {pair: stream for pair, stream in self.audio.items() if identity not in pair}
         if self.mode == "direct":
             self.participants.clear()
             self.audio.clear()
+            self.images.clear()
 
     @staticmethod
     def trim_stream(stream, now):
@@ -306,6 +312,7 @@ class Room:
     touched: float = None
     calls: list = field(default_factory=list)
     last_voice_request: dict = field(default_factory=dict)
+    video_peers: set = field(default_factory=set)
     last_dial: dict = field(default_factory=dict)
     owner_hash: bytes = b""
     title: str = ""
@@ -336,6 +343,7 @@ class Room:
         self.file_parts = {r: v for r, v in self.file_parts.items()
                            if r in self.members and v[0] in self.members and now - v[-1] < FILE_PART_TTL}
         self.last_voice_request = {i: t for i, t in self.last_voice_request.items() if i in self.members}
+        self.video_peers.intersection_update(self.members)
         self.last_dial = {i: t for i, t in self.last_dial.items() if i in self.members}
         for call in self.calls:
             if not call.active:
@@ -356,8 +364,8 @@ class Room:
     def find_call(self, identity):
         return next((call for call in self.calls if identity in call.participants), None)
 
-    def group_call(self):
-        return next((call for call in self.calls if call.mode == "group"), None)
+    def group_call(self, video=False):
+        return next((call for call in self.calls if call.mode == "group" and call.video == video), None)
 
 
 class Relay:
@@ -520,20 +528,34 @@ class Relay:
         room, token, identity, key, action = (body.get(k) for k in ("room", "token", "id", "key", "action"))
         target = body.get("to", "")
         audio = body.get("pcm", "")
+        supports_video = body.get("videoCapable", False)
+        image = body.get("image", "")
+        camera_on = body.get("cameraOn", False)
+        dial = action in ("dial", "dial-video")
         if (not checked(room, ROOM_RE) or not checked(token, TOKEN_RE)
                 or not checked(identity, ID_RE) or not checked(key, TOKEN_RE)
-                or action not in ("poll", "dial", "accept", "decline", "join-group", "leave")
+                or action not in ("poll", "dial", "dial-video", "accept", "decline", "join-group", "join-group-video", "leave")
+                or type(supports_video) is not bool or type(camera_on) is not bool
+                or not isinstance(image, str) or len(image) > MAX_VIDEO_JPEG * 4 // 3
+                or (image and (action != "poll" or not supports_video or not camera_on))
+                or (camera_on and not supports_video)
+                or (action in ("dial-video", "join-group-video") and not supports_video)
                 or not isinstance(audio, str) or len(audio) > ((MAX_VOICE_PCM + 2) // 3) * 4
-                or (action == "dial" and (not checked(target, ID_RE) or target == identity))
-                or (action != "dial" and target != "")
+                or (dial and (not checked(target, ID_RE) or target == identity))
+                or (not dial and target != "")
                 or (action != "poll" and audio)):
             raise RequestError(400, "Invalid voice request")
         try:
             raw = base64.b64decode(audio, validate=True)
+            jpeg = base64.b64decode(image, validate=True)
         except (ValueError, binascii.Error):
             raise RequestError(400, "Invalid voice frame") from None
         if len(raw) % 2 or len(raw) > MAX_VOICE_PCM or base64.b64encode(raw).decode("ascii") != audio:
             raise RequestError(400, "Invalid voice frame")
+        # Relay never decompresses images. Client enforces the JPEG pixel budget before decoding.
+        if image and (not 4 <= len(jpeg) <= MAX_VIDEO_JPEG or not jpeg.startswith(b"\xff\xd8")
+                      or not jpeg.endswith(b"\xff\xd9") or base64.b64encode(jpeg).decode("ascii") != image):
+            raise RequestError(400, "Invalid video frame")
         with self.lock:
             now = self.clock()
             r, _ = self.authenticate_room(room, token, now, identity, digest(key))
@@ -546,7 +568,15 @@ class Relay:
                 raise RequestError(429, "Voice requests are too frequent")
             r.last_voice_request[identity] = now
             call = r.find_call(identity)
-            if action == "dial":
+            if supports_video:
+                r.video_peers.add(identity)
+            else:
+                r.video_peers.discard(identity)
+                if call and call.video:
+                    # An older/UI-less client must neither accept nor receive video-call media.
+                    raise RequestError(409, "Update Nearline to join this video call")
+            if dial:
+                video = action == "dial-video"
                 peer = r.members.get(target)
                 if not peer or now - peer.seen >= PRESENCE_TTL:
                     raise RequestError(409, "That person is offline")
@@ -554,8 +584,10 @@ class Relay:
                     raise RequestError(409, "Someone is already in a call")
                 if now - r.last_dial.get(identity, float("-inf")) < VOICE_DIAL_INTERVAL:
                     raise RequestError(429, "Wait a moment before calling again")
+                if video and target not in r.video_peers:
+                    raise RequestError(409, "That person is not available for video")
                 r.last_dial[identity] = now
-                call = VoiceCall("direct", {identity: now, target: now}, now, caller=identity)
+                call = VoiceCall("direct", {identity: now, target: now}, now, caller=identity, video=video)
                 r.calls.append(call)
             elif action in ("accept", "decline"):
                 if not call or call.mode != "direct" or call.active or call.caller == identity:
@@ -567,15 +599,16 @@ class Relay:
                     call.remove(identity)
                     r.calls.remove(call)
                     call = None
-            elif action == "join-group":
+            elif action in ("join-group", "join-group-video"):
+                video = action == "join-group-video"
                 if not r.group_calls:
                     raise RequestError(403, "The room creator disabled group calls")
-                if call and call.mode != "group":
+                if call and (call.mode != "group" or call.video != video):
                     raise RequestError(409, "Leave the direct call before joining group voice")
                 if not call:
-                    call = r.group_call()
+                    call = r.group_call(video)
                     if not call:
-                        call = VoiceCall("group", {}, now, active=True)
+                        call = VoiceCall("group", {}, now, active=True, video=video)
                         r.calls.append(call)
                     if len(call.participants) >= MAX_GROUP_PEOPLE:
                         raise RequestError(409, "Group voice is full")
@@ -587,6 +620,7 @@ class Relay:
                         r.calls.remove(call)
                     call = None
             pcm = ""
+            frames = []
             if not call:
                 state = "idle"
                 mode = ""
@@ -601,8 +635,25 @@ class Relay:
                     if raw:
                         call.send(identity, raw, now)
                     pcm = call.receive(identity, now)
+                    if call.video:
+                        if not camera_on:
+                            call.images.pop(identity, None)
+                        elif jpeg:
+                            call.images[identity] = (now, image, set())
+                        # One fresh frame per sender, at most once per recipient.
+                        for sender, (timestamp, encoded, viewers) in list(call.images.items()):
+                            if now - timestamp >= VIDEO_FRAME_TTL:
+                                del call.images[sender]
+                            elif sender != identity:
+                                if identity not in viewers:
+                                    frames.append({"id": sender, "jpeg": encoded})
+                                    viewers.add(identity)
+                        for peer in others:
+                            peer["cameraOn"] = peer["id"] in call.images
             return {"state": state, "mode": mode, "peerName": (others[0]["name"] if others and mode == "direct" else ""),
-                    "participants": others, "groupActive": r.group_call() is not None, "pcm": pcm}
+                    "participants": others, "groupActive": r.group_call() is not None, "pcm": pcm,
+                    "videoSupported": True, "video": bool(call and call.video),
+                    "groupVideoActive": r.group_call(True) is not None, "frames": frames}
 
     def sync(self, body):
         if not isinstance(body, dict):

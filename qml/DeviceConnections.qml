@@ -16,6 +16,7 @@ Item {
     property string toolId: ""
     readonly property bool pc: !["android", "ios"].includes(Qt.platform.os)
     readonly property bool android: Qt.platform.os === "android"
+    readonly property bool windows: Qt.platform.os === "windows"
     readonly property bool idle: bridge.state === "idle"
     readonly property bool wide: width >= 820
     readonly property var device: (bridge.devices || []).find(item => String(item.device_id) === selectedId) || null
@@ -34,7 +35,9 @@ Item {
         { bit: 16, title: qsTr("Lock this device") },
         { bit: 32, title: qsTr("Read and change local files") },
         { bit: 64, title: qsTr("Use this PC with a phone touchpad and keyboard"), shown: pc },
-        { bit: 512, title: qsTr("View an existing extended display"), shown: pc }
+        { bit: 512, title: qsTr("View an existing extended display"), shown: pc },
+        // Unlike the legacy default grants, remote shutdown is always opt-in.
+        { bit: 1024, title: qsTr("Allow this phone to shut down this PC"), shown: windows && !!device && device.device_type === "phone" }
     ]
     function setupAccess() {
         if (!device) return
@@ -50,6 +53,7 @@ Item {
         {id:"display", tag:"EXT", title:qsTr("Extended display"), detail:qsTr("View one approved extra display from your PC."), tone:"#83a8dc", shown: android && targetPc},
         {id:"storage", tag:"FILE", title:qsTr("Device storage"), detail:qsTr("Browse and manage storage the other device allows."), tone:"#68b6a5"},
         {id:"audio", tag:"AUDIO", title:qsTr("Playback audio"), detail:qsTr("Listen to audio from the other device."), tone:"#d19875"},
+        {id:"shutdown", tag:"POWER", title:qsTr("Shut down PC"), detail:qsTr("Ask Windows to shut down without forcing apps closed."), tone:"#c88789", shown: android && targetPc},
         {id:"lock", tag:"LOCK", title:qsTr("Device lock"), detail:qsTr("Send a lock request to the selected device."), tone:"#c88789", shown: targetPc || !!device && device.canRequestPhoneLock === true}
     ]
     readonly property var tool: tools.find(item => item.id === toolId) || null
@@ -76,6 +80,7 @@ Item {
         if (!opened) return
         // Keep the page marked open until stop clears any incoming offer. The
         // lock watcher emits changed synchronously and must not reopen this page.
+        shutdownConfirmation.close()
         bridge.watchLockStatus(false)
         remoteText.clear()
         bridge.stop()
@@ -89,6 +94,11 @@ Item {
     }
     function startTool(id) {
         if (!idle || !device || !reachable) return
+        if (id === "shutdown") {
+            if (android && targetPc)
+                shutdownConfirmation.confirmDevice(selectedId, String(device.device_label || device.device_name || qsTr("this PC")))
+            return
+        }
         toolId = id
         let sent = false
         switch (id) {
@@ -108,6 +118,63 @@ Item {
             if (devicePanel.opened && devicePanel.bridge.state === "idle") {
                 devicePanel.ensureSelection()
                 devicePanel.toolId = ""
+            }
+        }
+    }
+
+    onSelectedIdChanged: shutdownConfirmation.close()
+    onReachableChanged: if (!reachable) shutdownConfirmation.close()
+
+    Dialog {
+        id: shutdownConfirmation
+        objectName: "shutdownConfirmation"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: parent ? Math.min(parent.width - 24, 440) : 440
+        modal: true
+        closePolicy: Popup.CloseOnEscape
+        title: qsTr("Shut down this PC?")
+        palette.window: devicePanel.app.raised
+        palette.windowText: devicePanel.app.ink
+        property string targetId: ""
+        property string targetName: ""
+        function confirmDevice(id, name) {
+            targetId = id
+            targetName = name
+            open()
+        }
+        onOpened: {
+            cancelShutdown.forceActiveFocus()
+            expiry.restart()
+        }
+        onClosed: {
+            expiry.stop()
+            targetId = ""
+            targetName = ""
+        }
+        Timer { id: expiry; interval: 15000; onTriggered: shutdownConfirmation.close() }
+        contentItem: Copy {
+            text: qsTr("Ask %1 to shut down now? Windows may stop if an app has unsaved work.").arg(shutdownConfirmation.targetName)
+        }
+        footer: RowLayout {
+            Action {
+                id: cancelShutdown
+                objectName: "cancelShutdown"
+                Layout.fillWidth: true
+                text: qsTr("Cancel")
+                onClicked: shutdownConfirmation.close()
+            }
+            Action {
+                objectName: "submitShutdown"
+                Layout.fillWidth: true
+                text: qsTr("Shut down")
+                enabled: shutdownConfirmation.opened && devicePanel.opened && devicePanel.idle && devicePanel.reachable
+                         && devicePanel.targetPc && shutdownConfirmation.targetId === devicePanel.selectedId
+                onClicked: {
+                    const id = shutdownConfirmation.targetId
+                    shutdownConfirmation.close()
+                    devicePanel.bridge.requestShutdown(id)
+                }
             }
         }
     }

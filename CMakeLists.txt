@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(NearlineChat VERSION 1.6.5 LANGUAGES CXX)
+project(NearlineChat VERSION 1.6.6 LANGUAGES CXX)
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network Multimedia QuickDialogs2)
 qt_standard_project_setup(REQUIRES 6.8)
@@ -136,7 +136,7 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
     if(WIN32)
         add_executable(NearlineWindowsDeviceGuardTest
             release-dev/devicecontrol_windows_guard_test.cpp src/devicecontrol_windows.cpp)
-        target_link_libraries(NearlineWindowsDeviceGuardTest PRIVATE Qt6::Core Qt6::Gui User32 Gdi32 Wtsapi32)
+        target_link_libraries(NearlineWindowsDeviceGuardTest PRIVATE Qt6::Core Qt6::Gui User32 Gdi32 Wtsapi32 Advapi32)
         add_test(NAME nearline-windows-device-guard COMMAND NearlineWindowsDeviceGuardTest)
     endif()
     add_executable(NearlineLocalTaskStoreTest tests/taskstore_nearby_test.cpp src/taskstore.cpp src/taskstore.h)
@@ -337,4 +337,12 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
             PROPERTIES TIMEOUT 60 ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
     endif()
 
+endif()
+
+# This exercises only the capture-default lease policy; it does not install a
+# virtual endpoint or call Windows audio APIs.
+if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
+    add_executable(NearlineTemporaryMicDefaultTest tests/temp_mic_default_test.cpp)
+    target_include_directories(NearlineTemporaryMicDefaultTest PRIVATE src)
+    add_test(NAME nearline-temporary-mic-default COMMAND NearlineTemporaryMicDefaultTest)
 endif()

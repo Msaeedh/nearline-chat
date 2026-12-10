@@ -390,6 +390,35 @@ bool WindowsDeviceControl::start(bool allowView, bool allowControl, bool allowLo
     return true;
 }
 
+bool WindowsDeviceControl::submitGracefulShutdown()
+{
+    if (!guiThread()) return false;
+    // Enable only a privilege already held by the current Windows user, on a
+    // temporary thread token. No remote machine name, shell, or UAC helper.
+    if (!ImpersonateSelf(SecurityImpersonation)) return false;
+    HANDLE token = nullptr;
+    bool accepted = false;
+    if (OpenThreadToken(GetCurrentThread(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, TRUE, &token)) {
+        TOKEN_PRIVILEGES privileges{};
+        privileges.PrivilegeCount = 1;
+        privileges.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        if (LookupPrivilegeValueW(nullptr, L"SeShutdownPrivilege", &privileges.Privileges[0].Luid)) {
+            SetLastError(ERROR_SUCCESS);
+            if (AdjustTokenPrivileges(token, FALSE, &privileges, 0, nullptr, nullptr)
+                    && GetLastError() == ERROR_SUCCESS) {
+                accepted = InitiateSystemShutdownExW(nullptr, nullptr, 0,
+                    FALSE, FALSE, // Never force close apps and never reboot.
+                    SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_MINOR_OTHER | SHTDN_REASON_FLAG_PLANNED);
+            }
+        }
+        CloseHandle(token);
+    }
+    // A failure here is not safe to ignore: the GUI thread must never keep
+    // the enabled privilege for future calls.
+    if (!RevertToSelf()) qFatal("Windows failed to revert Nearline's shutdown token");
+    return accepted;
+}
+
 QVariantList WindowsDeviceControl::extendedDisplays()
 {
     QVariantList list;
@@ -622,6 +651,7 @@ bool WindowsDeviceControl::pointerGesture(int) { return false; }
 void WindowsDeviceControl::stop() {}
 bool WindowsDeviceControl::checkUnlocked() { return false; }
 QVariantList WindowsDeviceControl::extendedDisplays() { return {}; }
+bool WindowsDeviceControl::submitGracefulShutdown() { return false; }
 bool WindowsDeviceControl::startExtendedDisplay(const QString &) { return false; }
 QImage WindowsDeviceControl::frame() { return {}; }
 bool WindowsDeviceControl::move(double, double) { return false; }

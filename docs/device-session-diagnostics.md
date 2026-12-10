@@ -31,6 +31,8 @@ The app now opens device requests using the same authenticated and encrypted Nea
 | NL-1342 | The receiving device’s saved permissions don’t allow this tool. |
 | NL-1343 | The operating system did not grant required access on the receiving device. |
 | NL-1344 | Select an extended display on the PC’s access settings. |
+| NL-1350 | Windows did not accept the request. Check whether the logged-in Windows user has permission to shut down the PC. |
+| NL-1351 | Nearline received no receipt. The PC may already be shutting down; check before making another request. |
 
 A plain “Device session ended” means the session was stopped normally. If an issue remains, include the code, version on each device, whether ordinary Nearby messaging worked, and the feature selected. Do not include pairing codes or private content.
 

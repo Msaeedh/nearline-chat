@@ -1,0 +1,11 @@
+# Internet Room video calls (test candidate)
+
+This slice adds direct video calls from an Internet Room contact header and group video in an Internet Room with group calls enabled. The newer HTTPS Nearline relay must advertise video support; older, HTTP, device-hosted, or unsupported Rooms keep their existing audio-only behavior. No public relay is deployed by this change.
+
+1. Open a shared Internet Room with two clients using the updated HTTPS relay. Open the other participant's chat and press **Video**. They should see the incoming caller and explicit **Accept** and **Decline** actions.
+2. Neither device sends camera frames before acceptance. Even after connection, the camera stays off until its user selects **Camera on** and grants system permission. Repeat with permission denied. Voice should continue while the camera is off or permission is denied.
+3. Reopen the Room with three members and select **Group video** or **Join video** on each. Check separate participant tiles and that leaving on one client doesn't end the call for the other two. Clients not in the call must not see the video frames.
+4. Toggle the camera off, leave, switch Android apps, and interrupt connectivity. Camera access and pending frames must stop; stale frames should disappear. The desktop and other applications must never be shown in place of camera frames.
+5. Where two cameras are available, switch cameras. Check both device orientations, camera permission prompts, echo/voice quality, and video responsiveness. Test actual Windows and Android devices before public release.
+
+This uses the existing HTTPS relay model rather than peer-to-peer or end-to-end video encryption: a relay operator can access in-transit call frames processed by the service. No frame is put in chat history. Only one fresh frame per participant is retained temporarily, with a four-person cap per group video call and conservative size/rate limits. This is a reduced-resolution preview, not production quality conferencing. Nearby direct calls, device-hosted calls, separate group chats outside a Room, system picture-in-picture, and per-call output-device selection are not included. Do not mark comprehensive Issue #15 video acceptance complete on the basis of this slice.

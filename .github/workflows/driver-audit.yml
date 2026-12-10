@@ -1,7 +1,7 @@
 name: Verify Nearline display driver candidate
 on:
   push:
-    branches: [work/issue-8]
+    branches: [work/issue-8, work/issue-15-vdd-audit]
     paths: ['.github/workflows/driver-audit.yml', 'tests/windows_vdd_audit.ps1']
   workflow_dispatch:
 permissions:
@@ -16,4 +16,12 @@ jobs:
           persist-credentials: false
       - name: Validate pinned x64 candidate without installing it
         shell: pwsh
-        run: ./tests/windows_vdd_audit.ps1
+        run: ./tests/windows_vdd_audit.ps1 -ReportPath (Join-Path $env:RUNNER_TEMP 'nearline-vdd-audit.json')
+      - name: Save diagnostic report (not a build)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nearline-vdd-verification-only
+          path: ${{ runner.temp }}/nearline-vdd-audit.json
+          if-no-files-found: warn
+          retention-days: 10

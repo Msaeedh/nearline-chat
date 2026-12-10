@@ -5,6 +5,14 @@
 #include <QAudioSink>
 #include <QAudioSource>
 #include <QGuiApplication>
+#include <QBuffer>
+#include <QCamera>
+#include <QCameraDevice>
+#include <QImageReader>
+#include <QMediaCaptureSession>
+#include <QPermissions>
+#include <QVideoFrame>
+#include <QVideoSink>
 #include <QIODevice>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -19,7 +27,9 @@
 #include <cstring>
 
 namespace {
-constexpr int wireRate = 16000, chunkLimit = 6400, bufferLimit = 12800, responseLimit = 16384;
+constexpr int wireRate = 16000, chunkLimit = 6400, bufferLimit = 12800, voiceResponseLimit = 16384;
+constexpr int maxJpeg = 24 * 1024, frameWidth = 480, frameHeight = 480;
+constexpr int videoResponseLimit = 116 * 1024;
 const auto idle = QStringLiteral("idle");
 const auto active = QStringLiteral("active");
 const auto incoming = QStringLiteral("incoming");
@@ -145,6 +155,7 @@ void VoiceClient::reset() {
     stopMedia();
     intended_ = false;
     groupActive_ = false;
+    videoSupported_ = videoCall_ = groupVideoActive_ = false;
     state_ = idle;
     mode_.clear();
     peerName_.clear();
@@ -163,6 +174,7 @@ void VoiceClient::bestEffortLeave() {
     auto body = relay_->voiceCredentials();
     if (!endpoint.isValid() || body.isEmpty()) return;
     body.insert(QStringLiteral("action"), QStringLiteral("leave"));
+    if (secureVideoRoute(endpoint)) body.insert(QStringLiteral("videoCapable"), true);
     const bool pinnedHost = relay_->deviceHosted() && endpoint.scheme() == QStringLiteral("https");
     // A best-effort leave belongs to the old room and must not share the new
     // room's network cache or certificate pin after a room switch.
@@ -176,6 +188,19 @@ void VoiceClient::bestEffortLeave() {
 void VoiceClient::dial(const QString &peerId) {
     if (!peerId.isEmpty() && state_ == idle) command(QStringLiteral("dial"), peerId);
 }
+bool VoiceClient::secureVideoRoute(const QUrl &url) const {
+    // Device-hosted Rooms have a separate implementation and only support voice.
+    return relay_ && !relay_->deviceHosted() && url.scheme() == QStringLiteral("https") && !url.host().isEmpty();
+}
+
+void VoiceClient::dialVideo(const QString &peerId) {
+    if (videoSupported_ && state_ == idle && !peerId.isEmpty()) command(QStringLiteral("dial-video"), peerId);
+}
+
+void VoiceClient::joinGroupVideo() {
+    if (videoSupported_ && state_ == idle) command(QStringLiteral("join-group-video"));
+}
+
 void VoiceClient::accept() {
     if (state_ == incoming) command(QStringLiteral("accept"));
 }
@@ -242,7 +267,18 @@ void VoiceClient::request() {
     const auto action = command_.isEmpty() ? QStringLiteral("poll") : command_;
     command_.clear();
     body.insert(QStringLiteral("action"), action);
-    if (action == QStringLiteral("dial")) body.insert(QStringLiteral("to"), peerId_);
+    if (action == QStringLiteral("dial") || action == QStringLiteral("dial-video"))
+        body.insert(QStringLiteral("to"), peerId_);
+    const bool videoRoute = secureVideoRoute(endpoint);
+    if (videoRoute) {
+        body.insert(QStringLiteral("videoCapable"), true);
+        if (state_ == active && intended_ && videoCall_ && action == QStringLiteral("poll") && cameraOn()) {
+            body.insert(QStringLiteral("cameraOn"), true);
+            if (!sendVideo_.isEmpty()) body.insert(QStringLiteral("image"), QString::fromLatin1(sendVideo_.toBase64()));
+            sendVideo_.clear();
+        }
+    }
+    const int responseLimit = videoRoute && videoSupported_ ? videoResponseLimit : voiceResponseLimit;
     if (state_ == active && intended_ && !muted_ && !sendAudio_.isEmpty() && action == QStringLiteral("poll")) {
         // Prefer live frames to stale audio after a slow sync.
         if (sendAudio_.size() > chunkLimit) sendAudio_.remove(0, sendAudio_.size() - chunkLimit);
@@ -264,7 +300,7 @@ void VoiceClient::request() {
     if (pinnedHost) NearlineSecurity::verifyDeviceReply(r, pin);
     reply_ = r;
     r->setReadBufferSize(responseLimit + 1);
-    connect(r, &QIODevice::readyRead, this, [this, r] {
+    connect(r, &QIODevice::readyRead, this, [this, r, responseLimit] {
         if (r != reply_) return;
         response_.append(r->read(responseLimit - response_.size() + 1));
         if (response_.size() > responseLimit) {
@@ -279,6 +315,7 @@ void VoiceClient::finish(QNetworkReply *r, const QString &action) {
     if (r != reply_) return;
     reply_ = nullptr;
     inFlightAction_ = false;
+    const int responseLimit = secureVideoRoute(r->url()) && videoSupported_ ? videoResponseLimit : voiceResponseLimit;
     if (!oversized_) response_.append(r->read(responseLimit - response_.size() + 1));
     const auto code = r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     const bool success = r->error() == QNetworkReply::NoError && code == 200;
@@ -298,6 +335,8 @@ void VoiceClient::finish(QNetworkReply *r, const QString &action) {
             peerName_.clear();
             participants_.clear();
             groupActive_ = false;
+            videoCall_ = groupVideoActive_ = false;
+            if (code == 404) videoSupported_ = false;
         }
         notice_ = code == 404 ? tr("This relay does not support live voice yet.")
             : code == 409 ? tr("That call is unavailable or the room voice call is full.")
@@ -312,6 +351,9 @@ void VoiceClient::finish(QNetworkReply *r, const QString &action) {
     const bool ended = state_ == active && next != active;
     const bool pending = !command_.isEmpty();
     const bool newGroup = result.value(QStringLiteral("groupActive")).toBool();
+    const bool supportsVideo = secureVideoRoute(r->url()) && result.value(QStringLiteral("videoSupported")).toBool();
+    const bool isVideo = supportsVideo && result.value(QStringLiteral("video")).toBool();
+    const bool videoGroup = supportsVideo && result.value(QStringLiteral("groupVideoActive")).toBool();
     QString newMode = result.value(QStringLiteral("mode")).toString();
     if (newMode != QStringLiteral("direct") && newMode != QStringLiteral("group")) newMode.clear();
     const auto newName = result.value(QStringLiteral("peerName")).toString().left(48);
@@ -322,7 +364,8 @@ void VoiceClient::finish(QNetworkReply *r, const QString &action) {
         const auto row = value.toObject();
         const auto id = row.value(QStringLiteral("id")).toString().left(64);
         const auto name = row.value(QStringLiteral("name")).toString().left(48);
-        if (!id.isEmpty()) list.append(QVariantMap{{QStringLiteral("id"), id}, {QStringLiteral("name"), name}});
+        if (!id.isEmpty()) list.append(QVariantMap{{QStringLiteral("id"), id}, {QStringLiteral("name"), name},
+                                               {QStringLiteral("cameraOn"), value.toObject().value("cameraOn").toBool()}});
     }
     const auto previousNotice = notice_;
     if (ended) notice_ = tr("Call ended.");
@@ -330,7 +373,11 @@ void VoiceClient::finish(QNetworkReply *r, const QString &action) {
     if (action != QStringLiteral("poll") && !result.value(QStringLiteral("error")).toString().isEmpty())
         notice_ = tr("The relay could not complete that call action.");
     const bool change = next != state_ || newMode != mode_ || newName != peerName_
-        || list != participants_ || newGroup != groupActive_ || previousNotice != notice_;
+        || list != participants_ || newGroup != groupActive_ || previousNotice != notice_
+        || supportsVideo != videoSupported_ || isVideo != videoCall_ || videoGroup != groupVideoActive_;
+    videoSupported_ = supportsVideo;
+    videoCall_ = isVideo;
+    groupVideoActive_ = videoGroup;
     state_ = next;
     mode_ = newMode;
     peerName_ = newName;
@@ -341,6 +388,8 @@ void VoiceClient::finish(QNetworkReply *r, const QString &action) {
         preparePlayback();
         prepareCapture();
         handleAudio(result.value(QStringLiteral("pcm")).toString());
+        if (videoCall_) receiveVideo(result.value(QStringLiteral("frames")).toArray());
+        else { stopVideo(); clearRemoteVideo(); }
     } else {
         stopMedia();
         // A race during room switch/suspension must not silently open the microphone.
@@ -446,6 +495,8 @@ void VoiceClient::stopCapture() {
 }
 
 void VoiceClient::stopMedia() {
+    stopVideo();
+    clearRemoteVideo();
     ++generation_;
     permissionPending_ = false;
     captureUnavailable_ = false;
@@ -525,4 +576,173 @@ void VoiceClient::pumpOutput() {
     if (limit <= 0) return;
     const auto done = speaker_->write(playback_.constData(), limit);
     if (done > 0) playback_.remove(0, done);
+}
+
+bool VoiceClient::cameraOn() const {
+    return camera_ && camera_->isActive();
+}
+
+bool VoiceClient::cameraCanSwitch() const {
+    return cameraOn() && QMediaDevices::videoInputs().size() > 1;
+}
+
+bool VoiceClient::videoMayCapture() const {
+    return videoCall_ && intended_ && state_ == active && !suspended_ && qGuiApp
+        && qGuiApp->applicationState() == Qt::ApplicationActive;
+}
+
+void VoiceClient::setCameraOn(bool on) {
+    if (!on) { stopVideo(); return; }
+    if (!videoMayCapture() || camera_ || cameraPermissionPending_) return;
+    if (QMediaDevices::videoInputs().isEmpty()) {
+        mediaNotice_ = tr("No camera is available. You can stay in the call with audio.");
+        emit changed();
+        return;
+    }
+    const QCameraPermission permission;
+    const auto status = qApp->checkPermission(permission);
+    if (status == Qt::PermissionStatus::Granted) { openCamera(); return; }
+    if (status == Qt::PermissionStatus::Denied) {
+        mediaNotice_ = tr("Allow the camera for Nearline in system settings to turn video on.");
+        emit changed();
+        return;
+    }
+    cameraPermissionPending_ = true;
+    const auto generation = ++cameraGeneration_;
+    qApp->requestPermission(permission, this, [this, generation](const QPermission &result) {
+        if (generation != cameraGeneration_) return;
+        cameraPermissionPending_ = false;
+        if (result.status() == Qt::PermissionStatus::Granted && videoMayCapture()) openCamera();
+        else {
+            mediaNotice_ = result.status() == Qt::PermissionStatus::Granted
+                ? tr("Camera permission granted. Tap Camera on to start video.")
+                : tr("Camera permission was denied. You can stay in the call with audio.");
+            emit changed();
+        }
+    });
+}
+
+void VoiceClient::openCamera() {
+    const auto devices = QMediaDevices::videoInputs();
+    if (!videoMayCapture() || devices.isEmpty() || camera_) return;
+    if (cameraIndex_ < 0 || cameraIndex_ >= devices.size()) cameraIndex_ = 0;
+    const auto device = devices[cameraIndex_];
+    camera_ = new QCamera(device, this);
+    QCameraFormat selected;
+    for (const auto &format : device.videoFormats()) {
+        const auto size = format.resolution();
+        if (size.width() > 640 || size.height() > 480 || format.maxFrameRate() < 5
+            || size.width() <= 0 || size.height() <= 0) continue;
+        if (selected.isNull() || size.width() * size.height() > selected.resolution().width() * selected.resolution().height())
+            selected = format;
+    }
+    if (!selected.isNull()) camera_->setCameraFormat(selected);
+    videoSession_ = new QMediaCaptureSession(this);
+    videoSink_ = new QVideoSink(this);
+    videoSession_->setCamera(camera_);
+    videoSession_->setVideoSink(videoSink_);
+    connect(videoSink_, &QVideoSink::videoFrameChanged, this, &VoiceClient::cameraFrame);
+    connect(camera_, &QCamera::activeChanged, this, &VoiceClient::videoChanged);
+    connect(camera_, &QCamera::errorOccurred, this, [this](QCamera::Error error, const QString &) {
+        if (error == QCamera::NoError) return;
+        stopVideo();
+        mediaNotice_ = tr("The camera could not start. You can stay in the call with audio.");
+        emit changed();
+    });
+    mediaNotice_.clear();
+    camera_->start();
+    emit changed();
+}
+
+void VoiceClient::stopVideo() {
+    ++cameraGeneration_;
+    cameraPermissionPending_ = false;
+    if (videoSink_) videoSink_->disconnect(this);
+    if (videoSession_) { videoSession_->setVideoSink(nullptr); videoSession_->setCamera(nullptr); }
+    const bool changedState = camera_ || !localVideo_.isEmpty();
+    if (camera_) { camera_->disconnect(this); camera_->stop(); camera_->deleteLater(); camera_ = nullptr; }
+    if (videoSink_) { videoSink_->deleteLater(); videoSink_ = nullptr; }
+    if (videoSession_) { videoSession_->deleteLater(); videoSession_ = nullptr; }
+    videoCadence_.invalidate();
+    sendVideo_.clear();
+    localVideo_.clear();
+    if (changedState) emit videoChanged();
+}
+
+void VoiceClient::switchCamera() {
+    const auto count = QMediaDevices::videoInputs().size();
+    if (count < 2 || !cameraOn() || !videoMayCapture()) return;
+    stopVideo();
+    cameraIndex_ = (cameraIndex_ + 1) % count;
+    setCameraOn(true);
+}
+
+void VoiceClient::cameraFrame(const QVideoFrame &frame) {
+    const auto input = frame.size();
+    if (!videoMayCapture() || !cameraOn() || !frame.isValid() || input.width() <= 0 || input.height() <= 0
+        || input.width() > 1920 || input.height() > 1920
+        || input.width() * input.height() > 1920 * 1080) return;
+    if (videoCadence_.isValid() && videoCadence_.elapsed() < 175) return;
+    videoCadence_.start();
+    auto image = frame.toImage();
+    if (image.isNull()) return;
+    image = image.scaled(frameWidth, frameHeight, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    for (const int quality : {60, 42, 25}) {
+        QByteArray bytes;
+        QBuffer buffer(&bytes);
+        buffer.open(QIODevice::WriteOnly);
+        if (image.save(&buffer, "JPEG", quality) && bytes.size() <= maxJpeg) {
+            sendVideo_ = bytes;
+            localVideo_ = QUrl(QStringLiteral("data:image/jpeg;base64,") + QString::fromLatin1(bytes.toBase64()));
+            emit videoChanged();
+            break;
+        }
+    }
+}
+
+void VoiceClient::receiveVideo(const QJsonArray &frames) {
+    if (frames.size() > 3) { clearRemoteVideo(); return; }
+    QVariantList people;
+    for (const auto &participant : participants_) {
+        auto row = participant.toMap();
+        const auto id = row.value(QStringLiteral("id")).toString();
+        QUrl source;
+        if (row.value(QStringLiteral("cameraOn")).toBool()) {
+            for (const auto &old : remoteVideo_) {
+                const auto oldRow = old.toMap();
+                if (oldRow.value(QStringLiteral("id")).toString() == id) source = oldRow.value(QStringLiteral("source")).toUrl();
+            }
+            for (const auto &entry : frames) {
+                const auto frame = entry.toObject();
+                if (frame.value("id").toString() != id) continue;
+                const auto encoded = frame.value("jpeg").toString();
+                if (encoded.isEmpty() || encoded.size() > (maxJpeg * 4 / 3)) continue;
+                const auto decoded = QByteArray::fromBase64Encoding(encoded.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+                if (!decoded || decoded.decoded.size() > maxJpeg) continue;
+                QBuffer buffer;
+                buffer.setData(decoded.decoded);
+                buffer.open(QIODevice::ReadOnly);
+                QImageReader reader(&buffer, "JPEG");
+                const auto size = reader.size();
+                if (!size.isValid() || size.width() > frameWidth || size.height() > frameHeight) continue;
+                // Re-encode validated pixels to avoid handing malformed payloads/metadata to QML.
+                const auto image = reader.read();
+                if (image.isNull()) continue;
+                QByteArray safe;
+                QBuffer output(&safe);
+                output.open(QIODevice::WriteOnly);
+                if (image.save(&output, "JPEG", 70) && safe.size() <= 2 * maxJpeg)
+                    source = QUrl(QStringLiteral("data:image/jpeg;base64,") + QString::fromLatin1(safe.toBase64()));
+            }
+        }
+        row.insert(QStringLiteral("source"), source);
+        people.push_back(row);
+    }
+    if (people != remoteVideo_) { remoteVideo_ = people; emit videoChanged(); }
+}
+
+void VoiceClient::clearRemoteVideo() {
+    if (remoteVideo_.isEmpty()) return;
+    remoteVideo_.clear();
+    emit videoChanged();
 }
