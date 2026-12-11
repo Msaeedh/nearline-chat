@@ -2076,7 +2076,11 @@ void PeerHub::receiveConnections() {
                     && fromToken == peer->probeToken && localTransferPeer(peerId, socket->peerAddress())
                     && !PrivateHost::vpn(socket->peerAddress())
                     && (!socket->peerAddress().isLoopback() || !options_.loopbackTargets.isEmpty())) {
-                    emit deviceSessionSocketReceived(peerId, socket, json.value("hello").toObject());
+                    const auto hello = json.value("hello").toObject();
+                    if (hello.value("service").toString() == QStringLiteral("presenter-pdf"))
+                        emit presenterSocketReceived(peerId, socket, hello);
+                    else
+                        emit deviceSessionSocketReceived(peerId, socket, hello);
                     if (socket->parent() != this) return;
                 }
                 socket->abort();

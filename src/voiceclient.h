@@ -123,7 +123,7 @@ private:
     bool videoSupported_ = false, videoCall_ = false, groupVideoActive_ = false;
     bool cameraPermissionPending_ = false;
     quint64 cameraGeneration_ = 0;
-    int cameraIndex_ = 0;
+    int cameraIndex_ = -1;
     QByteArray sendVideo_;
     QUrl localVideo_;
     QVariantList remoteVideo_;

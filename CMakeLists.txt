@@ -45,7 +45,9 @@ qt_add_executable(NearlineChat MANUAL_FINALIZATION src/main.cpp src/preferences.
     src/playbackcapture_windows.cpp src/playbackcapture_windows.h
     src/linkedstoragehost.cpp src/linkedstoragehost.h
     src/voiceclient.cpp src/voiceclient.h src/microphoneaccess.cpp src/microphoneaccess.h src/notices.cpp src/notices.h src/invites.cpp src/invites.h
-    src/devicehost.cpp src/devicehost.h src/thirdparty/qrcodegen/qrcodegen.cpp)
+    src/devicehost.cpp src/devicehost.h src/thirdparty/qrcodegen/qrcodegen.cpp
+    src/presenterhost.cpp src/presenterhost.h src/presenterpdf.cpp src/presenterpdf.h src/presentersession.h
+    src/presenterlink.cpp src/presenterlink.h)
 target_link_libraries(NearlineChat PRIVATE nearline-network nearline-quirc Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2
     Qt6::Multimedia Qt6::QuickDialogs2)
 target_compile_definitions(NearlineChat PRIVATE NEARLINE_APP_VERSION="${PROJECT_VERSION}")
@@ -53,6 +55,9 @@ set_target_properties(NearlineChat PROPERTIES WIN32_EXECUTABLE ON MACOSX_BUNDLE 
 if(WIN32)
     find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets)
     target_link_libraries(NearlineChat PRIVATE Qt6::Widgets User32 Gdi32 Wtsapi32 Ole32 Advapi32 Shell32 Uuid)
+    if(MSVC)
+        target_link_libraries(NearlineChat PRIVATE WindowsApp)
+    endif()
     target_sources(NearlineChat PRIVATE src/linkedstorage_windows.cpp src/linkedstorage_windows.h)
     enable_language(RC)
     configure_file(packaging/windows/nearline.rc.in nearline.rc @ONLY)
@@ -87,11 +92,22 @@ qt_finalize_executable(NearlineChat)
 
 include(CTest)
 if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
+    add_executable(NearlinePresenterSessionTest tests/presentersession_test.cpp)
+    target_include_directories(NearlinePresenterSessionTest PRIVATE src)
+    add_test(NAME nearline-presenter-session COMMAND NearlinePresenterSessionTest)
+    if(WIN32 AND MSVC)
+        add_executable(NearlinePresenterPdfWindowsTest tests/presenterpdf_windows_test.cpp src/presenterpdf.cpp)
+        target_include_directories(NearlinePresenterPdfWindowsTest PRIVATE src)
+        target_link_libraries(NearlinePresenterPdfWindowsTest PRIVATE Qt6::Gui WindowsApp)
+        add_test(NAME nearline-presenter-pdf-windows COMMAND NearlinePresenterPdfWindowsTest)
+        set_tests_properties(nearline-presenter-pdf-windows PROPERTIES TIMEOUT 20)
+    endif()
+
     add_executable(NearlineAndroidControlUiTest tests/android_control_qml_test.cpp)
     target_link_libraries(NearlineAndroidControlUiTest PRIVATE Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::QuickDialogs2)
     qt_add_resources(NearlineAndroidControlUiTest nearline_android_control_test_qml PREFIX "/nearline" FILES
         tests/AndroidControlFixture.qml qml/DeviceConnections.qml qml/LinkedStorageBrowser.qml
-        qml/PhoneTouchpad.qml qml/TouchpadGesture.qml qml/NLButton.qml qml/NLComboBox.qml qml/wallpapers/dark.png)
+        qml/PhoneTouchpad.qml qml/TouchpadGesture.qml qml/NLButton.qml qml/NLComboBox.qml qml/PresenterHost.qml qml/PresenterPhone.qml qml/wallpapers/dark.png)
     add_test(NAME nearline-qml-android-control COMMAND NearlineAndroidControlUiTest)
     set_tests_properties(nearline-qml-android-control PROPERTIES TIMEOUT 20
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
@@ -326,6 +342,10 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
             endif()
             add_test(NAME nearline-voice-calls COMMAND NearlineVoiceTest
                 "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/relay/nearline_relay.py")
+            add_test(NAME nearline-video-calls COMMAND NearlineVoiceTest
+                "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/relay/nearline_relay.py" --video-tls)
+            set_tests_properties(nearline-video-calls PROPERTIES TIMEOUT 65 SKIP_RETURN_CODE 77
+                ENVIRONMENT "QT_QPA_PLATFORM=offscreen;PYTHONDONTWRITEBYTECODE=1")
             set_tests_properties(nearline-voice-calls PROPERTIES
                 TIMEOUT 65 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;PYTHONDONTWRITEBYTECODE=1")
         endif()

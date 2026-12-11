@@ -102,75 +102,29 @@ int main(int argc, char **argv) {
     using Failure = DeviceSessionWire::Failure;
     DeviceSessionWire session(&pairing, &hub, true), probe(&pairing, &hub);
     session.setLockStateProvider([] { return LockState::Unlocked; });
-    if (args[3] == "shutdown") {
-        using namespace NearlineDeviceAccess;
-        const auto otherPin = QByteArray::fromHex(fileRead(other + ".pin"));
-        const auto otherId = QString::fromLatin1(fileRead(other + ".id"));
-        if (pairing.verifiedPeer(otherPin) != otherId || !session.listenForOffers()) return 60;
-        const auto grant = key(selfPin, otherPin, otherId);
-        QSettings permissions(coordination.filePath(own + ".shutdown.ini"), QSettings::IniFormat);
-        int offers = 0, executions = 0, stage = 0;
-        bool received = false;
-        QObject::connect(&session, &DeviceSessionWire::incomingOffer, &app, [&](const QString &id, quint32 caps) {
-            if (phone || id != otherId || caps != Caps::Shutdown || ++offers > 2) { app.exit(61); return; }
-            if (!allowed(configured(permissions, grant), caps)) {
-                if (offers != 1 || executions) { app.exit(62); return; }
-                // First request is denied for an otherwise authenticated pair.
-                permissions.setValue(grant, Caps::Shutdown);
-                session.refuse(Failure::PermissionNotConfigured);
-            } else if (offers != 2 || !session.approveLocally(Caps::Shutdown)) app.exit(63);
-        });
-        QObject::connect(&session, &DeviceSessionWire::sessionStarted, &app, [&](quint32 caps, bool producing) {
-            if (caps != Caps::Shutdown || producing == phone || (phone && stage != 2)
-                    || (!phone && session.sendShutdownResult(true))) { app.exit(64); return; }
-            if (phone && (!session.sendShutdownRequest() || session.sendShutdownRequest()))
-                app.exit(65);
-        });
-        QObject::connect(&session, &DeviceSessionWire::shutdownRequestReceived, &app, [&] {
-            // Mock OS submission; no part of this test calls Windows shutdown.
-            if (phone || offers != 2 || ++executions != 1 || !allowed(configured(permissions, grant), Caps::Shutdown)
-                    || !session.sendShutdownResult(true) || session.sendShutdownResult(false)) { app.exit(66); return; }
-            session.endVoluntarily();
-        });
-        QObject::connect(&session, &DeviceSessionWire::shutdownResultReceived, &app, [&](bool submitted) {
-            if (!phone || stage != 2 || !submitted || received || !fileWrite("shutdown-received", "ok"))
-                app.exit(67);
-            received = true;
-        });
-        QObject::connect(&session, &DeviceSessionWire::sessionStopped, &app, [&] {
-            if (!phone) return;
-            if (stage == 1 && session.failure() == Failure::PermissionNotConfigured) stage = 2;
-            else if (stage == 2 && received && session.failure() == Failure::None) app.exit(0);
-            else app.exit(68);
-        });
-        QTimer poll;
-        poll.setInterval(50);
-        bool sentSecond = false;
-        QObject::connect(&poll, &QTimer::timeout, &app, [&] {
-            if (!phone) {
-                if (fileRead("shutdown-received") == "ok") app.exit(offers == 2 && executions == 1 ? 0 : 69);
-                return;
-            }
-            if (!stage && !hub.deviceSessionRoutes().isEmpty()) {
-                if (session.sendShutdownRequest() || session.connectToDevice(otherId, QByteArray(32, 'x'), Caps::Shutdown)
-                        || session.failure() != Failure::Identity
-                        || session.connectToDevice(otherId, otherPin, Caps::Shutdown | Caps::Screen)
-                        || !session.connectToDevice(otherId, otherPin, Caps::Shutdown)) { app.exit(70); return; }
-                stage = 1;
-            } else if (stage == 2 && !sentSecond) {
-                sentSecond = true;
-                if (!session.connectToDevice(otherId, otherPin, Caps::Shutdown)) app.exit(71);
-            }
-        });
-        poll.start();
-        QTimer::singleShot(10000, &app, [&] { app.exit(72); });
-        return app.exec();
-    }
     bool sessionTest = false, startedOffer = false, localApproved = false, gotLock = false;
     bool gotList = false, storageStopped = false, startedDecline = false, receivedDecline = false;
     int inboundOfferCount = 0;
+    int shutdownOffers = 0, shutdownAttempts = 0, shutdownExecutions = 0;
+    bool shutdownDenied = false, shutdownReceived = false;
+    QSettings shutdownPermissions(coordination.filePath(own + ".shutdown.ini"), QSettings::IniFormat);
+    const auto shutdownGrant = [&] {
+        return NearlineDeviceAccess::key(selfPin, QByteArray::fromHex(fileRead(other + ".pin")),
+                                         QString::fromLatin1(fileRead(other + ".id")));
+    };
     QObject::connect(&session, &DeviceSessionWire::incomingOffer, &app, [&](const QString &id, quint32 caps) {
         const auto otherId = QString::fromLatin1(fileRead(other + ".id"));
+        if (caps == Caps::Shutdown) {
+            if (phone || !receivedDecline || id != otherId || ++shutdownOffers > 2) { app.exit(61); return; }
+            const auto key = shutdownGrant();
+            if (!NearlineDeviceAccess::allowed(NearlineDeviceAccess::configured(shutdownPermissions, key), caps)) {
+                if (shutdownOffers != 1 || shutdownExecutions || key.isEmpty()) { app.exit(62); return; }
+                // First request is denied for an otherwise authenticated pair.
+                shutdownPermissions.setValue(key, Caps::Shutdown);
+                session.refuse(Failure::PermissionNotConfigured);
+            } else if (shutdownOffers != 2 || !session.approveLocally(Caps::Shutdown)) app.exit(63);
+            return;
+        }
         ++inboundOfferCount;
         if (!phone || id != otherId) { app.exit(35); return; }
         if (inboundOfferCount == 1) {
@@ -188,6 +142,13 @@ int main(int argc, char **argv) {
         if (!gotLock || !fileWrite("probe-confirmed", "ok")) app.exit(39);
     });
     QObject::connect(&session, &DeviceSessionWire::sessionStarted, &app, [&](quint32 caps, bool producing) {
+        if (caps == Caps::Shutdown) {
+            if (producing == phone || (phone && shutdownAttempts != 2)
+                    || (!phone && session.sendShutdownResult(true))) { app.exit(64); return; }
+            if (phone && (!session.sendShutdownRequest() || session.sendShutdownRequest()))
+                app.exit(65);
+            return;
+        }
         if (caps != Caps::Storage || producing != phone || fileRead("probe-confirmed") != "ok") {
             app.exit(40); return;
         }
@@ -203,7 +164,26 @@ int main(int argc, char **argv) {
         gotList = true;
         session.endVoluntarily();
     });
+    QObject::connect(&session, &DeviceSessionWire::shutdownRequestReceived, &app, [&] {
+        // Mock OS submission; no part of this test calls Windows shutdown.
+        if (phone || shutdownOffers != 2 || ++shutdownExecutions != 1
+                || !NearlineDeviceAccess::allowed(NearlineDeviceAccess::configured(shutdownPermissions, shutdownGrant()), Caps::Shutdown)
+                || !session.sendShutdownResult(true) || session.sendShutdownResult(false)) { app.exit(66); return; }
+        session.endVoluntarily();
+    });
+    QObject::connect(&session, &DeviceSessionWire::shutdownResultReceived, &app, [&](bool submitted) {
+        if (!phone || shutdownAttempts != 2 || !submitted || shutdownReceived || !fileWrite("shutdown-received", "ok"))
+            app.exit(67);
+        shutdownReceived = true;
+    });
     QObject::connect(&session, &DeviceSessionWire::sessionStopped, &app, [&] {
+        if (phone && shutdownAttempts) {
+            if (shutdownAttempts == 1 && session.failure() == Failure::PermissionNotConfigured) shutdownDenied = true;
+            else if (shutdownAttempts == 2 && shutdownReceived && session.failure() == Failure::None) app.exit(0);
+            else app.exit(68);
+            return;
+        }
+        if (!phone && shutdownOffers) return;
         if (startedDecline && !phone) {
             receivedDecline = session.failure() == Failure::Declined;
             if (!receivedDecline || !fileWrite("decline-seen", "ok")) app.exit(44);
@@ -274,7 +254,17 @@ int main(int argc, char **argv) {
                 if (!localApproved && fileRead("probe-confirmed") == "ok" && !session.approveLocally(Caps::Storage)) {
                     app.exit(47); return;
                 }
-                if (fileRead("decline-seen") == "ok") app.exit(storageStopped && inboundOfferCount == 2 ? 0 : 48);
+                if (fileRead("decline-seen") == "ok" && !shutdownAttempts) {
+                    if (!storageStopped || inboundOfferCount != 2 || session.sendShutdownRequest()
+                            || session.connectToDevice(otherId, QByteArray(32, 'x'), Caps::Shutdown)
+                            || session.failure() != Failure::Identity
+                            || session.connectToDevice(otherId, otherPin, Caps::Shutdown | Caps::Screen)
+                            || !session.connectToDevice(otherId, otherPin, Caps::Shutdown)) { app.exit(70); return; }
+                    shutdownAttempts = 1;
+                } else if (shutdownDenied && shutdownAttempts == 1) {
+                    shutdownAttempts = 2;
+                    if (!session.connectToDevice(otherId, otherPin, Caps::Shutdown)) app.exit(71);
+                }
             } else {
                 if (!startedOffer && !hub.deviceSessionRoutes().isEmpty()) {
                     if (probe.probeLockState(otherId, QByteArray(32, 'x')) || probe.failure() != Failure::Identity
@@ -288,7 +278,7 @@ int main(int argc, char **argv) {
                     if (!session.connectToDevice(otherId, otherPin, Caps::Pointer)) { app.exit(51); return; }
                     startedDecline = true;
                 }
-                if (receivedDecline && fileRead("decline-seen") == "ok") app.exit(0);
+                if (fileRead("shutdown-received") == "ok") app.exit(receivedDecline && shutdownOffers == 2 && shutdownExecutions == 1 ? 0 : 69);
             }
             return;
         }

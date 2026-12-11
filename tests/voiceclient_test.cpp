@@ -8,6 +8,9 @@
 #include <QGuiApplication>
 #include <QHostAddress>
 #include <QProcess>
+#include <QSslConfiguration>
+#include <QSslSocket>
+#include <QStandardPaths>
 #include <QTcpServer>
 #include <QTemporaryDir>
 #include <QThread>
@@ -60,7 +63,8 @@ QString peer(const RelayClient &relay, const QString &name) {
 int main(int argc, char **argv) {
     QGuiApplication app(argc, argv);
     const auto args = app.arguments();
-    if (args.size() != 3) return 2;
+    const bool video = args.size() == 4 && args.at(3) == "--video-tls";
+    if (args.size() != 3 && !video) return 2;
     Attachments notes;
     notes.startRecording();
     if (!await([&] { return notes.statusText().contains("denied"); }) || notes.microphoneNeedsSettings()
@@ -99,12 +103,36 @@ int main(int argc, char **argv) {
     QTcpServer reserve;
     if (!reserve.listen(QHostAddress::LocalHost, 0)) return 4;
     const QString port = QString::number(reserve.serverPort());
-    const QUrl url(QStringLiteral("http://127.0.0.1:") + port);
+    const QUrl url((video ? QStringLiteral("https://127.0.0.1:") : QStringLiteral("http://127.0.0.1:")) + port);
     reserve.close();
+    QStringList serverArgs = {args.at(2), QStringLiteral("--config"), config.fileName(),
+                              QStringLiteral("--port"), port};
+    if (video) {
+        const auto openssl = QStandardPaths::findExecutable("openssl");
+        if (openssl.isEmpty() || !QSslSocket::supportsSsl()) return 77;
+        const auto certPath = tmp.filePath("fixture.pem"), keyPath = tmp.filePath("fixture.key");
+        QProcess gen;
+        gen.start(openssl, {"req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                  "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+                  "-keyout", keyPath, "-out", certPath});
+        if (!gen.waitForFinished(7000) || gen.exitCode()) return 33;
+        auto ssl = QSslConfiguration::defaultConfiguration();
+        const auto certs = QSslCertificate::fromPath(certPath);
+        if (certs.size() != 1) return 34;
+        ssl.addCaCertificates(certs);
+        QSslConfiguration::setDefaultConfiguration(ssl);
+        const auto wrapper = QStringLiteral(
+            "import json,ssl,sys; from pathlib import Path;"
+            "sys.path.insert(0,str(Path(sys.argv[1]).parent)); from nearline_relay import Relay,Server;"
+            "s=Server(('127.0.0.1',int(sys.argv[3])),Relay(json.load(open(sys.argv[2]))));"
+            "ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain(sys.argv[4],sys.argv[5]);"
+            "s.socket=ctx.wrap_socket(s.socket,server_side=True);"
+            "print('Nearline relay listening',flush=True); s.serve_forever()");
+        serverArgs = {QStringLiteral("-c"), wrapper, args.at(2), config.fileName(), port, certPath, keyPath};
+    }
     QProcess server;
     const auto exercise = [&] {
-        server.start(args.at(1), {args.at(2), QStringLiteral("--config"), config.fileName(),
-                                  QStringLiteral("--port"), port});
+        server.start(args.at(1), serverArgs);
         if (!server.waitForStarted(2000) || !server.waitForReadyRead(2000)
             || !server.readAllStandardOutput().contains("Nearline relay listening")) return 5;
         RelayClient a(true), b(true), c(true);
@@ -118,6 +146,33 @@ int main(int argc, char **argv) {
         VoiceClient av, bv, cv;
         av.setMuted(true); bv.setMuted(true); cv.setMuted(true);
         av.setRelay(&a); bv.setRelay(&b); cv.setRelay(&c);
+        if (video) {
+            if (!await([&] { return av.videoSupported() && bv.videoSupported() && cv.videoSupported(); })) return 35;
+            av.dialVideo(peer(a, QStringLiteral("Saeed")));
+            if (!await([&] { return av.state() == "outgoing" && bv.state() == "incoming"; })
+                || !av.videoCall() || !bv.videoCall() || cv.state() != "idle") return 36;
+            // A UI action invoking the camera while ringing cannot start native capture.
+            av.setCameraOn(true); bv.setCameraOn(true);
+            if (av.cameraOn() || bv.cameraOn() || !av.localVideo().isEmpty() || !bv.localVideo().isEmpty()) return 37;
+            bv.accept();
+            if (!await([&] { return av.state() == "active" && bv.state() == "active"; })
+                || av.cameraOn() || bv.cameraOn() || cv.state() != "idle"
+                || !cv.remoteVideo().isEmpty()) return 38;
+            if (!await([&] { return av.remoteVideo().size() == 1 && bv.remoteVideo().size() == 1; })) return 39;
+            av.leave();
+            if (!await([&] { return av.state() == "idle" && bv.state() == "idle"; })) return 40;
+            av.joinGroupVideo();
+            if (!await([&] { return av.state() == "active" && bv.groupVideoActive() && cv.groupVideoActive(); })) return 41;
+            bv.joinGroupVideo(); cv.joinGroupVideo();
+            if (!await([&] { return av.remoteVideo().size() == 2 && bv.remoteVideo().size() == 2
+                                  && cv.remoteVideo().size() == 2; })) return 42;
+            bv.leave();
+            if (!await([&] { return av.remoteVideo().size() == 1 && cv.remoteVideo().size() == 1
+                                  && bv.state() == "idle" && bv.remoteVideo().isEmpty(); })) return 43;
+            av.leave(); cv.leave();
+            return 0;
+        }
+        if (av.videoSupported() || av.videoCall()) return 44;
         av.dial(peer(a, QStringLiteral("Saeed")));
         if (!await([&] { return av.state() == QStringLiteral("outgoing")
                                 && bv.state() == QStringLiteral("incoming"); })) return 7;

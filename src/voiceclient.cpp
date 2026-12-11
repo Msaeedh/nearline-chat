@@ -594,10 +594,17 @@ bool VoiceClient::videoMayCapture() const {
 void VoiceClient::setCameraOn(bool on) {
     if (!on) { stopVideo(); return; }
     if (!videoMayCapture() || camera_ || cameraPermissionPending_) return;
-    if (QMediaDevices::videoInputs().isEmpty()) {
+    const auto cameras = QMediaDevices::videoInputs();
+    if (cameras.isEmpty()) {
         mediaNotice_ = tr("No camera is available. You can stay in the call with audio.");
         emit changed();
         return;
+    }
+    if (cameraIndex_ < 0 || cameraIndex_ >= cameras.size()) {
+        cameraIndex_ = std::max(0, int(cameras.indexOf(QMediaDevices::defaultVideoInput())));
+        for (qsizetype i = 0; i < cameras.size(); ++i) {
+            if (cameras[i].position() == QCameraDevice::FrontFace) { cameraIndex_ = int(i); break; }
+        }
     }
     const QCameraPermission permission;
     const auto status = qApp->checkPermission(permission);

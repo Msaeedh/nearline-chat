@@ -9,6 +9,9 @@ Item {
     objectName: "deviceConnectionsPanel"
     required property var app
     required property var bridge
+    property var presenter: null
+    property var presenterLink: null
+    property bool presenterPhoneOpen: false
 
     signal pairRequested()
     property bool opened: false
@@ -82,6 +85,8 @@ Item {
         // lock watcher emits changed synchronously and must not reopen this page.
         shutdownConfirmation.close()
         bridge.watchLockStatus(false)
+        if (presenterPhoneOpen && presenterLink) presenterLink.disconnectPc()
+        presenterPhoneOpen = false
         remoteText.clear()
         bridge.stop()
         toolId = ""
@@ -89,7 +94,10 @@ Item {
         opened = false
     }
     function back() {
-        if (idle && editingAccess) editingAccess = false
+        if (presenterPhoneOpen) {
+            presenterLink.disconnectPc()
+            presenterPhoneOpen = false
+        } else if (idle && editingAccess) editingAccess = false
         else close()
     }
     function startTool(id) {
@@ -341,6 +349,8 @@ Item {
                             palette.highlight: devicePanel.app.accent
                             palette.highlightedText: devicePanel.app.accentInk
                             onActivated: function(index) {
+                                if (devicePanel.presenterPhoneOpen && devicePanel.presenterLink) devicePanel.presenterLink.disconnectPc()
+                                devicePanel.presenterPhoneOpen = false
                                 devicePanel.selectedId = String(devicePanel.bridge.devices[index].device_id)
                                 devicePanel.toolId = ""
                                 devicePanel.editingAccess = false
@@ -368,13 +378,13 @@ Item {
                 }
                 Muted {
                     Layout.fillWidth: true
-                    visible: !devicePanel.toolId && !devicePanel.editingAccess && !!devicePanel.device
+                    visible: !devicePanel.toolId && !devicePanel.editingAccess && !devicePanel.presenterPhoneOpen && !!devicePanel.device
                     text: qsTr("Choose a tool. Access follows the permissions saved on the other device.")
                 }
                 GridLayout {
                     objectName: "deviceToolsGrid"
                     Layout.fillWidth: true
-                    visible: !devicePanel.toolId && !devicePanel.editingAccess && !!devicePanel.device
+                    visible: !devicePanel.toolId && !devicePanel.editingAccess && !devicePanel.presenterPhoneOpen && !!devicePanel.device
                     columns: devicePanel.wide ? 3 : devicePanel.width >= 525 ? 2 : 1
                     columnSpacing: 11
                     rowSpacing: 9
@@ -411,6 +421,32 @@ Item {
                             }
                         }
                     }
+                }
+                Loader {
+                    Layout.fillWidth: true
+                    active: !!devicePanel.presenter && devicePanel.presenter.available && !devicePanel.editingAccess
+                    visible: active
+                    sourceComponent: PresenterHost {
+                        app: devicePanel.app
+                        host: devicePanel.presenter
+                        link: devicePanel.presenterLink
+                        phoneId: !devicePanel.device || devicePanel.targetPc ? "" : devicePanel.selectedId
+                    }
+                }
+                Action {
+                    objectName: "deviceTool_presenter"
+                    Layout.fillWidth: true
+                    visible: devicePanel.android && devicePanel.targetPc && !!devicePanel.presenterLink
+                        && !devicePanel.editingAccess && !devicePanel.presenterPhoneOpen
+                    enabled: devicePanel.reachable
+                    text: qsTr("Presentation remote · PDF preview")
+                    onClicked: devicePanel.presenterPhoneOpen = devicePanel.presenterLink.connectPc(devicePanel.selectedId)
+                }
+                Loader {
+                    Layout.fillWidth: true
+                    active: devicePanel.presenterPhoneOpen
+                    visible: active
+                    sourceComponent: PresenterPhone { app: devicePanel.app; link: devicePanel.presenterLink }
                 }
                 Action {
                     objectName: "editTrustedDeviceAccess"

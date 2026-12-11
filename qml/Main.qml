@@ -1181,7 +1181,11 @@ ApplicationWindow {
                             onClicked: voice.setMuted(!voice.muted)
                         }
                         Action {
-                            text: voice.state === "outgoing" ? qsTr("Cancel") : qsTr("Leave")
+                            text: voice.state === "outgoing" ? qsTr("Cancel")
+                                  : voice.videoCall ? qsTr("End call") : qsTr("Leave")
+                            base: voice.videoCall ? "#ab1a32" : win.raised
+                            ink: voice.videoCall ? "#ffffff" : win.ink
+                            filled: voice.videoCall
                             visible: voice.state !== "incoming"
                             objectName: "leaveCallButton"
                             onClicked: voice.leave()
@@ -3243,6 +3247,8 @@ ApplicationWindow {
         anchors.bottomMargin: win.keyboardLift
         app: win
         bridge: deviceCompanion
+        presenter: typeof localPresenter === "undefined" ? null : localPresenter
+        presenterLink: typeof presenterRemote === "undefined" ? null : presenterRemote
         onPairRequested: { deviceConnections.close(); localPairingSheet.open() }
     }
     SettingsSheet {

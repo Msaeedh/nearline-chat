@@ -1,5 +1,7 @@
 #include "taskstore.h"
 #include "devicecompanion.h"
+#include "presenterhost.h"
+#include "presenterlink.h"
 #include "localpairing.h"
 #include "localtasksync.h"
 #include "accountclient.h"
@@ -408,7 +410,8 @@ int main(int argc, char **argv) {
         if (lastVoiceState == QStringLiteral("incoming") && state != lastVoiceState)
             notices.clearIncomingCallAlert();
         if (state == QStringLiteral("active") && lastVoiceState != state)
-            notices.post("room", QObject::tr("Voice call connected"), {});
+            notices.post("room", voice.videoCall() ? QObject::tr("Video call connected")
+                                                       : QObject::tr("Voice call connected"), {});
         if (state == QStringLiteral("idle") && !note.isEmpty() && note != lastVoiceNotice)
             notices.post("room", QObject::tr("Voice call"), note);
         lastVoiceState = state;
@@ -507,6 +510,8 @@ int main(int argc, char **argv) {
         refreshLinkedProfile();
     }
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &companion, &DeviceCompanion::disable);
+    NearlinePresenter::Host localPresenter;
+    NearlinePresenter::Link presenterRemote(&localPairing, &mesh, &localPresenter);
     QQmlApplicationEngine engine;
     bool persianInstalled = false;
     const auto applyLanguage = [&] {
@@ -525,6 +530,8 @@ int main(int argc, char **argv) {
     engine.rootContext()->setContextProperty(QStringLiteral("privateTaskStore"), &privateTaskStore);
     engine.rootContext()->setContextProperty(QStringLiteral("localPairing"), &localPairing);
     engine.rootContext()->setContextProperty(QStringLiteral("deviceCompanion"), &companion);
+    engine.rootContext()->setContextProperty(QStringLiteral("localPresenter"), &localPresenter);
+    engine.rootContext()->setContextProperty(QStringLiteral("presenterRemote"), &presenterRemote);
     engine.rootContext()->setContextProperty(QStringLiteral("quitNearlineAction"), &quitNearlineAction);
     engine.rootContext()->setContextProperty(QStringLiteral("lanMesh"), &mesh);
     engine.rootContext()->setContextProperty(QStringLiteral("localTransfers"), &localTransfers);

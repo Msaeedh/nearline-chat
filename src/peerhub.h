@@ -152,6 +152,7 @@ signals:
     void deliveryFailed(const QString &name);
     void nearbyPairingInviteReceived(const QString &peerId, const QString &verifiedName,
                                      const QString &service, const QString &invite);
+    void presenterSocketReceived(const QString &peerId, QSslSocket *socket, const QJsonObject &hello);
     void deviceSessionSocketReceived(const QString &peerId, QSslSocket *socket, const QJsonObject &hello);
     void localPairingSocketReceived(const QString &peerId, QSslSocket *socket, const QJsonObject &hello);
     void nearbyPairingInviteDelivered(const QString &peerId, bool delivered);
