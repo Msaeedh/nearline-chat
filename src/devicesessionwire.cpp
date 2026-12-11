@@ -400,6 +400,10 @@ bool DeviceSessionWire::sendShutdownResult(bool submitted) {
     return sendControl({{"op", "shutdown-result"}, {"submitted", submitted}});
 }
 
+void DeviceSessionWire::noteStorageProgress() {
+    if (phase_ == Active && granted_ == SessionPolicy::Storage) sessionAge_.restart();
+}
+
 bool DeviceSessionWire::sendStorageRequest(const QJsonObject &request) {
     return phase_ == Active && !incoming_ && granted_ == SessionPolicy::Storage
         && sendControl({{"op", "storage-request"}, {"value", request}});

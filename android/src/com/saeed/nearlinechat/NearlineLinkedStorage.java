@@ -65,7 +65,7 @@ public final class NearlineLinkedStorage {
     private static final class Scope {
         final long id;
         final Context context;
-        final long expiry = now() + ACCESS_MS;
+        volatile long expiry = now() + ACCESS_MS;
         final HashMap<String, Node> handles = new HashMap<>();
         final BroadcastReceiver screenOff = new BroadcastReceiver() {
             @Override public void onReceive(Context ignored, Intent intent) {
@@ -116,7 +116,18 @@ public final class NearlineLinkedStorage {
                 scope.context.registerReceiver(scope.screenOff, filter, Context.RECEIVER_NOT_EXPORTED);
             else scope.context.registerReceiver(scope.screenOff, filter);
             active = scope;
-            new Handler(Looper.getMainLooper()).postDelayed(() -> revoke(session), ACCESS_MS);
+            Handler main = new Handler(Looper.getMainLooper());
+            main.postDelayed(new Runnable() {
+                @Override public void run() {
+                    final long remaining;
+                    synchronized (LOCK) {
+                        if (active != scope) return;
+                        remaining = scope.expiry - now();
+                    }
+                    if (remaining > 0) main.postDelayed(this, remaining);
+                    else state(session);
+                }
+            }, ACCESS_MS);
             return true;
         } catch (RuntimeException unavailable) {
             return false;
@@ -617,7 +628,9 @@ public final class NearlineLinkedStorage {
             if (transfer == null || transfer.upload) return null;
             byte[] bytes = new byte[CHUNK];
             int count = Os.read(transfer.fd, bytes, 0, bytes.length);
-            return state(session) == 2 ? Arrays.copyOf(bytes, count) : null;
+            if (state(session) != 2) return null;
+            if (count > 0) scope.expiry = now() + ACCESS_MS;
+            return Arrays.copyOf(bytes, count);
         } catch (Exception unavailable) { return null; }
         finally { done(scope); }
     }
@@ -636,7 +649,9 @@ public final class NearlineLinkedStorage {
                 if (count <= 0) return false;
                 position += count;
             }
-            return state(session) == 2;
+            if (state(session) != 2) return false;
+            scope.expiry = now() + ACCESS_MS;
+            return true;
         } catch (Exception unavailable) { return false; }
         finally { done(scope); }
     }

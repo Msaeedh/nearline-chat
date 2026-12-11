@@ -890,7 +890,12 @@ void DeviceCompanion::tick() {
         stop(); return;
     }
     if (explorerRequested_ && Win::lockState() != Win::LockState::Unlocked) { stop(); return; }
-    if (state_ == "storageBrowsing" && storageBusy() && storageRequestAge_.elapsed() >= 15000) { stop(); return; }
+    if (state_ == "storageBrowsing" && storageBusy() && storageRequestAge_.elapsed() >= 15000) {
+        stop();
+        setState("idle", withCode(DiagnosticCode::LinkedTransferTimedOut,
+            tr("The linked device stopped responding during the storage operation.")));
+        return;
+    }
 #ifdef Q_OS_ANDROID
     if (state_ == "storageConsent") {
         const auto phase = QJniObject::callStaticMethod<jint>(activity, "deviceStorageState", "(J)I", jlong(storageAndroidSession_));
@@ -1466,14 +1471,21 @@ void DeviceCompanion::serveStorage(const QJsonObject &request) {
     const auto epoch = storageEpoch_;
     const auto self = QPointer<DeviceCompanion>(this);
     QMetaObject::invokeMethod(storageWorker_, [host, epoch, self, request] {
+        const auto action = request.value("action").toString();
         auto response = host->command(request);
+        const bool progressed = response.value("ok").toBool() && (action == "write"
+            || (action == "read" && !response.value("data").toString().isEmpty()));
         if (!self) return;
-        QMetaObject::invokeMethod(self.data(), [self, epoch, response = std::move(response)] {
+        QMetaObject::invokeMethod(self.data(), [self, epoch, progressed, response = std::move(response)] {
             if (!self || self->storageEpoch_ != epoch || self->state_ != "storageSharing") return;
             self->storageServing_ = false;
 #ifdef Q_OS_WIN
             if (Win::lockState() != Win::LockState::Unlocked) { self->stop(); return; }
 #endif
+            if (progressed) {
+                self->storageAge_.restart();
+                self->wire_.noteStorageProgress();
+            }
             if (!self->wire_.sendStorageReply(response)) self->stop();
         }, Qt::QueuedConnection);
     }, Qt::QueuedConnection);
@@ -1644,13 +1656,20 @@ void DeviceCompanion::storageUpload(const QUrl &source) {
 #endif
     if (path.isEmpty() || name.isEmpty() || name.size() > 180) return;
     auto input = std::make_unique<QFile>(path);
-    if (!input->open(QIODevice::ReadOnly) || input->size() < 0 || input->size() > LinkedStorageHost::FileLimit) {
-        setState("storageBrowsing", tr("Choose a readable file up to 64 MiB."));
+    if (!input->open(QIODevice::ReadOnly)) {
+        setState("storageBrowsing", withCode(DiagnosticCode::LinkedTransferSourceUnreadable,
+            tr("Nearline could not open that file for reading.")));
         return;
     }
-    storageRemaining_ = input->size();
+    const auto size = input->size();
+    if (size < 0) {
+        setState("storageBrowsing", withCode(DiagnosticCode::LinkedTransferInvalidLength,
+            tr("Nearline could not determine the file size. Choose a local copy.")));
+        return;
+    }
+    storageRemaining_ = size;
     storageUpload_ = std::move(input);
-    if (!sendStorage("write-open", {{"name", name}, {"size", double(storageRemaining_)}})) storageUpload_.reset();
+    if (!sendStorage("write-open", {{"name", name}, {"size", storageRemaining_}})) storageUpload_.reset();
 }
 
 void DeviceCompanion::nextUpload() {
@@ -1661,7 +1680,12 @@ void DeviceCompanion::nextUpload() {
         return;
     }
     const auto data = storageUpload_->read(qMin<qint64>(LinkedStorageHost::Chunk, storageRemaining_));
-    if (data.isEmpty()) { stop(); return; }
+    if (data.isEmpty()) {
+        stop();
+        setState("idle", withCode(DiagnosticCode::LinkedTransferSourceUnreadable,
+            tr("The source file became unavailable or changed during the upload.")));
+        return;
+    }
     storageRemaining_ -= data.size();
     sendStorage("write", {{"data", QString::fromLatin1(data.toBase64())}});
 }
@@ -1685,23 +1709,30 @@ void DeviceCompanion::receiveStorage(const QJsonObject &response) {
             setState("idle", withCode(DiagnosticCode::LinkedFolderLostDuringTransfer, tr("Transfer stopped because the shared location became unavailable.")));
         } else {
             const bool browsing = action == "list" || action == "enter" || action == "back";
-            const auto reason = browsing ? response.value("error").toString() : QString{};
-            if (reason == "windows-volume-unavailable")
+            const auto reason = response.value("error").toString();
+            if ((action == "read-open" || action == "write-open") && reason == "invalid-file-length")
+                setState("storageBrowsing", withCode(DiagnosticCode::LinkedTransferInvalidLength,
+                    tr("The linked device could not determine the file size.")));
+            else if (browsing && reason == "windows-volume-unavailable")
                 setState("storageBrowsing", withCode(DiagnosticCode::WindowsVolumeUnavailable,
                     tr("That drive is no longer available. Check it on the PC, then refresh the drive list.")));
-            else if (reason == "windows-browse-denied")
+            else if (browsing && reason == "windows-browse-denied")
                 setState("storageBrowsing", withCode(DiagnosticCode::WindowsOwnerAccessDenied,
                     tr("Windows denied access. Check that the signed-in user can open this drive in File Explorer.")));
-            else if (reason == "windows-volume-identity")
+            else if (browsing && reason == "windows-volume-identity")
                 setState("storageBrowsing", withCode(DiagnosticCode::WindowsVolumeUnverified,
                     tr("Nearline could not verify this local drive. Mapped, redirected, or recently changed drives cannot be opened.")));
-            else if (reason == "windows-enumeration")
+            else if (browsing && reason == "windows-enumeration")
                 setState("storageBrowsing", withCode(DiagnosticCode::WindowsBrowseFailed,
                     tr("Windows could not read this folder listing. Open it on the PC to check that it is available.")));
             else setState("storageBrowsing", withCode(DiagnosticCode::StorageOperationFailed,
                 tr("The shared device could not complete that operation. Check the file or folder and try again.")));
         }
         return;
+    }
+    if (action == "write" || (action == "read" && !response.value("data").toString().isEmpty())) {
+        storageAge_.restart();
+        wire_.noteStorageProgress();
     }
     if (action == "list" || action == "enter" || action == "back") {
         const auto rowsValue = response.value("rows");
@@ -1718,15 +1749,25 @@ void DeviceCompanion::receiveStorage(const QJsonObject &response) {
             : storageVolumeList_ ? tr("Choose a drive or storage volume.") : QString{};
     } else if (action == "read-open") {
         storageRemaining_ = response.value("size").toInteger(-1);
-        if (storageRemaining_ < 0 || storageRemaining_ > LinkedStorageHost::FileLimit) { stop(); return; }
+        if (storageRemaining_ < 0) {
+            stop();
+            setState("idle", withCode(DiagnosticCode::LinkedTransferInvalidLength,
+                tr("The linked device sent an invalid file size.")));
+            return;
+        }
         sendStorage("read");
     } else if (action == "read") {
         const auto data = QByteArray::fromBase64Encoding(response.value("data").toString().toLatin1(),
                                             QByteArray::AbortOnBase64DecodingErrors);
         const auto done = response.value("done").toBool();
         if (!data || !storageDownload_ || data.decoded.size() > LinkedStorageHost::Chunk
-            || data.decoded.size() > storageRemaining_ || (data.decoded.isEmpty() && !done)
-            || storageDownload_->write(data.decoded) != data.decoded.size()) { stop(); return; }
+            || data.decoded.size() > storageRemaining_ || (data.decoded.isEmpty() && !done)) { stop(); return; }
+        if (storageDownload_->write(data.decoded) != data.decoded.size()) {
+            stop();
+            setState("idle", withCode(DiagnosticCode::LinkedTransferDestinationWrite,
+                tr("Could not write the download. Check free space and folder access.")));
+            return;
+        }
         storageRemaining_ -= data.decoded.size();
         if (done) {
             if (storageRemaining_ != 0 || !storageDownload_->flush() || !storageDownload_->rename(storageDestination_)) {

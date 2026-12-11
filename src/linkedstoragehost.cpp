@@ -205,7 +205,7 @@ QJsonObject LinkedStorageHost::command(const QJsonObject &request) {
         d->entries = listed;
         QJsonArray rows;
         for (auto it = listed.cbegin(); it != listed.cend(); ++it)
-            rows.append(QJsonObject{{"name", it.key()}, {"directory", it->directory}, {"size", double(it->size)}});
+            rows.append(QJsonObject{{"name", it.key()}, {"directory", it->directory}, {"size", it->size}});
         return {{"ok", true}, {"rows", rows}, {"location", QStringLiteral("/") + d->path.join(u'/')},
                 {"back", !d->path.isEmpty()}, {"truncated", truncated}, {"volumes", d->path.isEmpty()}};
     }
@@ -218,8 +218,9 @@ QJsonObject LinkedStorageHost::command(const QJsonObject &request) {
             if (exists) return failed;
         } else if (!exists) return failed;
         const auto size = request.value("size").toInteger(-1);
-        if (action == "write-open" && (size < 0 || size > FileLimit)) return failed;
-        if (action == "read-open" && (entry.directory || entry.size < 0 || entry.size > FileLimit)) return failed;
+        if (action == "read-open" && entry.directory) return failed;
+        if ((action == "write-open" && size < 0) || (action == "read-open" && entry.size < 0))
+            return {{"ok", false}, {"error", "invalid-file-length"}};
 
 #ifdef Q_OS_WIN
         const auto relative = d->relative(name).toUtf8().toStdString();
@@ -253,7 +254,7 @@ QJsonObject LinkedStorageHost::command(const QJsonObject &request) {
         d->length = action == "read-open" ? entry.size : size;
         d->pendingRead.clear();
         d->mode = action == "read-open" ? State::Reading : State::Writing;
-        return {{"ok", true}, {"size", double(d->length)}};
+        return {{"ok", true}, {"size", d->length}};
     }
 
     if (action == "read" && d->mode == State::Reading) {

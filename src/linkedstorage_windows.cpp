@@ -442,7 +442,7 @@ bool WindowsLinkedStorage::remove(const std::string &path, bool directory)
 
 bool WindowsLinkedStorage::beginWrite(const std::string &path, std::uint64_t size)
 {
-    if (d->stage || !d->root() || size > TransferLimit) return false;
+    if (d->stage || !d->root() || size > static_cast<std::uint64_t>(LLONG_MAX)) return false;
     std::vector<std::wstring> parts;
     if (!storagePath(path, parts) || parts.empty()) return false;
     std::vector<Handle> chain;

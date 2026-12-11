@@ -79,6 +79,10 @@ This catalog is incremental; an error without a code may still occur. Success, o
 | NL-1342 | Windows denied access to the selected drive or directory. |
 | NL-1343 | Nearline could not verify the Windows mount as the selected local volume. |
 | NL-1344 | Windows could not enumerate the selected directory. |
+| NL-1345 | The source file could not be opened or read. |
+| NL-1346 | The file size was missing or invalid. |
+| NL-1347 | The download could not be written locally; check free space and folder access. |
+| NL-1348 | The linked device stopped responding during the storage operation. |
 
 ## Rooms
 

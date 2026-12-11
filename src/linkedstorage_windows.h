@@ -16,7 +16,6 @@ class WindowsLinkedStorage {
 public:
     struct Entry { std::string name; bool directory; std::uint64_t size; };
     static constexpr std::size_t ChunkLimit = 1024 * 1024;
-    static constexpr std::uint64_t TransferLimit = 8ull * 1024 * 1024 * 1024;
     static constexpr std::size_t ListingLimit = 4096;
 
     WindowsLinkedStorage();

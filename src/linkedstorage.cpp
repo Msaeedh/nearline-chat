@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <limits>
 #include <utility>
 
 #if defined(__linux__) && !defined(__ANDROID__) && __has_include(<linux/openat2.h>)
@@ -188,13 +189,13 @@ bool LinkedStorage::read(const std::string &path, std::uint64_t offset, std::siz
 {
     chunk.clear();
 #ifdef NEARLINE_LINKED_STORAGE_LINUX
-    if (!valid(path, false) || limit > ChunkLimit || offset > TransferLimit) return false;
+    if (!valid(path, false) || limit > ChunkLimit || offset > static_cast<std::uint64_t>(std::numeric_limits<off_t>::max())) return false;
     // Inspect an O_PATH fd before opening it for reading: special files must
     // not be opened even to check their type.
     auto pinned = confined(d->root.get(), path, O_PATH);
     struct stat info{};
     if (!pinned || ::fstat(pinned.get(), &info) != 0 || !plainFile(info)
-        || static_cast<std::uint64_t>(info.st_size) > TransferLimit) return false;
+        || info.st_size < 0) return false;
     const auto procPath = "/proc/self/fd/" + std::to_string(pinned.get());
     Fd fd(::open(procPath.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK));
     struct stat opened{};
@@ -247,7 +248,7 @@ bool LinkedStorage::remove(const std::string &path, bool directory)
 bool LinkedStorage::beginWrite(const std::string &path, std::uint64_t size)
 {
 #ifdef NEARLINE_LINKED_STORAGE_LINUX
-    if (d->staging || size > TransferLimit) return false;
+    if (d->staging || size > static_cast<std::uint64_t>(std::numeric_limits<off_t>::max())) return false;
     std::string name;
     auto dir = parent(d->root.get(), path, name);
     if (!dir) return false;

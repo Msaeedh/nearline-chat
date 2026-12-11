@@ -103,5 +103,32 @@ int main(int argc, char **argv) {
     storage.stop();
     CHECK(!QFileInfo::exists(QDir(fixture.path()).filePath("inner/partial.txt")));
     CHECK(!storage.list(leaf, rows));
+
+    // Exercise both directions beyond the old 64 MiB cap with bounded chunks.
+    CHECK(storage.startVolume(drive));
+    const auto bigPath = leaf + "/inner/large.bin";
+    constexpr std::uint64_t mib = 1024 * 1024;
+    constexpr std::uint64_t total = 101 * mib + 3;
+    const std::vector<unsigned char> block(WindowsLinkedStorage::ChunkLimit, 0x5a);
+    CHECK(storage.beginWrite(bigPath, total));
+    for (std::uint64_t offset = 0; offset < total;) {
+        const auto bytes = std::size_t(std::min<std::uint64_t>(block.size(), total - offset));
+        CHECK(storage.append(block.data(), bytes));
+        offset += bytes;
+    }
+    CHECK(storage.finishWrite());
+    for (std::uint64_t offset = 0; offset < total;) {
+        const auto bytes = std::size_t(std::min<std::uint64_t>(block.size(), total - offset));
+        CHECK(storage.read(bigPath, offset, bytes, data));
+        CHECK(data.size() == bytes && std::equal(data.begin(), data.end(), block.begin()));
+        offset += bytes;
+    }
+    CHECK(storage.read(bigPath, total, 1, data) && data.empty());
+    CHECK(storage.remove(bigPath, false));
+    // Declaring a size does not preallocate it; verify the old 8 GiB rejection is gone.
+    CHECK(storage.beginWrite(leaf + "/inner/large-pending.bin", 9 * 1024 * mib));
+    CHECK(storage.append(block.data(), block.size()));
+    storage.stop();
+    CHECK(!QFileInfo::exists(QDir(fixture.path()).filePath("inner/large-pending.bin")));
     return 0;
 }

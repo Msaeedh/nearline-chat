@@ -51,6 +51,7 @@ public:
     bool sendShutdownResult(bool submitted);
     bool sendStorageRequest(const QJsonObject &request);
     bool sendStorageReply(const QJsonObject &reply);
+    void noteStorageProgress();
     bool sendClipboardText(const QString &text);
     bool sendPlayback(const QByteArray &pcm, int rate, int channels);
     bool sendSystemMic(const QByteArray &pcm);
