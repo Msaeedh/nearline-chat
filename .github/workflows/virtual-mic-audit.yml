@@ -1,0 +1,18 @@
+name: Audit virtual microphone catalog only
+on:
+  push:
+    branches: [work/virtual-mic-audit-25714]
+    paths: ['.github/workflows/virtual-mic-audit.yml']
+permissions:
+  contents: read
+jobs:
+  verify-catalog:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Check pinned audio archive and both catalog policies without installing
+        shell: pwsh
+        run: ./tests/windows_virtual_mic_audit.ps1
