@@ -1,0 +1,38 @@
+name: Audit VB-CABLE catalog only
+on:
+  push:
+    branches: [work/virtual-mic-audit-25714]
+    paths: ['.github/workflows/vb-cable-audit.yml']
+permissions:
+  contents: read
+jobs:
+  verify-catalog:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - name: Verify pinned Win10/11 x64 catalog members without installation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $dir = Join-Path $env:RUNNER_TEMP 'nearline-vb-cable-audit'
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          $zip = Join-Path $dir 'vendor.zip'
+          Invoke-WebRequest 'https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip' -OutFile $zip -TimeoutSec 60
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ine 'bc44e8974191a5a2427d6c979e2dab08dbb09925f3f435dfa2f0ba3e45b6eb90') { throw 'Package hash did not match the reviewed release.' }
+          Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $dir 'files')
+          $tool = Get-ChildItem (Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/bin/*/x64/signtool.exe') -File | Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
+          if (-not $tool) { throw 'Windows SDK x64 SignTool missing.' }
+          $cat = Join-Path $dir 'files/vbaudio_cable64_win10.cat'
+          $failed = $false
+          foreach ($member in 'vbMmeCable64_win10.inf', 'vbaudio_cable64_win10.sys') {
+            $file = Join-Path $dir ('files/' + $member)
+            foreach ($policy in '/pa', '/kp') {
+              & $tool.FullName verify $policy /v /c $cat $file
+              $rc = $LASTEXITCODE
+              Write-Output "VB-CABLE catalog $policy $member exit=$rc"
+              $failed = $failed -or ($rc -ne 0)
+            }
+          }
+          if ($failed) { throw 'At least one catalog check failed. No stock installation attempted.' }
+          Write-Output 'Static catalog checks passed. No driver was installed or run.'
