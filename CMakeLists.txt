@@ -47,7 +47,7 @@ qt_add_executable(NearlineChat MANUAL_FINALIZATION src/main.cpp src/preferences.
     src/voiceclient.cpp src/voiceclient.h src/microphoneaccess.cpp src/microphoneaccess.h src/notices.cpp src/notices.h src/invites.cpp src/invites.h
     src/devicehost.cpp src/devicehost.h src/thirdparty/qrcodegen/qrcodegen.cpp
     src/presenterhost.cpp src/presenterhost.h src/presenterpdf.cpp src/presenterpdf.h src/presentersession.h
-    src/presenterlink.cpp src/presenterlink.h)
+    src/presenterlink.cpp src/presenterlink.h src/presenterstaging.cpp src/presenterstaging.h)
 target_link_libraries(NearlineChat PRIVATE nearline-network nearline-quirc Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2
     Qt6::Multimedia Qt6::QuickDialogs2)
 target_compile_definitions(NearlineChat PRIVATE NEARLINE_APP_VERSION="${PROJECT_VERSION}")
@@ -95,6 +95,17 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
     add_executable(NearlinePresenterSessionTest tests/presentersession_test.cpp)
     target_include_directories(NearlinePresenterSessionTest PRIVATE src)
     add_test(NAME nearline-presenter-session COMMAND NearlinePresenterSessionTest)
+    add_executable(NearlinePresenterStagingTest tests/presenter_staging_test.cpp src/presenterstaging.cpp)
+    target_include_directories(NearlinePresenterStagingTest PRIVATE src)
+    target_link_libraries(NearlinePresenterStagingTest PRIVATE Qt6::Core)
+    add_test(NAME nearline-presenter-staging COMMAND NearlinePresenterStagingTest)
+    add_executable(NearlinePresenterPhoneUiTest tests/presenter_phone_ui_test.cpp)
+    target_link_libraries(NearlinePresenterPhoneUiTest PRIVATE Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::QuickDialogs2)
+    qt_add_resources(NearlinePresenterPhoneUiTest nearline_presenter_phone_test_qml PREFIX "/nearline" FILES
+        tests/PresenterPhoneFixture.qml qml/PresenterPhone.qml qml/NLButton.qml qml/NLComboBox.qml)
+    add_test(NAME nearline-qml-presenter-phone COMMAND NearlinePresenterPhoneUiTest)
+    set_tests_properties(nearline-qml-presenter-phone PROPERTIES TIMEOUT 20
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
     if(WIN32 AND MSVC)
         add_executable(NearlinePresenterPdfWindowsTest tests/presenterpdf_windows_test.cpp src/presenterpdf.cpp)
         target_include_directories(NearlinePresenterPdfWindowsTest PRIVATE src)

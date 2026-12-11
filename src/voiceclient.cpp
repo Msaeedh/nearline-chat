@@ -13,6 +13,8 @@
 #include <QPermissions>
 #include <QVideoFrame>
 #include <QVideoSink>
+#include <QWindow>
+#include <QWindowCapture>
 #include <QIODevice>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -29,7 +31,8 @@
 namespace {
 constexpr int wireRate = 16000, chunkLimit = 6400, bufferLimit = 12800, voiceResponseLimit = 16384;
 constexpr int maxJpeg = 24 * 1024, frameWidth = 480, frameHeight = 480;
-constexpr int videoResponseLimit = 116 * 1024;
+constexpr int videoResponseLimit = 150 * 1024;
+constexpr int presentationWidth = 720, presentationHeight = 510;
 const auto idle = QStringLiteral("idle");
 const auto active = QStringLiteral("active");
 const auto incoming = QStringLiteral("incoming");
@@ -57,6 +60,24 @@ qint16 getSample(const char *p) {
 void appendSample(QByteArray &bytes, qint16 sample) {
     bytes.append(char(quint16(sample) & 255));
     bytes.append(char(quint16(sample) >> 8));
+}
+QUrl decodedImage(const QString &encoded, int maxWidth, int maxHeight) {
+    if (encoded.isEmpty() || encoded.size() > maxJpeg * 4 / 3) return {};
+    const auto decoded = QByteArray::fromBase64Encoding(encoded.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+    if (!decoded || decoded.decoded.size() > maxJpeg) return {};
+    QBuffer buffer;
+    buffer.setData(decoded.decoded);
+    buffer.open(QIODevice::ReadOnly);
+    QImageReader reader(&buffer, "JPEG");
+    const auto size = reader.size();
+    if (!size.isValid() || size.width() > maxWidth || size.height() > maxHeight) return {};
+    const auto image = reader.read();
+    if (image.isNull()) return {};
+    QByteArray safe;
+    QBuffer output(&safe);
+    output.open(QIODevice::WriteOnly);
+    if (!image.save(&output, "JPEG", 70) || safe.size() > 2 * maxJpeg) return {};
+    return QUrl(QStringLiteral("data:image/jpeg;base64,") + QString::fromLatin1(safe.toBase64()));
 }
 QNetworkRequest postRequest(const QUrl &url, bool pinnedHost) {
     QNetworkRequest req(url);
@@ -155,7 +176,7 @@ void VoiceClient::reset() {
     stopMedia();
     intended_ = false;
     groupActive_ = false;
-    videoSupported_ = videoCall_ = groupVideoActive_ = false;
+    videoSupported_ = videoCall_ = groupVideoActive_ = presentationSupport_ = false;
     state_ = idle;
     mode_.clear();
     peerName_.clear();
@@ -166,6 +187,7 @@ void VoiceClient::reset() {
     failures_ = 0;
     lastRequest_.invalidate();
     emit changed();
+    emit presentationChanged();
 }
 
 void VoiceClient::bestEffortLeave() {
@@ -272,6 +294,14 @@ void VoiceClient::request() {
     const bool videoRoute = secureVideoRoute(endpoint);
     if (videoRoute) {
         body.insert(QStringLiteral("videoCapable"), true);
+        body.insert(QStringLiteral("presentationCapable"), true);
+        if (presentationAvailable() && intended_ && action == QStringLiteral("poll") && !remotePresenter_
+            && (presentationStage_ == "paused" || (presentationStage_ == "live" && verifyPresentationSource()))) {
+            body.insert(QStringLiteral("presentation"), presentationStage_);
+            if (presentationStage_ == "live" && !presentationSend_.isEmpty())
+                body.insert(QStringLiteral("slides"), QString::fromLatin1(presentationSend_.toBase64()));
+            presentationSend_.clear();
+        }
         if (state_ == active && intended_ && videoCall_ && action == QStringLiteral("poll") && cameraOn()) {
             body.insert(QStringLiteral("cameraOn"), true);
             if (!sendVideo_.isEmpty()) body.insert(QStringLiteral("image"), QString::fromLatin1(sendVideo_.toBase64()));
@@ -343,6 +373,7 @@ void VoiceClient::finish(QNetworkReply *r, const QString &action) {
             : code == 403 ? tr("Voice could not verify your room session.")
             : tr("Voice connection interrupted.");
         emit changed();
+        emit presentationChanged();
         schedule(!command_.isEmpty() ? 0 : code == 404 ? 12000 : std::min(4000, 400 * failures_));
         return;
     }
@@ -354,6 +385,7 @@ void VoiceClient::finish(QNetworkReply *r, const QString &action) {
     const bool supportsVideo = secureVideoRoute(r->url()) && result.value(QStringLiteral("videoSupported")).toBool();
     const bool isVideo = supportsVideo && result.value(QStringLiteral("video")).toBool();
     const bool videoGroup = supportsVideo && result.value(QStringLiteral("groupVideoActive")).toBool();
+    const bool supportsPresentation = supportsVideo && result.value(QStringLiteral("presentationSupported")).toBool();
     QString newMode = result.value(QStringLiteral("mode")).toString();
     if (newMode != QStringLiteral("direct") && newMode != QStringLiteral("group")) newMode.clear();
     const auto newName = result.value(QStringLiteral("peerName")).toString().left(48);
@@ -375,6 +407,9 @@ void VoiceClient::finish(QNetworkReply *r, const QString &action) {
     const bool change = next != state_ || newMode != mode_ || newName != peerName_
         || list != participants_ || newGroup != groupActive_ || previousNotice != notice_
         || supportsVideo != videoSupported_ || isVideo != videoCall_ || videoGroup != groupVideoActive_;
+    const bool presentationChangedNow = supportsPresentation != presentationSupport_ || state_ != next || mode_ != newMode
+        || videoCall_ != isVideo;
+    presentationSupport_ = supportsPresentation;
     videoSupported_ = supportsVideo;
     videoCall_ = isVideo;
     groupVideoActive_ = videoGroup;
@@ -388,7 +423,11 @@ void VoiceClient::finish(QNetworkReply *r, const QString &action) {
         preparePlayback();
         prepareCapture();
         handleAudio(result.value(QStringLiteral("pcm")).toString());
-        if (videoCall_) receiveVideo(result.value(QStringLiteral("frames")).toArray());
+        if (videoCall_) {
+            receiveVideo(result.value(QStringLiteral("frames")).toArray());
+            if (presentationAvailable()) receivePresentation(result.value(QStringLiteral("presentation")).toObject());
+            else clearPresentation();
+        }
         else { stopVideo(); clearRemoteVideo(); }
     } else {
         stopMedia();
@@ -396,6 +435,7 @@ void VoiceClient::finish(QNetworkReply *r, const QString &action) {
         if (next == active && !pending) command_ = QStringLiteral("leave");
     }
     if (change) emit changed();
+    if (presentationChangedNow) emit presentationChanged();
     schedule(!command_.isEmpty() ? 0 : -1);
 }
 
@@ -497,6 +537,7 @@ void VoiceClient::stopCapture() {
 void VoiceClient::stopMedia() {
     stopVideo();
     clearRemoteVideo();
+    clearPresentation();
     ++generation_;
     permissionPending_ = false;
     captureUnavailable_ = false;
@@ -722,24 +763,8 @@ void VoiceClient::receiveVideo(const QJsonArray &frames) {
             for (const auto &entry : frames) {
                 const auto frame = entry.toObject();
                 if (frame.value("id").toString() != id) continue;
-                const auto encoded = frame.value("jpeg").toString();
-                if (encoded.isEmpty() || encoded.size() > (maxJpeg * 4 / 3)) continue;
-                const auto decoded = QByteArray::fromBase64Encoding(encoded.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
-                if (!decoded || decoded.decoded.size() > maxJpeg) continue;
-                QBuffer buffer;
-                buffer.setData(decoded.decoded);
-                buffer.open(QIODevice::ReadOnly);
-                QImageReader reader(&buffer, "JPEG");
-                const auto size = reader.size();
-                if (!size.isValid() || size.width() > frameWidth || size.height() > frameHeight) continue;
-                // Re-encode validated pixels to avoid handing malformed payloads/metadata to QML.
-                const auto image = reader.read();
-                if (image.isNull()) continue;
-                QByteArray safe;
-                QBuffer output(&safe);
-                output.open(QIODevice::WriteOnly);
-                if (image.save(&output, "JPEG", 70) && safe.size() <= 2 * maxJpeg)
-                    source = QUrl(QStringLiteral("data:image/jpeg;base64,") + QString::fromLatin1(safe.toBase64()));
+                const auto url = decodedImage(frame.value("jpeg").toString(), frameWidth, frameHeight);
+                if (!url.isEmpty()) source = url;
             }
         }
         row.insert(QStringLiteral("source"), source);
@@ -752,4 +777,201 @@ void VoiceClient::clearRemoteVideo() {
     if (remoteVideo_.isEmpty()) return;
     remoteVideo_.clear();
     emit videoChanged();
+}
+
+bool VoiceClient::canPresentWindow() const {
+#ifdef Q_OS_WIN
+    return presentationAvailable() && intended_ && !suspended_ && !remotePresenter_;
+#else
+    return false;
+#endif
+}
+
+QVariantList VoiceClient::presentationWindows() const {
+    QVariantList list;
+    for (const auto &window : presentationWindows_) list.append(window.description());
+    return list;
+}
+
+void VoiceClient::refreshPresentationWindows() {
+    presentationWindows_.clear();
+    if (canPresentWindow() && presentationStage_ == "off") {
+        const auto allWindows = QWindowCapture::capturableWindows();
+        for (const auto &window : allWindows) {
+            if (presentationWindows_.size() == 64) break;
+            const auto title = window.description().trimmed();
+            if (title.isEmpty() || title.contains("Nearline", Qt::CaseInsensitive)
+                || title.contains("Presenter View", Qt::CaseInsensitive)) continue;
+            const auto own = qGuiApp->topLevelWindows();
+            if (std::any_of(own.begin(), own.end(), [&title](QWindow *w) { return w->title() == title; })) continue;
+            // Do not guess if two windows have the same title.
+            if (std::count_if(allWindows.cbegin(), allWindows.cend(), [&title](const auto &w) {
+                return w.description().trimmed() == title;
+            }) != 1) continue;
+            presentationWindows_.append(window);
+        }
+        if (presentationWindows_.isEmpty()) presentationStatus_ = tr("No distinct window is available to share.");
+        else presentationStatus_.clear();
+    }
+    emit presentationChanged();
+}
+
+void VoiceClient::previewPresentationWindow(int index) {
+    if (!canPresentWindow() || presentationStage_ != "off"
+        || index < 0 || index >= presentationWindows_.size()) return;
+    presentationWindow_ = presentationWindows_[index];
+    presentationWindows_.clear();
+    presentationStage_ = QStringLiteral("preview");
+    presentationImage_.clear();
+    presentationStatus_.clear();
+    if (!openPresentationCapture()) {
+        clearPresentation();
+        presentationStatus_ = tr("The selected window is no longer available.");
+    }
+    emit presentationChanged();
+}
+
+bool VoiceClient::openPresentationCapture() {
+    const auto current = QWindowCapture::capturableWindows();
+    if (!canPresentWindow() || !presentationWindow_.isValid()
+        || !current.contains(presentationWindow_) || presentationCapture_) return false;
+    presentationCapture_ = new QWindowCapture(this);
+    presentationSession_ = new QMediaCaptureSession(this);
+    presentationSink_ = new QVideoSink(this);
+    presentationCapture_->setWindow(presentationWindow_);
+    presentationSession_->setWindowCapture(presentationCapture_);
+    presentationSession_->setVideoSink(presentationSink_);
+    connect(presentationSink_, &QVideoSink::videoFrameChanged, this, &VoiceClient::presentationFrame);
+    connect(presentationCapture_, &QWindowCapture::errorOccurred, this, [this](QWindowCapture::Error error, const QString &) {
+        if (error == QWindowCapture::NoError) return;
+        clearPresentation();
+        presentationStatus_ = tr("The selected window could not be captured. Nothing else was shared.");
+        emit presentationChanged();
+    });
+    presentationCapture_->start();
+    return presentationCapture_ != nullptr;
+}
+
+void VoiceClient::closePresentationCapture() {
+    if (presentationSink_) presentationSink_->disconnect(this);
+    if (presentationCapture_) presentationCapture_->disconnect(this);
+    if (presentationSession_) { presentationSession_->setVideoSink(nullptr); presentationSession_->setWindowCapture(nullptr); }
+    if (presentationCapture_) { presentationCapture_->stop(); presentationCapture_->deleteLater(); presentationCapture_ = nullptr; }
+    if (presentationSession_) { presentationSession_->deleteLater(); presentationSession_ = nullptr; }
+    if (presentationSink_) { presentationSink_->deleteLater(); presentationSink_ = nullptr; }
+    presentationCadence_.invalidate();
+    presentationSourceVerify_.invalidate();
+    presentationSend_.clear();
+}
+
+void VoiceClient::goLivePresentation() {
+    if (!canPresentWindow() || presentationStage_ != "preview"
+        || !presentationCapture_ || !presentationCapture_->isActive() || presentationImage_.isEmpty()) return;
+    presentationStage_ = QStringLiteral("live");
+    emit presentationChanged();
+}
+
+void VoiceClient::pausePresentation() {
+    if (presentationStage_ != "live" || remotePresenter_) return;
+    closePresentationCapture();
+    presentationImage_.clear();
+    presentationStage_ = QStringLiteral("paused");
+    emit presentationChanged();
+}
+
+void VoiceClient::resumePresentation() {
+    if (presentationStage_ != "paused" || !canPresentWindow()) return;
+    presentationStage_ = QStringLiteral("live");
+    if (!openPresentationCapture()) {
+        clearPresentation();
+        presentationStatus_ = tr("Presentation stopped: the original window is no longer available.");
+    }
+    emit presentationChanged();
+}
+
+void VoiceClient::stopPresentation() {
+    if (!remotePresenter_) clearPresentation();
+}
+
+void VoiceClient::clearPresentation() {
+    const bool changedState = presentationStage_ != "off" || remotePresenter_ || !presentationStatus_.isEmpty()
+        || !presentationWindows_.isEmpty() || presentationCapture_;
+    closePresentationCapture();
+    presentationStage_ = QStringLiteral("off");
+    presentationWindow_ = QCapturableWindow();
+    presentationWindows_.clear();
+    presentationImage_.clear();
+    presentationStatus_.clear();
+    presenterName_.clear();
+    presenterId_.clear();
+    remotePresenter_ = false;
+    if (changedState) emit presentationChanged();
+}
+
+bool VoiceClient::verifyPresentationSource() {
+    if (presentationCapture_ && presentationCapture_->isActive()
+        && presentationCapture_->error() == QWindowCapture::NoError) {
+        if (presentationSourceVerify_.isValid() && presentationSourceVerify_.elapsed() < 700) return true;
+        presentationSourceVerify_.start();
+        const auto allWindows = QWindowCapture::capturableWindows();
+        const auto current = std::find(allWindows.cbegin(), allWindows.cend(), presentationWindow_);
+        if (current != allWindows.cend() && current->description() == presentationWindow_.description()) return true;
+    }
+    clearPresentation();
+    presentationStatus_ = tr("Presentation stopped because the selected window changed or closed.");
+    emit presentationChanged();
+    return false;
+}
+
+void VoiceClient::presentationFrame(const QVideoFrame &frame) {
+    if (!canPresentWindow() || !presentationCapture_
+        || (presentationStage_ != "preview" && presentationStage_ != "live")) return;
+    const auto size = frame.size();
+    if (!frame.isValid() || size.width() <= 0 || size.height() <= 0
+        || size.width() > 4096 || size.height() > 4096
+        || qint64(size.width()) * size.height() > 4096 * 2160) return;
+    if (presentationCadence_.isValid() && presentationCadence_.elapsed() < 240) return;
+    presentationCadence_.start();
+    if (!verifyPresentationSource()) return;
+    const auto image = frame.toImage().scaled(presentationWidth, presentationHeight, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    if (image.isNull()) return;
+    for (const int quality : {60, 42, 25, 16}) {
+        QByteArray bytes;
+        QBuffer buffer(&bytes);
+        buffer.open(QIODevice::WriteOnly);
+        if (image.save(&buffer, "JPEG", quality) && bytes.size() <= maxJpeg) {
+            if (presentationStage_ == "live") presentationSend_ = bytes;
+            presentationImage_ = QUrl(QStringLiteral("data:image/jpeg;base64,") + QString::fromLatin1(bytes.toBase64()));
+            emit presentationChanged();
+            return;
+        }
+    }
+}
+
+void VoiceClient::receivePresentation(const QJsonObject &result) {
+    if (result.isEmpty()) {
+        if (remotePresenter_) clearPresentation();
+        return;
+    }
+    const auto id = result.value(QStringLiteral("id")).toString();
+    if (!relay_) return;
+    const auto self = relay_->voiceCredentials().value(QStringLiteral("id")).toString();
+    if (id.isEmpty() || id == self) return;
+    const auto stage = result.value(QStringLiteral("state")).toString();
+    if (stage != "live" && stage != "paused") { if (remotePresenter_) clearPresentation(); return; }
+    if (!remotePresenter_) clearPresentation();
+    const bool changedState = !remotePresenter_ || id != presenterId_ || stage != presentationStage_;
+    const auto name = result.value(QStringLiteral("name")).toString().left(48);
+    const auto previousImage = presentationImage_;
+    if (stage != "live" || !result.value(QStringLiteral("hasFrame")).toBool() || id != presenterId_)
+        presentationImage_.clear();
+    if (stage == "live") {
+        const auto url = decodedImage(result.value(QStringLiteral("jpeg")).toString(), presentationWidth, presentationHeight);
+        if (!url.isEmpty()) presentationImage_ = url;
+    }
+    remotePresenter_ = true;
+    presenterName_ = name;
+    presenterId_ = id;
+    presentationStage_ = stage;
+    if (changedState || previousImage != presentationImage_) emit presentationChanged();
 }

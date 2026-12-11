@@ -7,8 +7,10 @@
 #include <QTimer>
 #include <QVariantList>
 #include <memory>
+#include <functional>
 
 #include "presentersession.h"
+#include "presenterstaging.h"
 
 class QScreen;
 class QThread;
@@ -41,6 +43,10 @@ public:
     bool ready() const;
     bool busy() const;
     bool live() const;
+    bool canStage() const { return ready() && !busy() && !live() && session_.state().audience < 0; }
+    bool stageTransferred(StagedPdf file);
+    QString deckId() const { return deckId_; }
+    bool requestThumbnail(const QString &deck, int page, std::function<void(QUrl)> done);
     bool paused() const { return !live() && session_.state().audience >= 0; }
     unsigned long long revision() const { return session_.state().revision; }
     int pageCount() const { return session_.state().pages; }
@@ -61,15 +67,16 @@ signals:
     void changed();
 private:
     void updateScreenList();
-    void render(const QString &file, int page, Session::Action action, bool staging = false);
+    void render(const QString &file, int page, Session::Action action, bool staging = false, StagedPdf incoming = {});
     void updateOutput();
     Session session_;
     QTimer screenSafety_;
     std::unique_ptr<OutputWindow> output_;
     QPointer<QScreen> target_;
-    QPointer<QThread> renderThread_;
+    QPointer<QThread> renderThread_, thumbnailThread_;
     QImage frame_;
     QUrl preview_;
-    QString title_, status_, file_;
+    QString title_, status_, file_, deckId_;
+    StagedPdf sourceLease_;
 };
 }

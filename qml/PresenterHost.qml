@@ -12,6 +12,15 @@ ColumnLayout {
     property string phoneId: ""
     spacing: 9
 
+    component PresenterAction: NLButton {
+        base: view.app.raised
+        ink: view.app.ink
+        stroke: view.app.divider
+        focusColor: view.app.accent
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+    }
+
     FileDialog {
         id: filePicker
         title: qsTr("Choose a local PDF")
@@ -53,19 +62,19 @@ ColumnLayout {
         Accessible.name: qsTr("Audience cover")
         model: [qsTr("Black cover"), qsTr("White cover"), qsTr("Neutral cover")]
     }
-    Button {
+    PresenterAction {
         objectName: "presenterOpenOutput"
         visible: !view.host.opened && audienceDisplay.count > 0
         text: qsTr("Cover audience display")
         onClicked: view.host.openOutput(audienceDisplay.currentValue, coverStyle.currentIndex)
     }
-    Button {
+    PresenterAction {
         objectName: "presenterArmPhone"
         visible: view.host.ready && !!view.link && (view.phoneId.length > 0 || view.link.armedDevice.length > 0)
         text: !!view.link && view.link.armedDevice.length > 0 ? qsTr("Turn off phone control") : qsTr("Enable selected phone for this presentation")
         onClicked: view.link.armedDevice.length ? view.link.disarm() : view.link.arm(view.phoneId)
     }
-    Button {
+    PresenterAction {
         objectName: "presenterChoosePdf"
         visible: view.host.opened && !view.host.live
         enabled: view.host.ready && !view.host.busy
@@ -98,17 +107,17 @@ ColumnLayout {
     RowLayout {
         Layout.fillWidth: true
         visible: view.host.pageCount > 0
-        Button {
+        PresenterAction {
             text: qsTr("Previous")
             enabled: !view.host.busy && view.host.page > 0
             onClicked: view.host.live ? view.host.jump(view.host.page - 1) : view.host.previewPage(view.host.page - 1)
         }
-        Button {
+        PresenterAction {
             text: qsTr("Next")
             enabled: !view.host.busy && view.host.page + 1 < view.host.pageCount
             onClicked: view.host.live ? view.host.jump(view.host.page + 1) : view.host.previewPage(view.host.page + 1)
         }
-        Button {
+        PresenterAction {
             text: view.host.live ? qsTr("Pause") : view.host.paused ? qsTr("Resume") : qsTr("Present")
             enabled: !view.host.busy || view.host.live
             onClicked: view.host.live ? view.host.pause(coverStyle.currentIndex)
@@ -118,12 +127,12 @@ ColumnLayout {
     RowLayout {
         Layout.fillWidth: true
         visible: view.host.opened
-        Button {
+        PresenterAction {
             visible: view.host.pageCount > 0
             text: qsTr("End and keep covered")
             onClicked: view.host.endCovered(coverStyle.currentIndex)
         }
-        Button {
+        PresenterAction {
             text: qsTr("Return display to Windows")
             onClicked: view.host.closeOutput()
         }

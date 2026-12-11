@@ -13,5 +13,5 @@ struct PdfPreview {
     QString error;
 };
 bool nativePdfAvailable();
-PdfPreview renderPdf(const QString &path, int page);
+PdfPreview renderPdf(const QString &path, int page, int width = 1200, int height = 900);
 }

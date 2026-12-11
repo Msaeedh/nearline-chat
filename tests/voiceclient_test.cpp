@@ -3,10 +3,15 @@
 #include "relayclient.h"
 #include "voiceclient.h"
 
+#include <QBuffer>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QGuiApplication>
 #include <QHostAddress>
+#include <QImage>
+#include <QJsonDocument>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
 #include <QProcess>
 #include <QSslConfiguration>
 #include <QSslSocket>
@@ -169,6 +174,51 @@ int main(int argc, char **argv) {
             bv.leave();
             if (!await([&] { return av.remoteVideo().size() == 1 && cv.remoteVideo().size() == 1
                                   && bv.state() == "idle" && bv.remoteVideo().isEmpty(); })) return 43;
+            // Simulate a dedicated Windows audience window with a generated picture only;
+            // exercise the real TLS relay and Qt receiver without requesting any camera/capture.
+            RelayClient presenter(true);
+            if (!presenter.connectToRelay(url, room, key, QStringLiteral("Presenter"))
+                || !await([&] { return presenter.state() == "online"; })) return 45;
+            QNetworkAccessManager share;
+            const auto post = [&](QJsonObject extra) {
+                QNetworkRequest request(presenter.voiceEndpoint());
+                request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+                auto body = presenter.voiceCredentials();
+                body.insert("videoCapable", true);
+                body.insert("presentationCapable", true);
+                for (auto it = extra.begin(); it != extra.end(); ++it) body.insert(it.key(), it.value());
+                auto *reply = share.post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
+                const bool finished = await([&] { return reply->isFinished(); }, 2000);
+                if (!finished) reply->abort();
+                const auto response = finished && reply->error() == QNetworkReply::NoError
+                    ? QJsonDocument::fromJson(reply->readAll()).object() : QJsonObject{};
+                reply->deleteLater();
+                QElapsedTimer limiter;
+                limiter.start();
+                await([&] { return limiter.elapsed() >= 70; }, 250);
+                return response;
+            };
+            if (post({{"action", "join-group-video"}}).value("state").toString() != "active") return 46;
+            QImage slide(160, 120, QImage::Format_RGB32);
+            slide.fill(Qt::magenta);
+            QByteArray jpeg;
+            QBuffer buffer(&jpeg);
+            buffer.open(QIODevice::WriteOnly);
+            if (!slide.save(&buffer, "JPEG")) return 47;
+            const auto live = QJsonObject{{"action", "poll"}, {"presentation", "live"},
+                {"slides", QString::fromLatin1(jpeg.toBase64())}};
+            if (post(live).isEmpty()
+                || !await([&] { return av.presentationStage() == "live" && cv.presentationStage() == "live"
+                                     && !av.presentationImage().isEmpty() && !cv.presentationImage().isEmpty(); }, 1800)
+                || av.presenterName() != "Presenter" || bv.presentationStage() != "off"
+                || av.canPresentWindow() || !bv.presentationImage().isEmpty()) return 48;
+            if (post({{"action", "poll"}, {"presentation", "paused"}}).isEmpty()
+                || !await([&] { return av.presentationStage() == "paused" && av.presentationImage().isEmpty()
+                                     && cv.presentationStage() == "paused" && cv.presentationImage().isEmpty(); }, 1800)) return 49;
+            if (post(live).isEmpty() || !await([&] { return !av.presentationImage().isEmpty(); }, 1800)) return 50;
+            if (post({{"action", "poll"}}).isEmpty()
+                || !await([&] { return av.presentationStage() == "off" && av.presentationImage().isEmpty()
+                                     && cv.presentationStage() == "off"; }, 1800)) return 51;
             av.leave(); cv.leave();
             return 0;
         }

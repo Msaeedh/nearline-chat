@@ -46,7 +46,7 @@ ROOM_CREATE_LIMIT = 6
 ROOM_CREATE_SOURCE_LIMIT = 4
 MAX_VOICE_PCM = 6400
 MAX_VIDEO_JPEG = 24 * 1024
-MAX_VOICE_BODY = 44 * 1024
+MAX_VOICE_BODY = 80 * 1024
 VIDEO_FRAME_TTL = 0.9
 MAX_GROUP_PEOPLE = 4
 VOICE_POLL_MIN = 0.055
@@ -170,16 +170,25 @@ class VoiceCall:
     audio: dict = field(default_factory=dict)
     video: bool = False
     images: dict = field(default_factory=dict)
+    presenter: str = ""
+    presentation: str = ""
+    presentation_frame: tuple = ()
     offer_id: str = field(default_factory=lambda: str(uuid4()))
 
     def remove(self, identity):
         self.participants.pop(identity, None)
         self.images.pop(identity, None)
+        if identity == self.presenter:
+            self.clear_presentation()
         self.audio = {pair: stream for pair, stream in self.audio.items() if identity not in pair}
         if self.mode == "direct":
             self.participants.clear()
             self.audio.clear()
             self.images.clear()
+
+    def clear_presentation(self):
+        self.presenter = self.presentation = ""
+        self.presentation_frame = ()
 
     @staticmethod
     def trim_stream(stream, now):
@@ -531,6 +540,9 @@ class Relay:
         supports_video = body.get("videoCapable", False)
         image = body.get("image", "")
         camera_on = body.get("cameraOn", False)
+        supports_presentation = body.get("presentationCapable", False)
+        presentation = body.get("presentation", "")
+        slides = body.get("slides", "")
         dial = action in ("dial", "dial-video")
         if (not checked(room, ROOM_RE) or not checked(token, TOKEN_RE)
                 or not checked(identity, ID_RE) or not checked(key, TOKEN_RE)
@@ -539,6 +551,12 @@ class Relay:
                 or not isinstance(image, str) or len(image) > MAX_VIDEO_JPEG * 4 // 3
                 or (image and (action != "poll" or not supports_video or not camera_on))
                 or (camera_on and not supports_video)
+                or type(supports_presentation) is not bool
+                or (supports_presentation and not supports_video)
+                or presentation not in ("", "live", "paused")
+                or (presentation and (not supports_presentation or action != "poll"))
+                or not isinstance(slides, str) or len(slides) > MAX_VIDEO_JPEG * 4 // 3
+                or (slides and presentation != "live")
                 or (action in ("dial-video", "join-group-video") and not supports_video)
                 or not isinstance(audio, str) or len(audio) > ((MAX_VOICE_PCM + 2) // 3) * 4
                 or (dial and (not checked(target, ID_RE) or target == identity))
@@ -548,14 +566,16 @@ class Relay:
         try:
             raw = base64.b64decode(audio, validate=True)
             jpeg = base64.b64decode(image, validate=True)
+            slideshow_jpeg = base64.b64decode(slides, validate=True)
         except (ValueError, binascii.Error):
             raise RequestError(400, "Invalid voice frame") from None
         if len(raw) % 2 or len(raw) > MAX_VOICE_PCM or base64.b64encode(raw).decode("ascii") != audio:
             raise RequestError(400, "Invalid voice frame")
         # Relay never decompresses images. Client enforces the JPEG pixel budget before decoding.
-        if image and (not 4 <= len(jpeg) <= MAX_VIDEO_JPEG or not jpeg.startswith(b"\xff\xd8")
-                      or not jpeg.endswith(b"\xff\xd9") or base64.b64encode(jpeg).decode("ascii") != image):
-            raise RequestError(400, "Invalid video frame")
+        for encoded, frame in ((image, jpeg), (slides, slideshow_jpeg)):
+            if encoded and (not 4 <= len(frame) <= MAX_VIDEO_JPEG or not frame.startswith(b"\xff\xd8")
+                            or not frame.endswith(b"\xff\xd9") or base64.b64encode(frame).decode("ascii") != encoded):
+                raise RequestError(400, "Invalid video frame")
         with self.lock:
             now = self.clock()
             r, _ = self.authenticate_room(room, token, now, identity, digest(key))
@@ -621,6 +641,7 @@ class Relay:
                     call = None
             pcm = ""
             frames = []
+            presentation_result = {}
             if not call:
                 state = "idle"
                 mode = ""
@@ -650,10 +671,42 @@ class Relay:
                                     viewers.add(identity)
                         for peer in others:
                             peer["cameraOn"] = peer["id"] in call.images
+                        if call.mode == "group":
+                            if presentation and (not call.presenter or call.presenter == identity):
+                                call.presenter = identity
+                                call.presentation = presentation
+                                if presentation == "paused":
+                                    call.presentation_frame = ()
+                                elif slides:
+                                    call.presentation_frame = (now, slides, set())
+                                elif call.presentation_frame:
+                                    timestamp, encoded, viewers = call.presentation_frame
+                                    if now - timestamp < VIDEO_FRAME_TTL:
+                                        # Some native window backends only deliver frames on changes.
+                                        # Keep a static slide while the verified presenter still polls.
+                                        call.presentation_frame = (now, encoded, viewers)
+                                    else:
+                                        call.presentation_frame = ()
+                            elif call.presenter == identity:
+                                # Stop is also the fail-closed default if the presenter restarts or downgrades.
+                                call.clear_presentation()
+                            if supports_presentation and call.presenter:
+                                presentation_result = {"state": call.presentation, "id": call.presenter,
+                                                       "name": r.members[call.presenter].name}
+                                if call.presentation_frame:
+                                    timestamp, encoded, viewers = call.presentation_frame
+                                    if now - timestamp >= VIDEO_FRAME_TTL:
+                                        call.presentation_frame = ()
+                                    elif identity != call.presenter and identity not in viewers:
+                                        presentation_result["jpeg"] = encoded
+                                        viewers.add(identity)
+                                    if call.presentation_frame:
+                                        presentation_result["hasFrame"] = True
             return {"state": state, "mode": mode, "peerName": (others[0]["name"] if others and mode == "direct" else ""),
                     "participants": others, "groupActive": r.group_call() is not None, "pcm": pcm,
                     "videoSupported": True, "video": bool(call and call.video),
-                    "groupVideoActive": r.group_call(True) is not None, "frames": frames}
+                    "groupVideoActive": r.group_call(True) is not None, "frames": frames,
+                    "presentationSupported": True, "presentation": presentation_result}
 
     def sync(self, body):
         if not isinstance(body, dict):

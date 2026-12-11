@@ -6,6 +6,11 @@
 
 #include <QJsonDocument>
 #include <QBuffer>
+#include <QFileInfo>
+#include <QUuid>
+#ifdef Q_OS_ANDROID
+#include <QJniObject>
+#endif
 #include <QImageReader>
 #include <QSslSocket>
 
@@ -15,12 +20,36 @@ constexpr int frameLimit = 384 * 1024;
 constexpr int deadlineMs = 18000;
 constexpr int heartbeatMs = 4500;
 constexpr int reconnectMs = 2800;
+constexpr int uploadDeadlineMs = 20000;
+bool validUploadId(const QString &id) {
+    return id.size() == 36 && !QUuid(id).isNull() && QUuid(id).toString(QUuid::WithoutBraces) == id;
+}
+QString pdfSourcePath(const QUrl &url) {
+    if (url.isLocalFile()) return url.toLocalFile();
+#ifdef Q_OS_ANDROID
+    if (url.scheme() == QStringLiteral("content")) return url.toString(QUrl::FullyEncoded);
+#endif
+    return {};
+}
+QString pdfSourceTitle(const QUrl &url, const QString &path) {
+#ifdef Q_OS_ANDROID
+    if (url.scheme() == QStringLiteral("content")) {
+        const auto uri = QJniObject::fromString(path);
+        const auto name = QJniObject::callStaticObjectMethod("com/saeed/nearlinechat/NearlineActivity", "documentName",
+            "(Ljava/lang/String;)Ljava/lang/String;", uri.object<jstring>()).toString();
+        return name.isEmpty() ? QStringLiteral("Presentation.pdf") : name;
+    }
+#else
+    Q_UNUSED(url)
+#endif
+    return QFileInfo(path).fileName();
+}
 QJsonObject frame(const Host *h) {
     return {{"op","state"}, {"rev", QString::number(h->revision())}, {"live", h->live()}, {"paused", h->paused()},
-        {"busy", h->busy()}, {"pages", h->pageCount()}, {"page", h->page()}, {"title", h->title().left(160)},
+        {"busy", h->busy()}, {"canStage", h->canStage()}, {"deck", h->deckId()}, {"pages", h->pageCount()}, {"page", h->page()}, {"title", h->title().left(160)},
         {"preview", h->preview().toString()}, {"message", h->status().left(240)}};
 }
-bool validPreview(const QString &url) {
+bool validPreview(const QString &url, int width = 640, int height = 480) {
     if (url.isEmpty()) return true;
     const auto prefix = QStringLiteral("data:image/jpeg;base64,");
     if (url.size() >= 350 * 1024 || !url.startsWith(prefix)) return false;
@@ -29,7 +58,7 @@ bool validPreview(const QString &url) {
     if (!buffer.open(QIODevice::ReadOnly)) return false;
     QImageReader reader(&buffer, "JPEG");
     const auto size = reader.size();
-    return size.isValid() && size.width() <= 640 && size.height() <= 480;
+    return size.isValid() && size.width() <= width && size.height() <= height;
 }
 bool validState(const QJsonObject &value) {
     bool revision = false;
@@ -40,6 +69,7 @@ bool validState(const QJsonObject &value) {
     return revision && value.value("live").isBool() && value.value("paused").isBool() && value.value("busy").isBool()
         && ! (value.value("live").toBool() && value.value("paused").toBool())
         && pages >= 0 && pages <= 512 && (pages ? page >= 0 && page < pages : page == -1)
+        && (value.value("deck").toString().isEmpty() || validUploadId(value.value("deck").toString()))
         && value.value("title").toString().size() <= 160 && value.value("message").toString().size() <= 240
         && validPreview(preview);
 }
@@ -132,6 +162,7 @@ void Link::open() {
     emit changed();
 }
 void Link::adopt(QSslSocket *socket, const QString &remote, const QByteArray &pin, bool host) {
+    ++socketGeneration_;
     socket_ = socket;
     hosting_ = ready_ = host;
     remote_ = remote;
@@ -153,6 +184,10 @@ void Link::close() {
     pin_.clear();
     remote_.clear();
     snapshot_ = {};
+    waitingPdfPreview_ = false;
+    if (uploading()) clearUpload(target_.isEmpty() ? QString{} : tr("Upload interrupted. Reconnect and choose the PDF again."));
+    clearStaging();
+    clearThumbnails();
     disconnect(socket, nullptr, this, nullptr);
     socket->abort();
     socket->deleteLater();
@@ -168,6 +203,17 @@ void Link::inspect() {
         close();
         return;
     }
+    if (uploading() && uploadAge_.elapsed() >= uploadDeadlineMs) {
+        const auto id = uploadId_;
+        if (!send({{"op","pdf-cancel"}, {"id",id}})) { close(); return; }
+        clearUpload(tr("The PDF upload timed out. Choose the file again to retry."));
+    }
+    if (!stagingId_.isEmpty() && stagingAge_.elapsed() >= uploadDeadlineMs) {
+        const auto id = stagingId_;
+        clearStaging();
+        if (!send({{"op","pdf-rejected"}, {"id",id}})) { close(); return; }
+    }
+    if (thumbWaiting_ && thumbnailAge_.elapsed() >= uploadDeadlineMs) clearThumbnails();
     if (ready_ && socket_->isEncrypted() && lastSend_.elapsed() > heartbeatMs)
         if (!send({{"op","ping"}})) close();
 }
@@ -210,16 +256,38 @@ void Link::read() {
             continue;
         }
         if (!hosting_) {
+            if (op == "thumb-reply") {
+                if (!ready_ || !receiveThumbnailReply(item)) { close(); return; }
+                continue;
+            }
+            if (op.startsWith("pdf-")) {
+                if (!ready_ || !receiveUploadReply(item)) { close(); return; }
+                continue;
+            }
             if (op != "state" || !validState(item) || !socket_->property("nearlineTlsVerified").toBool()) {
                 close(); return;
             }
+            if (snapshot_.value("deck") != item.value("deck")) clearThumbnails();
             snapshot_ = item;
+            if (!ready_ || (waitingPdfPreview_ && !item.value("busy").toBool())) {
+                message_.clear();
+                waitingPdfPreview_ = false;
+            }
             ready_ = true;
-            message_.clear();
             emit changed();
             continue;
         }
-        if (!host_->ready() || remote_ != armed_ || item.size() != 3) { close(); return; }
+        if (!host_->ready() || remote_ != armed_) { close(); return; }
+        if (op == "thumb-request") {
+            if (!receiveThumbnail(item)) { close(); return; }
+            continue;
+        }
+        if (op.startsWith("pdf-")) {
+            if (!receiveUpload(item)) { close(); return; }
+            continue;
+        }
+        if (item.size() != 3) { close(); return; }
+        if (!stagingId_.isEmpty()) continue;
         if (item.value("rev").toString() != QString::number(host_->revision())) { publish(); continue; }
         const int value = item.value("value").toInt(-1);
         if (op == "preview") host_->previewPage(value);
@@ -233,7 +301,7 @@ void Link::read() {
     }
 }
 bool Link::control(const QString &operation, int value) {
-    if (!ready_ || hosting_ || !socket_ || !validState(snapshot_)) return false;
+    if (!ready_ || hosting_ || !socket_ || uploading() || !validState(snapshot_)) return false;
     if (operation != "preview" && operation != "start" && operation != "jump" && operation != "pause"
         && operation != "resume" && operation != "end") return false;
     if (!send({{"op", operation}, {"rev", snapshot_.value("rev")}, {"value", value}})) {
@@ -241,4 +309,205 @@ bool Link::control(const QString &operation, int value) {
     }
     return true;
 }
+bool Link::uploadPdf(const QUrl &url) {
+    if (!ready_ || hosting_ || !socket_ || uploading() || !snapshot_.value("canStage").toBool()) return false;
+    const auto path = pdfSourcePath(url);
+    const auto title = PdfStaging::normalizedTitle(pdfSourceTitle(url, path));
+    uploadSource_.setFileName(path);
+    if (path.isEmpty() || title.isEmpty() || !uploadSource_.open(QIODevice::ReadOnly)) {
+        clearUpload(tr("Choose a readable PDF on this phone."));
+        return false;
+    }
+    const auto size = uploadSource_.size();
+    if (size > PdfStaging::MaxBytes || (size > 0 && size < 5)) {
+        clearUpload(tr("Choose a PDF up to 80 MiB."));
+        return false;
+    }
+    uploadSize_ = size > 0 ? int(size) : 0;
+    uploadId_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    uploadAge_.restart();
+    uploadWaiting_ = true;
+    waitingPdfPreview_ = false;
+    message_.clear();
+    if (!send({{"op","pdf-begin"}, {"id", uploadId_}, {"title", title}, {"size", uploadSize_},
+               {"rev", snapshot_.value("rev")}})) {
+        close();
+        return false;
+    }
+    emit changed();
+    return true;
+}
+
+void Link::clearUpload(const QString &status) {
+    uploadSource_.close();
+    uploadSource_.setFileName({});
+    uploadId_.clear();
+    uploadSize_ = uploadSent_ = uploadAcknowledged_ = 0;
+    uploadFinishing_ = uploadWaiting_ = false;
+    message_ = status;
+    emit changed();
+}
+
+void Link::clearStaging() {
+    staging_.cancel();
+    stagingId_.clear();
+    stagingRevision_.clear();
+}
+
+void Link::cancelUpload() {
+    if (!uploadCancelable()) return;
+    if (!send({{"op","pdf-cancel"}, {"id", uploadId_}})) { close(); return; }
+    clearUpload(tr("PDF upload canceled."));
+}
+
+void Link::pumpUpload() {
+    if (!uploading() || uploadWaiting_ || !socket_) return;
+    const auto remaining = (uploadSize_ ? uploadSize_ : PdfStaging::MaxBytes) - uploadSent_;
+    const auto chunk = uploadSource_.read(qMin(remaining + 1, PdfStaging::ChunkBytes));
+    if (chunk.isEmpty() && uploadSource_.error() == QFileDevice::NoError && uploadSource_.atEnd()
+        && uploadSent_ >= 5 && (!uploadSize_ || uploadSent_ == uploadSize_)) {
+        uploadFinishing_ = uploadWaiting_ = true;
+        if (!send({{"op","pdf-finish"}, {"id", uploadId_}, {"size",uploadSent_}})) close();
+        else emit changed();
+        return;
+    }
+    if (chunk.isEmpty() || chunk.size() > remaining) {
+        if (!send({{"op","pdf-cancel"}, {"id", uploadId_}})) { close(); return; }
+        clearUpload(tr("The PDF could not be read completely or exceeds 80 MiB."));
+        return;
+    }
+    const auto offset = uploadSent_;
+    uploadSent_ += int(chunk.size());
+    uploadWaiting_ = true;
+    if (!send({{"op","pdf-chunk"}, {"id", uploadId_}, {"offset",offset},
+               {"data", QString::fromLatin1(chunk.toBase64())}})) close();
+}
+
+bool Link::receiveUploadReply(const QJsonObject &item) {
+    const auto id = item.value("id").toString();
+    if (!validUploadId(id)) return false;
+    if (id != uploadId_) return true;  // A queued reply for a canceled selection.
+    const auto op = item.value("op").toString();
+    if (op == "pdf-rejected" && item.size() == 2) {
+        clearUpload(tr("The PC could not accept this PDF. Keep the audience display covered and try again."));
+        return true;
+    }
+    if (!uploadWaiting_) return false;
+    if (op == "pdf-ack" && !uploadFinishing_ && item.size() == 3 && item.value("offset").toInt(-1) == uploadSent_) {
+        uploadAcknowledged_ = uploadSent_;
+        uploadWaiting_ = false;
+        uploadAge_.restart();
+        emit changed();
+        QTimer::singleShot(0, this, &Link::pumpUpload);
+        return true;
+    }
+    if (op == "pdf-accepted" && uploadFinishing_ && item.size() == 2) {
+        waitingPdfPreview_ = true;
+        clearUpload(tr("PDF transferred. The PC is preparing a private preview."));
+        return true;
+    }
+    return false;
+}
+
+bool Link::receiveUpload(const QJsonObject &item) {
+    const auto id = item.value("id").toString();
+    const auto op = item.value("op").toString();
+    if (!validUploadId(id)) return false;
+    const auto reject = [this, &id] {
+        if (id == stagingId_) clearStaging();
+        return send({{"op","pdf-rejected"}, {"id",id}});
+    };
+    if (op == "pdf-cancel" && item.size() == 2) {
+        if (id == stagingId_) clearStaging();
+        return true;
+    }
+    if (op == "pdf-begin" && item.size() == 5) {
+        if (!stagingId_.isEmpty() || !host_->canStage()
+            || item.value("rev").toString() != QString::number(host_->revision())
+            || !staging_.begin(item.value("title").toString(), item.value("size").toInt(-1))) return reject();
+        stagingId_ = id;
+        stagingRevision_ = item.value("rev").toString();
+        stagingAge_.restart();
+        return send({{"op","pdf-ack"}, {"id",id}, {"offset",0}});
+    }
+    if (id != stagingId_ || !host_->canStage() || stagingRevision_ != QString::number(host_->revision())) return reject();
+    if (op == "pdf-chunk" && item.size() == 4) {
+        const auto data = item.value("data").toString();
+        if (data.size() > 4 * ((PdfStaging::ChunkBytes + 2) / 3)
+            || !staging_.append(item.value("offset").toInt(-1),
+                                QByteArray::fromBase64(data.toLatin1(), QByteArray::AbortOnBase64DecodingErrors))) return reject();
+        stagingAge_.restart();
+        return send({{"op","pdf-ack"}, {"id",id}, {"offset",staging_.received()}});
+    }
+    if (op == "pdf-finish" && item.size() == 3) {
+        auto deck = staging_.finish(item.value("size").toInt(-1));
+        clearStaging();
+        if (!deck || !host_->stageTransferred(std::move(deck))) return reject();
+        return send({{"op","pdf-accepted"}, {"id",id}});
+    }
+    return false;
+}
+
+void Link::requestThumbnails(int first) {
+    if (!ready_ || hosting_ || !socket_ || uploading() || !validState(snapshot_)
+        || !validUploadId(snapshot_.value("deck").toString())) return;
+    const int count = snapshot_.value("pages").toInt();
+    if (first < 0 || first >= count) return;
+    clearThumbnails();
+    thumbnailBatch_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    thumbNext_ = first;
+    thumbLimit_ = qMin(first + 9, count);
+    nextThumbnail();
+}
+
+void Link::clearThumbnails() {
+    if (thumbnails_.isEmpty() && thumbnailBatch_.isEmpty()) return;
+    thumbnails_.clear();
+    thumbnailBatch_.clear();
+    thumbNext_ = thumbLimit_ = -1;
+    thumbWaiting_ = false;
+    emit changed();
+}
+
+void Link::nextThumbnail() {
+    if (thumbWaiting_ || thumbNext_ < 0 || thumbNext_ >= thumbLimit_ || !ready_) return;
+    if (!send({{"op","thumb-request"}, {"id",thumbnailBatch_}, {"deck",snapshot_.value("deck")}, {"page",thumbNext_}})) {
+        close(); return;
+    }
+    thumbnailAge_.restart();
+    thumbWaiting_ = true;
+}
+
+bool Link::receiveThumbnailReply(const QJsonObject &item) {
+    const auto id = item.value("id").toString();
+    if (item.size() != 4 || !validUploadId(id)) return false;
+    if (id != thumbnailBatch_) return true;
+    const auto image = item.value("image").toString();
+    if (!thumbWaiting_ || item.value("page").toInt(-1) != thumbNext_
+        || image.size() > 34 * 1024 || !validPreview(image, 192, 144)) return false;
+    if (!image.isEmpty()) thumbnails_.insert(QString::number(thumbNext_), image);
+    ++thumbNext_;
+    thumbWaiting_ = false;
+    emit changed();
+    QTimer::singleShot(0, this, &Link::nextThumbnail);
+    return true;
+}
+
+bool Link::receiveThumbnail(const QJsonObject &item) {
+    const auto id = item.value("id").toString();
+    const auto deck = item.value("deck").toString();
+    const int page = item.value("page").toInt(-1);
+    if (item.size() != 4 || !validUploadId(id) || !validUploadId(deck) || page < 0 || page >= 512) return false;
+    const auto handle = socketGeneration_;
+    const auto safeThis = QPointer<Link>(this);
+    const auto reply = [safeThis, handle, id, page](const QUrl &preview) {
+        if (!safeThis || !safeThis->hosting_ || handle != safeThis->socketGeneration_) return;
+        if (!safeThis->host_->ready()
+            || !safeThis->send({{"op","thumb-reply"}, {"id",id}, {"page",page}, {"image",preview.toString()}}))
+            safeThis->close();
+    };
+    if (!stagingId_.isEmpty() || !host_->requestThumbnail(deck, page, reply)) reply({});
+    return true;
+}
+
 }

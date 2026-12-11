@@ -1207,8 +1207,102 @@ ApplicationWindow {
                         }
                         Item { Layout.fillWidth: true }
                     }
+                    ColumnLayout {
+                        visible: voice.presentationAvailable
+                        Layout.fillWidth: true
+                        spacing: 4
+                        RowLayout {
+                            visible: voice.canPresentWindow && voice.presentationStage === "off"
+                            Layout.fillWidth: true
+                            Action {
+                                objectName: "roomPresentationChoose"
+                                text: qsTr("Choose window")
+                                onClicked: {
+                                    voice.refreshPresentationWindows()
+                                    if (voice.presentationWindows.length) presentationPicker.popup.open()
+                                }
+                            }
+                            NLComboBox {
+                                id: presentationPicker
+                                visible: voice.presentationWindows.length > 0
+                                objectName: "roomPresentationWindowPicker"
+                                Layout.fillWidth: true
+                                theme: win
+                                model: voice.presentationWindows
+                                currentIndex: -1
+                                displayText: currentIndex < 0 ? qsTr("Allow one window") : currentText
+                                Accessible.name: qsTr("Choose the presentation window")
+                                onActivated: index => voice.previewPresentationWindow(index)
+                            }
+                        }
+                        SmallText {
+                            Layout.fillWidth: true
+                            visible: voice.presentationStage !== "off"
+                            text: voice.presentationStage === "preview"
+                                  ? qsTr("Private preview. Share only the audience window, not Presenter View.")
+                                  : voice.presenterName.length ? qsTr("%1 is presenting").arg(voice.presenterName)
+                                  : qsTr("Your presentation")
+                            wrapMode: Text.Wrap
+                        }
+                        SmallText {
+                            Layout.fillWidth: true
+                            visible: voice.presentationStatus.length > 0
+                            text: voice.presentationStatus
+                            wrapMode: Text.Wrap
+                        }
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: win.compact ? 140 : 205
+                            visible: voice.presentationStage !== "off"
+                            color: "#171717"
+                            radius: 8
+                            Image {
+                                anchors.fill: parent
+                                anchors.margins: 4
+                                cache: false
+                                source: voice.presentationImage
+                                fillMode: Image.PreserveAspectFit
+                            }
+                            LabelText {
+                                anchors.centerIn: parent
+                                visible: String(voice.presentationImage).length === 0
+                                color: "#ffffff"
+                                text: voice.presentationStage === "paused" ? qsTr("Presentation paused")
+                                    : qsTr("Waiting for the selected window…")
+                            }
+                        }
+                        RowLayout {
+                            visible: voice.canPresentWindow && voice.presentationStage !== "off"
+                            Layout.fillWidth: true
+                            AccentAction {
+                                objectName: "roomPresentationGoLive"
+                                visible: voice.presentationStage === "preview"
+                                enabled: String(voice.presentationImage).length > 0
+                                text: qsTr("Go live")
+                                onClicked: voice.goLivePresentation()
+                            }
+                            Action {
+                                objectName: "roomPresentationPause"
+                                visible: voice.presentationStage === "live"
+                                text: qsTr("Pause")
+                                onClicked: voice.pausePresentation()
+                            }
+                            Action {
+                                objectName: "roomPresentationResume"
+                                visible: voice.presentationStage === "paused"
+                                text: qsTr("Resume")
+                                onClicked: voice.resumePresentation()
+                            }
+                            Action {
+                                objectName: "roomPresentationStop"
+                                text: voice.presentationStage === "preview" ? qsTr("Cancel preview") : qsTr("Stop presenting")
+                                onClicked: voice.stopPresentation()
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+                    }
                     GridLayout {
-                        visible: voice.videoCall && voice.state === "active"
+                        visible: voice.videoCall && voice.state === "active" && voice.presentationStage === "off"
                         Layout.fillWidth: true
                         columns: voice.remoteVideo.length > 1 ? 2 : 1
                         Repeater {

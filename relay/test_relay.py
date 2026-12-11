@@ -479,6 +479,49 @@ class RelayHttpTests(unittest.TestCase):
         self.voice(self.b, "leave", videoCapable=True)
         self.assertEqual(self.voice(observer, videoCapable=True)["state"], "active")
 
+    def test_room_presentation_is_member_only_pause_clears_and_stop_releases(self):
+        frame = base64.b64encode(b"\xff\xd8presentation-frame\xff\xd9").decode("ascii")
+        watcher = str(uuid4())
+        for person in (self.a, self.b, watcher):
+            self.sync(person)
+        caps = {"videoCapable": True, "presentationCapable": True}
+        for person in (self.a, self.b):
+            self.voice(person, "join-group-video", **caps)
+        self.assertTrue(self.voice(self.a, **caps)["presentationSupported"])
+        self.assertEqual(self.voice(self.a, presentation="off", status=400, **caps)["error"],
+                         "Invalid voice request")
+        self.voice(self.a, slides=frame, status=400, **caps)
+        self.voice(self.a, presentation="paused", slides=frame, status=400, **caps)
+        self.assertEqual(self.voice(self.b, **caps)["presentation"], {})
+        self.voice(self.a, presentation="live", slides=frame, **caps)
+        self.assertEqual(self.voice(watcher, **caps)["presentation"], {})
+        self.assertEqual(self.voice(self.b, videoCapable=True)["presentation"], {})
+        received = self.voice(self.b, **caps)["presentation"]
+        self.assertEqual((received["id"], received["state"], received["jpeg"]), (self.a, "live", frame))
+        self.assertNotIn("jpeg", self.voice(self.b, presentation="live", slides=frame, **caps)["presentation"])
+        self.assertEqual(self.voice(self.b, **caps)["presentation"]["id"], self.a)
+        # Native capture may emit no new frame on a static slide; an active heartbeat retains it.
+        self.voice(self.a, presentation="live", slides=frame, **caps)
+        self.now += .4
+        self.voice(self.a, presentation="live", **caps)
+        self.now += .25
+        self.assertTrue(self.voice(self.b, **caps)["presentation"]["hasFrame"])
+        # If heartbeats stop, viewers lose the cached image independently of the call timeout.
+        self.now += 1
+        self.assertNotIn("hasFrame", self.voice(self.b, **caps)["presentation"])
+        self.voice(self.a, presentation="paused", **caps)
+        paused = self.voice(self.b, **caps)["presentation"]
+        self.assertEqual((paused["state"], "jpeg" in paused, "hasFrame" in paused), ("paused", False, False))
+        self.voice(self.a, presentation="live", slides=frame, **caps)
+        self.assertEqual(self.voice(self.b, **caps)["presentation"]["jpeg"], frame)
+        self.voice(self.a, **caps)  # Stop before leaving the call.
+        self.assertEqual(self.voice(self.b, **caps)["presentation"], {})
+        # Another member can now present, and leaving releases their lease.
+        self.voice(self.b, presentation="live", slides=frame, **caps)
+        self.assertEqual(self.voice(self.a, **caps)["presentation"]["id"], self.b)
+        self.voice(self.b, "leave", **caps)
+        self.assertEqual(self.voice(self.a, **caps)["presentation"], {})
+
     def test_group_voice_scoping_mixing_expiry_and_limit(self):
         others = [str(uuid4()) for _ in range(3)]
         for i in (self.a, self.b, *others):

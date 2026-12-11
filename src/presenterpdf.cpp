@@ -26,13 +26,14 @@ bool nativePdfAvailable()
 #endif
 }
 
-PdfPreview renderPdf(const QString &path, int page)
+PdfPreview renderPdf(const QString &path, int page, int width, int height)
 {
 #ifdef NEARLINE_WIN_PDF
     using namespace winrt;
     using namespace Windows::Data::Pdf;
     using namespace Windows::Storage;
     using namespace Windows::Storage::Streams;
+    if (width < 1 || height < 1 || width > 1200 || height > 900) return {{}, {}, QStringLiteral("size")};
     const QFileInfo file(path);
     if (!file.isFile() || !file.isReadable() || file.isSymLink() || file.canonicalFilePath() != file.absoluteFilePath()
         || file.absoluteFilePath().startsWith(QStringLiteral("//")) || file.suffix().compare(QStringLiteral("pdf"), Qt::CaseInsensitive)
@@ -56,8 +57,8 @@ PdfPreview renderPdf(const QString &path, int page)
         if (!qIsFinite(size.Width) || !qIsFinite(size.Height) || size.Width <= 0 || size.Height <= 0)
             return {{}, {}, QStringLiteral("page size")};
         PdfPageRenderOptions options;
-        const auto rendered = QSize(qBound(1, qRound(qMin(1200.0, 900.0 * size.Width / size.Height)), 1200),
-                                    qBound(1, qRound(qMin(900.0, 1200.0 * size.Height / size.Width)), 900));
+        const auto rendered = QSize(qBound(1, qRound(qMin(double(width), double(height) * size.Width / size.Height)), width),
+                                    qBound(1, qRound(qMin(double(height), double(width) * size.Height / size.Width)), height));
         options.DestinationWidth(uint32_t(rendered.width()));
         options.DestinationHeight(uint32_t(rendered.height()));
         InMemoryRandomAccessStream buffer;
@@ -75,7 +76,7 @@ PdfPreview renderPdf(const QString &path, int page)
         source.open(QIODevice::ReadOnly);
         QImageReader imageReader(&source);
         const auto pixels = imageReader.size();
-        if (!pixels.isValid() || pixels.width() > 1200 || pixels.height() > 900)
+        if (!pixels.isValid() || pixels.width() > width || pixels.height() > height)
             return {{}, {}, QStringLiteral("image size")};
         auto image = imageReader.read();
         if (image.isNull()) return {{}, {}, QStringLiteral("image data")};
@@ -86,6 +87,8 @@ PdfPreview renderPdf(const QString &path, int page)
 #else
     Q_UNUSED(path)
     Q_UNUSED(page)
+    Q_UNUSED(width)
+    Q_UNUSED(height)
     return {{}, {}, QStringLiteral("unavailable")};
 #endif
 }

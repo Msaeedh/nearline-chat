@@ -11,6 +11,7 @@
 #include <QScreen>
 #include <QThread>
 #include <QWindow>
+#include <QUuid>
 #include <functional>
 #include <utility>
 
@@ -182,9 +183,17 @@ bool Host::openOutput(const QString &token, int cover)
 
 void Host::stage(const QUrl &file)
 {
-    if (!ready() || busy() || live() || session_.state().audience >= 0 || !file.isLocalFile()) return;
+    if (!canStage() || !file.isLocalFile()) return;
     render(file.toLocalFile(), 0, Session::Action::SelectPreview, true);
 }
+bool Host::stageTransferred(StagedPdf file)
+{
+    if (!canStage() || !file) return false;
+    const auto path = file.path;
+    render(path, 0, Session::Action::SelectPreview, true, std::move(file));
+    return true;
+}
+
 void Host::previewPage(int page)
 {
     if (!ready() || busy() || live() || page < 0 || page >= pageCount()) return;
@@ -216,7 +225,9 @@ void Host::endCovered(int cover)
     frame_ = {};
     preview_ = QUrl();
     file_.clear();
+    sourceLease_ = {};
     title_.clear();
+    deckId_.clear();
     status_.clear();
     updateOutput();
 }
@@ -233,19 +244,25 @@ void Host::closeOutput()
     frame_ = {};
     preview_ = QUrl();
     file_.clear();
+    sourceLease_ = {};
     title_.clear();
+    deckId_.clear();
     status_.clear();
     emit changed();
 }
 
-void Host::render(const QString &file, int page, Session::Action action, bool staging)
+void Host::render(const QString &file, int page, Session::Action action, bool staging, StagedPdf incoming)
 {
     const auto revision = session_.state().revision;
     auto rendered = std::make_shared<PdfPreview>();
-    auto *worker = QThread::create([file, page, rendered] { *rendered = renderPdf(file, page); });
+    const auto lease = staging ? incoming.directory : sourceLease_.directory;
+    auto *worker = QThread::create([file, page, rendered, lease] {
+        Q_UNUSED(lease)
+        *rendered = renderPdf(file, page);
+    });
     renderThread_ = worker;
     status_ = tr("Preparing private preview…");
-    connect(worker, &QThread::finished, this, [this, revision, file, page, action, staging, rendered] {
+    connect(worker, &QThread::finished, this, [this, revision, file, page, action, staging, rendered, incoming = std::move(incoming)]() mutable {
         renderThread_.clear();
         if (!ready() || revision != session_.state().revision) {
             status_.clear();
@@ -273,7 +290,9 @@ void Host::render(const QString &file, int page, Session::Action action, bool st
         }
         if (staging) {
             file_ = file;
-            title_ = QFileInfo(file).fileName();
+            title_ = incoming ? incoming.title : QFileInfo(file).fileName();
+            sourceLease_ = std::move(incoming);
+            deckId_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
         }
         frame_ = rendered->image;
         preview_ = QUrl(QStringLiteral("data:image/jpeg;base64,") + QString::fromLatin1(thumb.toBase64()));
@@ -284,6 +303,37 @@ void Host::render(const QString &file, int page, Session::Action action, bool st
     worker->start();
     emit changed();
 }
+bool Host::requestThumbnail(const QString &deck, int page, std::function<void(QUrl)> done)
+{
+    if (!ready() || busy() || thumbnailThread_ || deck.isEmpty() || deck != deckId_
+        || page < 0 || page >= pageCount() || !done) return false;
+    const auto path = file_;
+    const auto lease = sourceLease_.directory;
+    auto rendered = std::make_shared<PdfPreview>();
+    auto *worker = QThread::create([path, lease, page, rendered] {
+        Q_UNUSED(lease)
+        *rendered = renderPdf(path, page, 192, 144);
+    });
+    thumbnailThread_ = worker;
+    connect(worker, &QThread::finished, this, [this, deck, rendered, done = std::move(done)] {
+        thumbnailThread_.clear();
+        if (!ready() || deck != deckId_ || rendered->pages != pageCount() || rendered->image.isNull()) {
+            done({});
+            return;
+        }
+        QByteArray thumb;
+        QBuffer buffer(&thumb);
+        if (!buffer.open(QIODevice::WriteOnly) || !rendered->image.save(&buffer, "JPEG", 80) || thumb.size() > 24 * 1024) {
+            done({});
+            return;
+        }
+        done(QUrl(QStringLiteral("data:image/jpeg;base64,") + QString::fromLatin1(thumb.toBase64())));
+    });
+    connect(worker, &QThread::finished, worker, &QThread::deleteLater);
+    worker->start();
+    return true;
+}
+
 void Host::updateOutput()
 {
     if (output_)
