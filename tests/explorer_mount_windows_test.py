@@ -15,13 +15,16 @@ ROWS = {"": [VOLUME], "Internal storage": [ENTRY]}
 FILES = {"Internal storage/Probe.bin": CONTENTS}
 
 
-def serve(process, errors, lifecycle, writable, files):
+def serve(process, errors, lifecycle, writable, files, failed_write, discarded):
     pending = {}
     try:
         for line in process.stdout:
             request = json.loads(line)
             if request == {"event": "mount-ready"}:
                 lifecycle.set()
+                continue
+            if request == {"event": "write-failed"}:
+                failed_write.set()
                 continue
             action, path = request["action"], request["path"]
             response = {"ok": False}
@@ -67,10 +70,13 @@ def serve(process, errors, lifecycle, writable, files):
                 elif action == "explorer-sync":
                     response = dict(ok=True)
                 elif action == "explorer-finish":
-                    files[path] = bytes(pending.pop(path))
-                    response = dict(ok=True)
+                    # Refuse the last step after accepting the writes and sync.
+                    if path != "Internal storage/Rejected.bin":
+                        files[path] = bytes(pending.pop(path))
+                        response = dict(ok=True)
                 elif action == "explorer-abort":
                     pending.pop(path)
+                    discarded.add(path)
                     response = dict(ok=True)
             process.stdin.write((json.dumps(response) + "\n").encode())
             process.stdin.flush()
@@ -88,7 +94,11 @@ def run_case(writable):
     errors = []
     files = FILES.copy()
     lifecycle = threading.Event()
-    server = threading.Thread(target=serve, args=(process, errors, lifecycle, writable, files), daemon=True)
+    failed_write = threading.Event()
+    discarded = set()
+    server = threading.Thread(target=serve,
+                              args=(process, errors, lifecycle, writable, files, failed_write, discarded),
+                              daemon=True)
     server.start()
     try:
         for _ in range(150):
@@ -117,6 +127,18 @@ def run_case(writable):
             else:
                 raise RuntimeError("Drive did not finish its multi-chunk write")
             assert (probe.parent / new_name).read_bytes() == new_data
+            rejected = "Rejected.bin"
+            rejected_wire = "Internal storage/" + rejected
+            try:
+                (probe.parent / rejected).write_bytes(new_data)
+            except OSError:
+                # The driver may propagate an error, but Nearline must always
+                # receive its own event because Close often cannot surface one.
+                pass
+            if not failed_write.wait(8):
+                raise RuntimeError("The failed finalization did not notify Nearline")
+            if rejected_wire not in discarded or rejected_wire in files or (probe.parent / rejected).exists():
+                raise RuntimeError("The failed copy was not discarded")
             protected = probe
         else:
             protected = probe.parent / "must-not-write.txt"

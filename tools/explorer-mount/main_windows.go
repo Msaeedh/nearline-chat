@@ -21,11 +21,7 @@ type filesystem struct {
 }
 
 func (f *filesystem) Init() {
-	f.p.mu.Lock()
-	defer f.p.mu.Unlock()
-	if err := f.p.out.Encode(map[string]string{"event": "mount-ready"}); err != nil {
-		f.p.close()
-	}
+	_ = f.p.notify("mount-ready")
 }
 
 func (f *filesystem) attributes(e entry) fuse.Stat_t {
@@ -244,6 +240,14 @@ func (f *filesystem) Release(path string, handle uint64) int {
 	result := f.operation(action, p, nil, nil)
 	if action == "explorer-finish" && result != 0 {
 		_ = f.operation("explorer-abort", p, nil, nil)
+	}
+	if f.writeFailed || result != 0 {
+		// WinFsp may not propagate Release's error back to Explorer. Always
+		// relay a user-visible error to the controlling Nearline app as well.
+		_ = f.p.notify("write-failed")
+		if result == 0 {
+			result = -fuse.EIO
+		}
 	}
 	f.writePath = ""
 	return result

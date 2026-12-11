@@ -82,6 +82,7 @@ assert_launch() {
     echo "Starting Android launch check: $scenario"
     timeout 35 "$adb" -s "$device" shell am start -W -n "$package/$package.NearlineActivity"
     local ready=false crashes runtime_log activities pid
+    local tls_ready=false main_window=false live_pid=false foreground=false observation='not yet available'
     # ARM translation and first-run initialization can be slow on a busy runner.
     # Require the exact TLS marker, a live process, resumed Activity, and no crash;
     # wait for readiness rather than assuming an eight-second disk/CPU budget.
@@ -91,6 +92,7 @@ assert_launch() {
         # Retry an unavailable observation without counting it as a pass.
         if ! crashes="$(timeout 8 "$adb" -s "$device" logcat -d -b crash)" ||
            ! runtime_log="$(timeout 8 "$adb" -s "$device" logcat -d -b main)"; then
+            observation="ADB log read unavailable on attempt $attempt"
             echo "ADB temporarily unavailable during $scenario (attempt $attempt)." >&2
             sleep 2
             continue
@@ -103,20 +105,22 @@ assert_launch() {
             echo 'The installed app reported an unusable TLS backend or identity.' >&2
             exit 1
         fi
-        if grep -Fq 'Nearline secure transport ready' <<< "$runtime_log" &&
-            grep -Fq 'Nearline main window created' <<< "$runtime_log" &&
-            pid="$(timeout 8 "$adb" -s "$device" shell pidof "$package")" &&
-            grep -Eq '[0-9]+' <<< "$pid" &&
-            activities="$(timeout 8 "$adb" -s "$device" shell dumpsys activity activities)"; then
-            if grep -Ei '(topResumedActivity|mResumedActivity).*com\.saeed\.nearlinechat' <<< "$activities"; then
-                ready=true
-                break
-            fi
+        tls_ready=false; main_window=false; live_pid=false; foreground=false
+        if grep -Fq 'Nearline secure transport ready' <<< "$runtime_log"; then tls_ready=true; fi
+        if grep -Fq 'Nearline main window created' <<< "$runtime_log"; then main_window=true; fi
+        if pid="$(timeout 8 "$adb" -s "$device" shell pidof "$package")" &&
+           grep -Eq '[0-9]+' <<< "$pid"; then live_pid=true; fi
+        if activities="$(timeout 8 "$adb" -s "$device" shell dumpsys activity activities)" &&
+           grep -Ei '(topResumedActivity|mResumedActivity).*com\.saeed\.nearlinechat' <<< "$activities"; then foreground=true; fi
+        observation="attempt=$attempt TLS=$tls_ready window=$main_window PID=$live_pid foreground=$foreground"
+        if [[ "$tls_ready $main_window $live_pid $foreground" == "true true true true" ]]; then
+            ready=true
+            break
         fi
         sleep 2
     done
     if [[ "$ready" != true ]]; then
-        echo "The installed app did not remain resumed with a ready TLS backend in $scenario." >&2
+        echo "The installed app did not remain resumed with a ready TLS backend in $scenario ($observation)." >&2
         exit 1
     fi
     echo 'The installed ARM64 APK opened and initialized secure transport on Android API 35.'

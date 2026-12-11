@@ -65,6 +65,27 @@ func newPipe(in io.Reader, out io.Writer, timeout time.Duration) *pipe {
 
 func (p *pipe) close() { p.once.Do(func() { close(p.stop) }) }
 
+func (p *pipe) notify(event string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	sent := make(chan error, 1)
+	go func() { sent <- p.out.Encode(map[string]string{"event": event}) }()
+	timer := time.NewTimer(p.timeout)
+	defer timer.Stop()
+	select {
+	case err := <-sent:
+		if err != nil {
+			p.close()
+		}
+		return err
+	case <-timer.C:
+		p.close()
+		return errors.New("parent did not accept the event before the deadline")
+	case <-p.stop:
+		return io.ErrClosedPipe
+	}
+}
+
 func (p *pipe) call(q request) (reply, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

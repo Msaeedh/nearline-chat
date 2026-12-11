@@ -1408,6 +1408,11 @@ void DeviceCompanion::explorerWorkerRequest() {
             setState("storageBrowsing", tr("Phone drive %1 is available in This PC (test build).").arg(explorerDrive_));
             continue;
         }
+        if (object.size() == 1 && object.value("event") == "write-failed"
+                && explorerMounted_ && !storageBusy()) {
+            setState("storageBrowsing", tr("Copy failed: the phone did not confirm the new file. Check the destination before retrying."));
+            continue;
+        }
         if (nearline::explorer::decode(object).kind == nearline::explorer::Request::Kind::Invalid) { stop(); return; }
         auto args = object;
         const auto action = args.take("action").toString();
