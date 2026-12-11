@@ -1,4 +1,4 @@
-name: Test-only: Nearline Explorer storage protocol
+name: "Test-only: Nearline Explorer storage protocol"
 
 on:
   push:
