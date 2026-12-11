@@ -1,5 +1,6 @@
 #include "diagnostics.h"
 #include "devicecompanion.h"
+#include "explorerstorageprotocol.h"
 #include "linkedfoldercompare.h"
 #include "localpairing.h"
 #include "peerhub.h"
@@ -29,6 +30,10 @@
 #include <cmath>
 #include <algorithm>
 #include <utility>
+#if defined(Q_OS_WIN) && defined(NEARLINE_EXPLORER_EXPERIMENT)
+#define NOMINMAX
+#include <windows.h>
+#endif
 #ifdef Q_OS_ANDROID
 #include <QJniEnvironment>
 #include <QJniObject>
@@ -237,7 +242,10 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
             setState(producing ? "storageSharing" : "storageBrowsing",
                        producing ? tr("Local storage is shared. Stop ends access now.")
                                  : tr("Choose a drive or storage volume. Downloads are saved on this device."));
-            if (!producing) storageRefresh();
+            if (!producing) {
+                if (explorerRequested_) startExplorerWorker();
+                else storageRefresh();
+            }
             return;
         }
         if (caps == Policy::Audio) {
@@ -881,6 +889,7 @@ void DeviceCompanion::tick() {
     if ((state_ == "storageSharing" || state_ == "storageBrowsing") && storageAge_.elapsed() >= 10 * 60 * 1000) {
         stop(); return;
     }
+    if (explorerRequested_ && Win::lockState() != Win::LockState::Unlocked) { stop(); return; }
     if (state_ == "storageBrowsing" && storageBusy() && storageRequestAge_.elapsed() >= 15000) { stop(); return; }
 #ifdef Q_OS_ANDROID
     if (state_ == "storageConsent") {
@@ -1321,6 +1330,105 @@ bool DeviceCompanion::requestStorage(const QString &id) {
     return startSession(id, Policy::Storage);
 }
 
+bool DeviceCompanion::explorerLabAvailable() const {
+#if defined(Q_OS_WIN) && defined(NEARLINE_EXPLORER_EXPERIMENT)
+    const QFileInfo program(QCoreApplication::applicationDirPath() + "/NearlineExplorerLab.exe");
+    return program.isFile() && !program.isSymLink();
+#else
+    return false;
+#endif
+}
+
+bool DeviceCompanion::mountExplorerLab(const QString &id) {
+#if defined(Q_OS_WIN) && defined(NEARLINE_EXPLORER_EXPERIMENT)
+    if (!explorerLabAvailable() || state_ != "idle" || Win::lockState() != Win::LockState::Unlocked) return false;
+    const auto devices = pairing_->devices();
+    const auto phone = std::any_of(devices.cbegin(), devices.cend(), [&id](const QVariant &record) {
+        const auto row = record.toMap();
+        return row.value("device_id").toString() == id && row.value("device_type") == "phone";
+    });
+    if (!phone) return false;
+    const auto drives = GetLogicalDrives();
+    if (!drives) return false;
+    explorerDrive_.clear();
+    for (int i = 25; i >= 3; --i) {
+        if (!(drives & (1ul << i))) {
+            explorerDrive_ = QString(QChar(char16_t('A' + i))) + u':';
+            break;
+        }
+    }
+    if (explorerDrive_.isEmpty()) {
+        setState("idle", tr("There is no unused Windows drive letter for the phone."));
+        return false;
+    }
+    explorerRequested_ = true;
+    if (requestStorage(id)) return true;
+    stopExplorerWorker();
+#endif
+    Q_UNUSED(id);
+    return false;
+}
+
+void DeviceCompanion::startExplorerWorker() {
+#if defined(Q_OS_WIN) && defined(NEARLINE_EXPLORER_EXPERIMENT)
+    if (!explorerRequested_ || explorerWorker_ || !androidTarget_) { stop(); return; }
+    auto *worker = new QProcess(this);
+    explorerWorker_ = worker;
+    worker->setWorkingDirectory(QCoreApplication::applicationDirPath());
+    worker->setProgram(QCoreApplication::applicationDirPath() + "/NearlineExplorerLab.exe");
+    worker->setArguments({explorerDrive_});
+    worker->setStandardErrorFile(QProcess::nullDevice());
+    connect(worker, &QProcess::readyReadStandardOutput, this, &DeviceCompanion::explorerWorkerRequest);
+    connect(worker, &QProcess::errorOccurred, this, [this, worker](QProcess::ProcessError) {
+        if (worker != explorerWorker_) return;
+        stop();
+        if (state_ == "idle") setState("idle", tr("Could not start the Explorer lab. Check the WinFsp installation."));
+    });
+    connect(worker, &QProcess::finished, this, [this, worker](int, QProcess::ExitStatus) {
+        if (worker != explorerWorker_) return;
+        const auto wasMounted = explorerMounted_;
+        stop();
+        if (state_ == "idle") setState("idle", wasMounted ? tr("Closed the phone drive.")
+            : tr("Could not mount the phone drive. Use the test Android build and check WinFsp."));
+    });
+    setState("storageBrowsing", tr("Opening the experimental read-only Explorer drive…"));
+    worker->start();
+#endif
+}
+
+void DeviceCompanion::explorerWorkerRequest() {
+    if (!explorerWorker_ || state_ != "storageBrowsing" || !explorerRequested_) return;
+    if (explorerWorker_->bytesAvailable() > 32768) { stop(); return; }
+    while (explorerWorker_ && explorerWorker_->canReadLine()) {
+        const auto line = explorerWorker_->readLine(32768);
+        const auto object = QJsonDocument::fromJson(line).object();
+        if (object.size() == 1 && object.value("event") == "mount-ready"
+                && !explorerMounted_ && !storageBusy()) {
+            explorerMounted_ = true;
+            setState("storageBrowsing", tr("Phone drive %1 is available in This PC (read-only lab).").arg(explorerDrive_));
+            continue;
+        }
+        if (nearline::explorer::decode(object).kind == nearline::explorer::Request::Kind::Invalid) { stop(); return; }
+        auto args = object;
+        const auto action = args.take("action").toString();
+        if (!sendStorage(action, args)) { stop(); return; }
+    }
+}
+
+void DeviceCompanion::stopExplorerWorker() {
+    explorerRequested_ = explorerMounted_ = false;
+    explorerDrive_.clear();
+    if (auto *worker = std::exchange(explorerWorker_, nullptr)) {
+        disconnect(worker, nullptr, this, nullptr);
+        worker->closeWriteChannel();
+        if (worker->state() != QProcess::NotRunning) {
+            worker->kill();
+            worker->waitForFinished(1000);
+        }
+        worker->deleteLater();
+    }
+}
+
 void DeviceCompanion::beginStorageHost(qint64 android) {
     if (!requestedStorage() || state_ == "storageOpening") return;
     setState("storageOpening", tr("Opening local storage…"));
@@ -1557,6 +1665,13 @@ void DeviceCompanion::receiveStorage(const QJsonObject &response) {
     if (state_ != "storageBrowsing" || storageAction_.isEmpty()) { stop(); return; }
     const auto action = storageAction_;
     storageAction_.clear();
+    if (action.startsWith("explorer-")) {
+        const auto bytes = QJsonDocument(response).toJson(QJsonDocument::Compact) + '\n';
+        if (!explorerWorker_ || bytes.size() > 64 * 1024 || explorerWorker_->bytesToWrite() != 0
+                || explorerWorker_->write(bytes) != bytes.size()) { stop(); return; }
+        emit changed();
+        return;
+    }
     if (!response.value("ok").toBool()) {
         const bool streaming = action == "read" || action == "write" || action == "write-close";
         storageUpload_.reset(); storageDownload_.reset();
@@ -1628,6 +1743,7 @@ void DeviceCompanion::receiveStorage(const QJsonObject &response) {
 }
 
 void DeviceCompanion::resetStorage() {
+    stopExplorerWorker();
     ++storageEpoch_;
     clearStorageComparison();
     storageListingPartial_ = storageListingReady_ = false;

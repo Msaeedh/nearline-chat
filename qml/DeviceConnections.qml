@@ -57,6 +57,7 @@ Item {
         {id:"pointer", tag:"PAD", title:qsTr("Phone touchpad"), detail:qsTr("Use this phone as a mouse for your PC."), tone:"#b695d8", shown: android && targetPc},
         {id:"display", tag:"EXT", title:qsTr("Extended display"), detail:qsTr("View one approved extra display from your PC."), tone:"#83a8dc", shown: android && targetPc},
         {id:"storage", tag:"FILE", title:qsTr("Device storage"), detail:qsTr("Browse and manage storage the other device allows."), tone:"#68b6a5"},
+        {id:"explorerLab", tag:"LAB", title:qsTr("Phone drive in File Explorer"), detail:qsTr("Temporary read-only test. Requires the test app on both devices and WinFsp on Windows."), tone:"#68b6a5", shown: windows && !!device && device.device_type === "phone" && bridge.explorerLabAvailable === true},
         {id:"audio", tag:"AUDIO", title:qsTr("Playback audio"), detail:qsTr("Listen to audio from the other device."), tone:"#d19875"},
         {id:"systemMic", tag:"MIC", title:qsTr("Phone microphone"), detail:qsTr("Send your live microphone to the paired PC’s selected VB-CABLE. Stops when you leave."), tone:"#d19875", shown: android && targetPc},
         {id:"shutdown", tag:"POWER", title:qsTr("Shut down PC"), detail:qsTr("Ask Windows to shut down without forcing apps closed."), tone:"#c88789", shown: android && targetPc},
@@ -118,6 +119,7 @@ Item {
         case "pointer": sent = bridge.startTouchpad(selectedId); break
         case "display": sent = bridge.requestExtendedDisplay(selectedId); break
         case "storage": sent = bridge.requestStorage(selectedId); break
+        case "explorerLab": sent = bridge.mountExplorerLab(selectedId); break
         case "audio": sent = bridge.requestAudio(selectedId); break
         case "systemMic": sent = bridge.requestSystemMic(selectedId); break
         case "lock": sent = bridge.requestLock(selectedId); break
@@ -608,7 +610,7 @@ Item {
             LinkedStorageBrowser {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                visible: devicePanel.bridge.state === "storageBrowsing"
+                visible: devicePanel.bridge.state === "storageBrowsing" && devicePanel.toolId !== "explorerLab"
                 app: devicePanel.app
                 bridge: devicePanel.bridge
             }

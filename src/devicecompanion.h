@@ -11,6 +11,7 @@
 #include <QThread>
 #include <QTemporaryFile>
 #include <QFile>
+#include <QProcess>
 #include <QUrl>
 #include "linkedstoragehost.h"
 #include "playbackcapture_windows.h"
@@ -30,6 +31,7 @@ class DeviceCompanion final : public QObject {
     Q_PROPERTY(QString message READ message NOTIFY changed)
     Q_PROPERTY(QVariantList devices READ devices NOTIFY changed)
     Q_PROPERTY(bool requestedStorage READ requestedStorage NOTIFY changed)
+    Q_PROPERTY(bool explorerLabAvailable READ explorerLabAvailable CONSTANT)
     Q_PROPERTY(QVariantList storageRows READ storageRows NOTIFY changed)
     Q_PROPERTY(QString storageLocation READ storageLocation NOTIFY changed)
     Q_PROPERTY(bool storageBusy READ storageBusy NOTIFY changed)
@@ -62,6 +64,8 @@ public:
     bool storageBusy() const { return !storageAction_.isEmpty(); }
     bool storageCanGoBack() const { return storageCanGoBack_; }
     Q_INVOKABLE bool requestStorage(const QString &id);
+    bool explorerLabAvailable() const;
+    Q_INVOKABLE bool mountExplorerLab(const QString &id);
     bool storageVolumeList() const { return storageVolumeList_; }
     Q_INVOKABLE void storageRefresh();
     Q_INVOKABLE void storageEnter(const QString &name);
@@ -147,6 +151,9 @@ private:
     void tick();
     void audioTick();
     void beginStorageHost(qint64 android = 0);
+    void startExplorerWorker();
+    void explorerWorkerRequest();
+    void stopExplorerWorker();
     void serveStorage(const QJsonObject &request);
     void receiveStorage(const QJsonObject &response);
     bool sendStorage(const QString &action, const QJsonObject &args = {});
@@ -195,6 +202,9 @@ private:
     quint64 systemMicConsentEpoch_ = 0;
     bool systemMicPermissionGranted_ = false;
     QString systemMicPendingPeer_;
+    bool explorerRequested_ = false, explorerMounted_ = false;
+    QString explorerDrive_;
+    QProcess *explorerWorker_ = nullptr;
     QThread storageThread_;
     QObject *storageWorker_ = nullptr;
     std::shared_ptr<LinkedStorageHost> storageHost_;

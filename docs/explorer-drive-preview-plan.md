@@ -1,7 +1,8 @@
 # Nearline phone drive in Windows File Explorer
 
-This branch is for protocol tests only. It does not expose a drive, install a
-driver, or change any released app.
+This branch is for tests only. The optional Windows lab can mount a
+read-only drive with an independently installed WinFsp runtime. No public release,
+automatic driver installation, write access, or on-device validation is implied.
 
 ## What this branch implements
 
@@ -25,6 +26,22 @@ disconnected storage, absent scope, and unsupported operations. A directory can
 change between pages. The adapter will need to report that sensibly rather than
 promise a persistent snapshot. Windows DOS-reserved or case-colliding names
 must be skipped or mapped without aliasing the wrong file.
+
+## Testing the Explorer lab
+
+1. Use both Windows and Android packages from the test-only GitHub Actions run.
+   Use [the official WinFsp runtime](https://winfsp.dev/rel/) on a test PC; it is
+   not bundled. Do not change any Windows security policy.
+2. Pair the two test devices and grant the Windows PC storage access on Android.
+   On Windows, open **Device Connections**, select the phone, and choose
+   **Phone drive in File Explorer**. Keep the Device Connections workspace
+   open until done. The selected temporary drive letter is shown after mounting.
+3. Browse a folder in **This PC**, copy a file to a normal Windows folder, and
+   close the workspace to disconnect. Then test Wi-Fi loss and lock/revocation.
+   Do not expect copy-to-phone or other writes in the test mount.
+4. The automated Windows lab uses synthetic data to exercise the actual drive
+   and confirms it vanishes after the parent process closes the pipe. It does
+   not verify a real paired Android phone.
 
 ## Target implementation
 

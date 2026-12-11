@@ -54,7 +54,7 @@ target_link_libraries(NearlineChat PRIVATE nearline-network nearline-quirc Qt6::
     Qt6::Multimedia Qt6::QuickDialogs2)
 target_compile_definitions(NearlineChat PRIVATE NEARLINE_APP_VERSION="${PROJECT_VERSION}")
 option(NEARLINE_EXPLORER_EXPERIMENT "Enable the test-only phone storage protocol" OFF)
-if(ANDROID AND NEARLINE_EXPLORER_EXPERIMENT)
+if((ANDROID OR WIN32) AND NEARLINE_EXPLORER_EXPERIMENT)
     target_compile_definitions(NearlineChat PRIVATE NEARLINE_EXPLORER_EXPERIMENT)
 endif()
 set_target_properties(NearlineChat PROPERTIES WIN32_EXECUTABLE ON MACOSX_BUNDLE ON)

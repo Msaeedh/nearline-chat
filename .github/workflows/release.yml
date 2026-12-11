@@ -34,6 +34,29 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Compile the Windows Explorer lab worker
+        shell: pwsh
+        working-directory: tools/explorer-mount
+        env:
+          CGO_ENABLED: '0'
+          GOARCH: amd64
+        run: |
+          go version
+          go build -mod=readonly -trimpath -o "$env:RUNNER_TEMP/NearlineExplorerLab.exe" .
+          if ($LASTEXITCODE) { throw 'Explorer worker build failed' }
+      - name: Test a real drive backed by a synthetic parent on this disposable runner
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $msi = Join-Path $env:RUNNER_TEMP 'winfsp-2.2.26323.msi'
+          Invoke-WebRequest -Uri 'https://github.com/winfsp/winfsp/releases/download/v2.2/winfsp-2.2.26323.msi' -OutFile $msi
+          $sha = (Get-FileHash $msi -Algorithm SHA256).Hash
+          if ($sha -ne '36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19') { throw 'WinFsp checksum mismatch' }
+          if ((Get-AuthenticodeSignature $msi).Status -ne 'Valid') { throw 'WinFsp installer signature is not valid' }
+          $process = Start-Process msiexec.exe -ArgumentList @('/i', ('"' + $msi + '"'), '/qn', '/norestart') -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "WinFsp installer exit $($process.ExitCode)" }
+          py -3 tests/explorer_mount_windows_test.py "$env:RUNNER_TEMP/NearlineExplorerLab.exe"
+          if ($LASTEXITCODE) { throw 'Windows Explorer mount failed' }
       - name: Install Qt for MSVC 2022 x64
         uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
         with:
@@ -48,6 +71,7 @@ jobs:
         shell: pwsh
         env:
           PACKAGE_VERSION: ${{ needs.version.outputs.label }}
+          NEARLINE_EXPLORER_EXPERIMENT: "ON"
         run: ./packaging/WindowsPortable.ps1 -Version $env:PACKAGE_VERSION
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

@@ -25,7 +25,8 @@ $opensslCommand = Join-Path $sslBin 'openssl.exe'
 $accountTestOptions = @()
 if (Test-Path $opensslCommand) { $accountTestOptions += "-DNEARLINE_OPENSSL_COMMAND=$opensslCommand" }
 $configureTests = if ($SkipRegressionChecks) { 'OFF' } else { 'ON' }
-& cmake -S $root -B $build -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_PREFIX_PATH=$qt" "-DOPENSSL_ROOT_DIR=$ssl" -DOPENSSL_USE_STATIC_LIBS=OFF "-DBUILD_TESTING=$configureTests" @accountTestOptions
+$explorerExperiment = if ($env:NEARLINE_EXPLORER_EXPERIMENT -eq 'ON') { 'ON' } else { 'OFF' }
+& cmake -S $root -B $build -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_PREFIX_PATH=$qt" "-DOPENSSL_ROOT_DIR=$ssl" -DOPENSSL_USE_STATIC_LIBS=OFF "-DBUILD_TESTING=$configureTests" "-DNEARLINE_EXPLORER_EXPERIMENT=$explorerExperiment" @accountTestOptions
 if ($LASTEXITCODE) { throw 'Configure failed' }
 # Build the app and every configured test target, so additions are never omitted.
 & cmake --build $build --config Release --parallel
@@ -50,6 +51,14 @@ if ($binaries.Count -ne 1) { throw "Expected one NearlineChat.exe, found $($bina
 New-Item -ItemType Directory -Force -Path $stage, $OutputDirectory | Out-Null
 $exe = Join-Path $stage 'NearlineChat.exe'
 Copy-Item $binaries[0].FullName $exe
+if ($explorerExperiment -eq 'ON') {
+    $lab = Join-Path $env:RUNNER_TEMP 'NearlineExplorerLab.exe'
+    if (-not (Test-Path $lab -PathType Leaf)) { throw 'Build the Explorer lab worker before packaging this test.' }
+    Copy-Item $lab $stage
+    $notice = Join-Path ((& go env GOMODCACHE).Trim()) 'github.com/winfsp/cgofuse@v1.6.0/LICENSE.txt'
+    if (-not (Test-Path $notice -PathType Leaf)) { throw 'WinFsp wrapper notice was not found.' }
+    Copy-Item $notice (Join-Path $stage 'CGOFuse-License.txt')
+}
 if ($Version -match '^v(\d+\.\d+\.\d+)$') {
     $expectedVersion = $Matches[1]
     $actualVersion = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($exe).ProductVersion
