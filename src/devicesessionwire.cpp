@@ -1,6 +1,7 @@
 #include "devicesessionwire.h"
 #include "localpairing.h"
 #include "peerhub.h"
+#include "systemmicformat.h"
 
 #include <QJsonDocument>
 #include <QSslSocket>
@@ -93,6 +94,7 @@ bool DeviceSessionWire::validCaps(quint32 c) {
         && (!(c & SessionPolicy::Lock) || c == SessionPolicy::Lock)
         && (!(c & SessionPolicy::ExtendedDisplay) || c == SessionPolicy::ExtendedDisplay)
         && (!(c & SessionPolicy::Shutdown) || c == SessionPolicy::Shutdown)
+        && (!(c & SessionPolicy::SystemMic) || c == SessionPolicy::SystemMic)
         && (!(c & SessionPolicy::Control) || (c & SessionPolicy::Screen))
         && (!(c & SessionPolicy::Clipboard) || (c & SessionPolicy::Control));
 }
@@ -208,7 +210,9 @@ void DeviceSessionWire::onReadable() {
         }
         const char kind = pending_.at(4);
         const auto size = qFromBigEndian<quint32>(reinterpret_cast<const uchar *>(pending_.constData()));
-        if (!size || (kind != 'C' && kind != 'F' && kind != 'A') || (kind == 'C' && size > maxControl)
+        if (!size || (kind != 'C' && kind != 'F' && kind != 'A' && kind != 'M') || (kind == 'C' && size > maxControl)
+                || (kind == 'M' && (!incoming_ || phase_ != Active || granted_ != SessionPolicy::SystemMic
+                                      || size != NearlineSystemMic::PacketBytes))
                 || (kind == 'A' && (incoming_ || phase_ != Active || granted_ != SessionPolicy::Audio || size > 16389))
                 || size > maxMedia
                 || (kind == 'F' && (incoming_ || phase_ != Active || !(granted_ & (SessionPolicy::Screen | SessionPolicy::ExtendedDisplay))))) {
@@ -229,6 +233,17 @@ void DeviceSessionWire::onReadable() {
 
 bool DeviceSessionWire::consume(char kind, const QByteArray &payload) {
     if (!samePeer()) return false;
+    if (kind == 'M') {
+        if (!incoming_ || phase_ != Active || granted_ != SessionPolicy::SystemMic
+            || !NearlineSystemMic::validPacket(payload)) return false;
+        if (!micRate_.isValid() || micRate_.elapsed() >= 1000) {
+            micRate_.restart();
+            micFramesPerSecond_ = 0;
+        }
+        if (++micFramesPerSecond_ > NearlineSystemMic::PacketsPerSecondLimit) return false;
+        emit systemMicReceived(payload);
+        return true;
+    }
     if (kind == 'A') {
         if (incoming_ || phase_ != Active || granted_ != SessionPolicy::Audio || payload.size() <= 5) return false;
         const int channels = quint8(payload.at(4));
@@ -254,7 +269,7 @@ bool DeviceSessionWire::consume(char kind, const QByteArray &payload) {
         case Failure::RemoteUnavailable: case Failure::Busy: case Failure::Declined: case Failure::Backgrounded:
         case Failure::Protocol: case Failure::CapabilityUnavailable: case Failure::LockPermission:
         case Failure::NoExtendedDisplay: case Failure::PermissionNotConfigured: case Failure::PermissionDisabled:
-        case Failure::PlatformPermission: case Failure::DisplaySelectionRequired:
+        case Failure::PlatformPermission: case Failure::DisplaySelectionRequired: case Failure::SystemMicOutputRequired:
             finish(reason);
             return true;
         default: return false;
@@ -408,6 +423,12 @@ bool DeviceSessionWire::sendPlayback(const QByteArray &pcm, int rate, int channe
     return sendRecord('A', payload);
 }
 
+bool DeviceSessionWire::sendSystemMic(const QByteArray &pcm) {
+    return phase_ == Active && !incoming_ && granted_ == SessionPolicy::SystemMic && socket_
+        && socket_->bytesToWrite() <= NearlineSystemMic::QueueLimitBytes
+        && NearlineSystemMic::validPacket(pcm) && sendRecord('M', pcm);
+}
+
 bool DeviceSessionWire::sendFrame(const QByteArray &jpeg) {
     return phase_ == Active && incoming_ && (granted_ & (SessionPolicy::Screen | SessionPolicy::ExtendedDisplay)) && sendRecord('F', jpeg);
 }
@@ -456,6 +477,8 @@ void DeviceSessionWire::finish(Failure failure, bool graceful) {
     offered_ = granted_ = 0;
     sessionAge_.invalidate();
     inputRate_.invalidate();
+    micRate_.invalidate();
+    micFramesPerSecond_ = 0;
     inputsPerSecond_ = 0;
     watchdog_.stop();
     if (requestedProbe) emit lockProbeFinished();

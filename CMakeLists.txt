@@ -48,14 +48,15 @@ qt_add_executable(NearlineChat MANUAL_FINALIZATION src/main.cpp src/preferences.
     src/devicehost.cpp src/devicehost.h src/thirdparty/qrcodegen/qrcodegen.cpp
     src/presenterhost.cpp src/presenterhost.h src/presenterpdf.cpp src/presenterpdf.h src/presentersession.h
     src/presenterlink.cpp src/presenterlink.h src/presenterstaging.cpp src/presenterstaging.h
-    src/windowsdriversetup.cpp src/windowsdriversetup.h)
+    src/windowsdriversetup.cpp src/windowsdriversetup.h
+    src/systemmicwindows.cpp src/systemmicwindows.h src/systemmicformat.h)
 target_link_libraries(NearlineChat PRIVATE nearline-network nearline-quirc Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2
     Qt6::Multimedia Qt6::QuickDialogs2)
 target_compile_definitions(NearlineChat PRIVATE NEARLINE_APP_VERSION="${PROJECT_VERSION}")
 set_target_properties(NearlineChat PROPERTIES WIN32_EXECUTABLE ON MACOSX_BUNDLE ON)
 if(WIN32)
     find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets)
-    target_link_libraries(NearlineChat PRIVATE Qt6::Widgets User32 Gdi32 Wtsapi32 Ole32 Advapi32 Shell32 Uuid Wintrust)
+    target_link_libraries(NearlineChat PRIVATE Qt6::Widgets User32 Gdi32 Wtsapi32 Ole32 Advapi32 Shell32 Uuid Wintrust Cfgmgr32)
     if(MSVC)
         target_link_libraries(NearlineChat PRIVATE WindowsApp)
     endif()
@@ -165,6 +166,10 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
     add_executable(NearlineDeviceSessionPolicyTest release-dev/device_session_policy_test.cpp)
     add_test(NAME nearline-device-session-policy COMMAND NearlineDeviceSessionPolicyTest)
+    add_executable(NearlineSystemMicFormatTest tests/systemmicformat_test.cpp)
+    target_include_directories(NearlineSystemMicFormatTest PRIVATE src)
+    target_link_libraries(NearlineSystemMicFormatTest PRIVATE Qt6::Core)
+    add_test(NAME nearline-system-mic-format COMMAND NearlineSystemMicFormatTest)
     add_executable(NearlineTrustedDeviceAccessTest tests/trusteddeviceaccess_test.cpp)
     target_link_libraries(NearlineTrustedDeviceAccessTest PRIVATE Qt6::Core)
     add_test(NAME nearline-trusted-device-access COMMAND NearlineTrustedDeviceAccessTest)

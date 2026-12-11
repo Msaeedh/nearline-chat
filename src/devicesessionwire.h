@@ -27,7 +27,7 @@ public:
         TimedOut = 1326, Declined = 1327, Backgrounded = 1328, Protocol = 1329, Tls = 1330,
         Send = 1331, CapabilityUnavailable = 1332, LockPermission = 1333, NoExtendedDisplay = 1334,
         PairingRemoved = 1335, PermissionNotConfigured = 1341, PermissionDisabled = 1342,
-        PlatformPermission = 1343, DisplaySelectionRequired = 1344
+        PlatformPermission = 1343, DisplaySelectionRequired = 1344, SystemMicOutputRequired = 1352
     };
     explicit DeviceSessionWire(LocalPairing *pairing, PeerHub *hub, bool incomingEndpoint = false, QObject *parent = nullptr);
     ~DeviceSessionWire() override;
@@ -53,6 +53,7 @@ public:
     bool sendStorageReply(const QJsonObject &reply);
     bool sendClipboardText(const QString &text);
     bool sendPlayback(const QByteArray &pcm, int rate, int channels);
+    bool sendSystemMic(const QByteArray &pcm);
     bool sendFrame(const QByteArray &jpeg);
     void stop();
 signals:
@@ -63,6 +64,7 @@ signals:
     void storageReplyReceived(const QJsonObject &reply);
     void clipboardTextReceived(const QString &text);
     void playbackReceived(const QByteArray &pcm, int rate, int channels);
+    void systemMicReceived(const QByteArray &pcm);
     void frameReceived(const QByteArray &jpeg);
     void wakeSetupReceived(const QJsonObject &endpoint);
     void lockResultReceived(bool confirmed);
@@ -98,6 +100,8 @@ private:
     QTimer watchdog_;
     QByteArray pending_, peerPin_, ownPin_;
     QString peerId_;
+    QElapsedTimer micRate_;
+    int micFramesPerSecond_ = 0;
     std::unique_ptr<Policy> policy_;
     Policy::Identity identity_{};
     QElapsedTimer inputRate_;

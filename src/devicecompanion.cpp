@@ -4,6 +4,10 @@
 #include "localpairing.h"
 #include "peerhub.h"
 #include "trusteddeviceaccess.h"
+#include "microphoneaccess.h"
+#include "systemmicformat.h"
+#include "systemmicwindows.h"
+#include <QDesktopServices>
 
 #include <QBuffer>
 #include <QDir>
@@ -24,6 +28,7 @@
 #include <QUrl>
 #include <cmath>
 #include <algorithm>
+#include <utility>
 #ifdef Q_OS_ANDROID
 #include <QJniEnvironment>
 #include <QJniObject>
@@ -73,6 +78,7 @@ QString sessionFailureText(SessionFailure failure) {
     case SessionFailure::PermissionDisabled: text = DeviceCompanion::tr("The other device’s saved permissions don’t allow this tool."); break;
     case SessionFailure::PlatformPermission: text = DeviceCompanion::tr("The operating system did not grant the required access on the other device."); break;
     case SessionFailure::DisplaySelectionRequired: text = DeviceCompanion::tr("Choose an extended display in the PC’s saved access settings first."); break;
+    case SessionFailure::SystemMicOutputRequired: text = DeviceCompanion::tr("Choose a verified VB-CABLE playback output on the PC in this phone’s Device Connections permissions."); break;
     case SessionFailure::PairingRemoved: text = DeviceCompanion::tr("The connection ended because the pairing is no longer valid."); break;
     }
     return withCode(static_cast<DiagnosticCode>(int(failure)), text);
@@ -129,13 +135,23 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
     audioTimer_.setInterval(15);
     connect(&audioTimer_, &QTimer::timeout, this, &DeviceCompanion::audioTick);
     connect(&wire_, &DeviceSessionWire::playbackReceived, this, &DeviceCompanion::playAudio);
+    connect(&wire_, &DeviceSessionWire::systemMicReceived, this, &DeviceCompanion::playSystemMic);
+    connect(&micDevices_, &QMediaDevices::audioOutputsChanged, this, [this] {
+        if (state_ == "systemMicReceiving") {
+            const auto cables = NearlineSystemMic::cablePlaybackDevices();
+            if (std::none_of(cables.cbegin(), cables.cend(), [this](const QAudioDevice &device) {
+                    return device.id() == systemMicEndpoint_;
+                })) stop();
+        }
+        emit systemMicOutputsChanged();
+    });
     connect(&tick_, &QTimer::timeout, this, &DeviceCompanion::tick);
     wantsListener_ = true;
     tick_.start();
 #ifdef Q_OS_ANDROID
     connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
-        if (state != Qt::ApplicationActive && (state_ == "touchpad"
-            || (state_ == "connecting" && requestedPointer()))) stop();
+        if (state != Qt::ApplicationActive && (state_ == "touchpad" || state_ == "systemMicSending"
+            || (state_ == "connecting" && (requestedPointer() || requested_ == Policy::SystemMic)))) stop();
     });
 #endif
     connect(mesh, &PeerHub::peersChanged, this, &DeviceCompanion::changed);
@@ -143,6 +159,7 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
     refreshTrustedAccess();
     connect(&wire_, &DeviceSessionWire::incomingOffer, this, [this](const QString &id, quint32 caps) {
         if (!wantsListener_) { wire_.refuse(SessionFailure::RemoteUnavailable); return; }
+        if (state_ == "systemMicPermission") { wire_.refuse(SessionFailure::Busy); return; }
         if (!supported() || caps == Policy::WakeSetup) {
             wire_.refuse(SessionFailure::CapabilityUnavailable); return;
         }
@@ -181,7 +198,7 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
                 && (!Win::supported() || type != "phone")) {
             wire_.refuse(SessionFailure::CapabilityUnavailable); return;
         }
-        if (caps == Policy::Shutdown && (!Win::supported() || type != "phone")) {
+        if ((caps == Policy::Shutdown || caps == Policy::SystemMic) && (!Win::supported() || type != "phone")) {
             wire_.refuse(SessionFailure::CapabilityUnavailable); return;
         }
         incomingTrustedSession_ = true;
@@ -191,7 +208,10 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
         // Never emit an interactive Nearline offer: the persisted, explicit
         // owner grant is the approval. OS prompts are still started normally.
         state_ = QStringLiteral("offer");
-        if (caps == Policy::Shutdown) {
+        if (caps == Policy::SystemMic) {
+            if (!startSystemMicCable(id)) { wire_.refuse(SessionFailure::SystemMicOutputRequired); return; }
+            if (!wire_.approveLocally(Policy::SystemMic)) wire_.refuse(SessionFailure::CapabilityUnavailable);
+        } else if (caps == Policy::Shutdown) {
             if (!wire_.approveLocally(Policy::Shutdown)) wire_.refuse(SessionFailure::CapabilityUnavailable);
         } else if (caps == Policy::ExtendedDisplay) {
             extendedDisplayOptions_ = Win::extendedDisplays();
@@ -224,6 +244,15 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
             if (producing) audioTimer_.start();
             setState(producing ? "audioSharing" : "audioListening",
                      producing ? tr("Playback audio is shared. Stop ends the session.") : tr("Listening to playback audio. No screen or remote input."));
+            return;
+        }
+        if (caps == Policy::SystemMic) {
+            if (producing) {
+                systemMicLastPacket_.start();
+                setState("systemMicReceiving", tr("Phone microphone is routed only to the selected VB-CABLE. Choose CABLE Output in your Windows app."));
+            } else {
+                startSystemMicCapture();
+            }
             return;
         }
         if (caps == Policy::Shutdown) {
@@ -299,6 +328,7 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
     connect(&wire_, &DeviceSessionWire::sessionStopped, this, [this] {
         resetStorage();
         audioTimer_.stop();
+        resetSystemMic();
         audioCapture_.stop();
         audioOutput_ = nullptr;
         audioSink_.reset();
@@ -469,6 +499,7 @@ void DeviceCompanion::refreshTrustedAccess() {
     for (const auto &key : trustedAccessKeys_ - active) {
         settings.remove(key);
         settings.remove(key + "-display");
+        settings.remove(key + "-system-mic");
     }
     trustedAccessKeys_ = active;
     if (incomingTrustedSession_ && accessKey(requestedDevice_).isEmpty()) stop();
@@ -794,10 +825,19 @@ void DeviceCompanion::chooseAndroidInputApp() {
 #endif
 }
 
-void DeviceCompanion::stop() { wire_.endVoluntarily(); }
+void DeviceCompanion::stop() {
+    if (state_ == "systemMicPermission") {
+        ++systemMicConsentEpoch_;
+        systemMicPermissionGranted_ = false;
+        systemMicPendingPeer_.clear();
+        setState("idle", tr("Microphone connection canceled."));
+    }
+    wire_.endVoluntarily();
+}
 
 void DeviceCompanion::disable() {
     wantsListener_ = false;
+    if (state_ == "systemMicPermission") stop();
     lockProbeWire_.stop();
     lockRecords_.clear();
     wire_.stopListening();
@@ -816,6 +856,23 @@ void DeviceCompanion::tick() {
         emit changed();
     }
     if (!peerHub_->active() && state_ != "idle") { stop(); return; }
+#ifdef Q_OS_ANDROID
+    if (state_ == "systemMicPermission" && systemMicPermissionGranted_
+            && QGuiApplication::applicationState() == Qt::ApplicationActive) {
+        const auto id = std::exchange(systemMicPendingPeer_, QString{});
+        systemMicPermissionGranted_ = false;
+        state_ = QStringLiteral("idle");
+        (void)startSession(id, Policy::SystemMic);
+        return;
+    }
+#endif
+    if (state_ == "systemMicReceiving" && (Win::lockState() != Win::LockState::Unlocked
+            || !systemMicLastPacket_.isValid() || systemMicLastPacket_.elapsed() >= 5000
+            || !audioSink_ || audioSink_->error() != QAudio::NoError)) {
+        if (audioSink_) audioSink_->reset();
+        stop();
+        return;
+    }
     if (requested_ == Policy::Shutdown && shutdownAge_.isValid() && shutdownAge_.elapsed() >= 7000) {
         stop();
         return;
@@ -926,6 +983,7 @@ void DeviceCompanion::tick() {
 }
 
 void DeviceCompanion::audioTick() {
+    if (granted_ == Policy::SystemMic) { tickSystemMic(); return; }
     if (state_ != "audioSharing" || granted_ != Policy::Audio) { stop(); return; }
 #ifdef Q_OS_ANDROID
     if (QJniObject::callStaticMethod<jint>(playback, "state", "(J)I", jlong(audioSession_)) != 2) { stop(); return; }
@@ -973,6 +1031,179 @@ void DeviceCompanion::playAudio(const QByteArray &pcm, int rate, int channels) {
         stop(); return;
     }
     if (audioSink_->bytesFree() >= pcm.size()) (void)audioOutput_->write(pcm);
+}
+
+QVariantList DeviceCompanion::systemMicOutputs() const {
+    QVariantList result;
+    for (const auto &device : NearlineSystemMic::cablePlaybackDevices())
+        result.append(QVariantMap{{"label", device.description()}, {"token", QString::fromUtf8(device.id())}});
+    return result;
+}
+
+QString DeviceCompanion::accessSystemMicOutput(const QString &id) const {
+    const auto key = accessKey(id);
+    return key.isEmpty() ? QString() : QSettings().value(key + "-system-mic").toString();
+}
+
+bool DeviceCompanion::setAccessSystemMicOutput(const QString &id, const QString &token) {
+    const auto key = accessKey(id);
+    if (key.isEmpty()) return false;
+    if (accessSystemMicOutput(id) == token && token.isEmpty()) return true;
+    if (!token.isEmpty()) {
+        const auto devices = NearlineSystemMic::cablePlaybackDevices();
+        if (std::none_of(devices.cbegin(), devices.cend(), [&token](const auto &device) {
+                return device.id() == token.toUtf8();
+            })) return false;
+    }
+    QSettings settings;
+    if (token.isEmpty()) settings.remove(key + "-system-mic");
+    else settings.setValue(key + "-system-mic", token);
+    settings.sync();
+    if (settings.status() != QSettings::NoError) return false;
+    if (incomingTrustedSession_ && requestedDevice_ == id && requested_ == Policy::SystemMic
+            && QString::fromUtf8(systemMicEndpoint_) != token) stop();
+    emit changed();
+    return true;
+}
+
+void DeviceCompanion::openSystemSoundSettings() {
+#ifdef Q_OS_WIN
+    QDesktopServices::openUrl(QUrl(QStringLiteral("ms-settings:sound")));
+#endif
+}
+
+bool DeviceCompanion::requestSystemMic(const QString &id) {
+#ifdef Q_OS_ANDROID
+    if (state_ != "idle" || !peerHub_->active()
+            || QGuiApplication::applicationState() != Qt::ApplicationActive) return false;
+    bool pairedPc = false;
+    for (const auto &entry : pairing_->devices()) {
+        const auto row = entry.toMap();
+        if (row.value("device_id").toString() == id && row.value("device_type") == "pc") pairedPc = true;
+    }
+    if (!pairedPc) return false;
+    const auto consent = ++systemMicConsentEpoch_;
+    systemMicPendingPeer_ = id;
+    setState("systemMicPermission", tr("Waiting for your Android microphone permission…"));
+    MicrophoneAccess::request(this, [this, consent](MicrophoneAccess::Result result) {
+        if (consent != systemMicConsentEpoch_ || state_ != "systemMicPermission") return;
+        if (result != MicrophoneAccess::Result::Granted) {
+            systemMicPendingPeer_.clear();
+            setState("idle", withCode(DiagnosticCode::SystemMicCaptureUnavailable,
+                tr("Microphone permission was not granted. Check Android Settings and try again.")));
+            return;
+        }
+        systemMicPermissionGranted_ = true;
+    });
+    QTimer::singleShot(90000, this, [this, consent] {
+        if (consent == systemMicConsentEpoch_ && state_ == "systemMicPermission") stop();
+    });
+    return true;
+#else
+    Q_UNUSED(id)
+    return false;
+#endif
+}
+
+bool DeviceCompanion::startSystemMicCable(const QString &peer) {
+#ifdef Q_OS_WIN
+    const auto selected = accessSystemMicOutput(peer).toUtf8();
+    if (selected.isEmpty() || Win::lockState() != Win::LockState::Unlocked) return false;
+    for (const auto &cable : NearlineSystemMic::cablePlaybackDevices()) {
+        if (cable.id() != selected) continue;
+        QAudioFormat stereo;
+        stereo.setSampleRate(NearlineSystemMic::Rate);
+        stereo.setChannelCount(2);
+        stereo.setSampleFormat(QAudioFormat::Int16);
+        audioSink_ = std::make_unique<QAudioSink>(cable, stereo);
+        audioSink_->setBufferSize(2 * NearlineSystemMic::QueueLimitBytes);
+        audioOutput_ = audioSink_->start();
+        if (!audioOutput_ || audioSink_->error() != QAudio::NoError) return false;
+        systemMicEndpoint_ = selected;
+        return true;
+    }
+#else
+    Q_UNUSED(peer)
+#endif
+    return false;
+}
+
+void DeviceCompanion::startSystemMicCapture() {
+#ifdef Q_OS_ANDROID
+    if (QGuiApplication::applicationState() == Qt::ApplicationActive && localLockState() == LockState::Unlocked) {
+        const auto inputDevice = QMediaDevices::defaultAudioInput();
+        QAudioFormat mono;
+        mono.setSampleRate(NearlineSystemMic::Rate);
+        mono.setChannelCount(1);
+        mono.setSampleFormat(QAudioFormat::Int16);
+        if (!inputDevice.isNull() && inputDevice.isFormatSupported(mono)) {
+            systemMicSource_ = std::make_unique<QAudioSource>(inputDevice, mono);
+            systemMicSource_->setBufferSize(NearlineSystemMic::QueueLimitBytes);
+            systemMicInput_ = systemMicSource_->start();
+            if (systemMicInput_ && systemMicSource_->error() == QAudio::NoError) {
+                audioTimer_.start();
+                setState("systemMicSending", tr("Microphone is live to the paired PC. Stop or leave this page to turn it off."));
+                return;
+            }
+        }
+    }
+#endif
+    stop();
+    setState("idle", withCode(DiagnosticCode::SystemMicCaptureUnavailable,
+                             tr("This phone could not open a 48 kHz mono microphone stream.")));
+}
+
+void DeviceCompanion::tickSystemMic() {
+#ifdef Q_OS_ANDROID
+    if (state_ != "systemMicSending" || !systemMicInput_ || !systemMicSource_
+            || systemMicSource_->error() != QAudio::NoError
+            || QGuiApplication::applicationState() != Qt::ApplicationActive) {
+        stop();
+        return;
+    }
+    for (int i = 0; i != 3; ++i) {
+        const auto remaining = NearlineSystemMic::PacketBytes - systemMicPartial_.size();
+        const auto part = systemMicInput_->read(remaining);
+        if (part.isEmpty()) return;
+        systemMicPartial_ += part;
+        if (systemMicPartial_.size() == NearlineSystemMic::PacketBytes) {
+            // Do not queue stale speech if the link gets congested.
+            (void)wire_.sendSystemMic(systemMicPartial_);
+            systemMicPartial_.clear();
+        }
+    }
+#else
+    stop();
+#endif
+}
+
+void DeviceCompanion::playSystemMic(const QByteArray &pcm) {
+#ifdef Q_OS_WIN
+    if (state_ != "systemMicReceiving" || granted_ != Policy::SystemMic || !audioSink_ || !audioOutput_
+            || !NearlineSystemMic::validPacket(pcm) || Win::lockState() != Win::LockState::Unlocked) {
+        stop();
+        return;
+    }
+    systemMicLastPacket_.restart();
+    const auto stereo = NearlineSystemMic::stereoPacket(pcm);
+    if (audioSink_->bytesFree() >= stereo.size() && audioOutput_->write(stereo) != stereo.size()) {
+        audioSink_->reset();
+        stop();
+    }
+#else
+    Q_UNUSED(pcm)
+    stop();
+#endif
+}
+
+void DeviceCompanion::resetSystemMic() {
+    if (systemMicSource_) systemMicSource_->stop();
+    systemMicInput_ = nullptr;
+    systemMicSource_.reset();
+    systemMicPartial_.clear();
+    if (!systemMicEndpoint_.isEmpty() && audioSink_) audioSink_->reset();
+    systemMicEndpoint_.clear();
+    systemMicLastPacket_.invalidate();
 }
 
 void DeviceCompanion::receive(quint32 cap, const QJsonObject &args) {

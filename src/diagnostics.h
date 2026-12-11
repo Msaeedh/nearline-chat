@@ -66,6 +66,8 @@ enum class Code : int {
     WindowsBrowseFailed = 1344,
     ShutdownNotAccepted = 1350,
     ShutdownNotConfirmed = 1351,
+    SystemMicOutputRequired = 1352,
+    SystemMicCaptureUnavailable = 1353,
     LocalRoomInviteIncomplete = 1401,
     LocalRoomInviteKeyMismatch = 1402,
     SavedLocalRoomHostUnavailable = 1403,

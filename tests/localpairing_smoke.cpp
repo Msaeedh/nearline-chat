@@ -4,6 +4,7 @@
 #include "taskstore.h"
 #include "devicesessionwire.h"
 #include "trusteddeviceaccess.h"
+#include "systemmicformat.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -106,7 +107,9 @@ int main(int argc, char **argv) {
     bool gotList = false, storageStopped = false, startedDecline = false, receivedDecline = false;
     int inboundOfferCount = 0;
     int shutdownOffers = 0, shutdownAttempts = 0, shutdownExecutions = 0;
-    bool shutdownDenied = false, shutdownReceived = false;
+    bool shutdownDenied = false, shutdownReceived = false, shutdownCompleted = false;
+    bool micStarted = false, micReceived = false;
+    const QByteArray micFixture(NearlineSystemMic::PacketBytes, '\x47');
     QSettings shutdownPermissions(coordination.filePath(own + ".shutdown.ini"), QSettings::IniFormat);
     const auto shutdownGrant = [&] {
         return NearlineDeviceAccess::key(selfPin, QByteArray::fromHex(fileRead(other + ".pin")),
@@ -114,6 +117,11 @@ int main(int argc, char **argv) {
     };
     QObject::connect(&session, &DeviceSessionWire::incomingOffer, &app, [&](const QString &id, quint32 caps) {
         const auto otherId = QString::fromLatin1(fileRead(other + ".id"));
+        if (caps == Caps::SystemMic) {
+            if (phone || id != otherId || shutdownExecutions != 1
+                    || !session.approveLocally(Caps::SystemMic)) app.exit(73);
+            return;
+        }
         if (caps == Caps::Shutdown) {
             if (phone || !receivedDecline || id != otherId || ++shutdownOffers > 2) { app.exit(61); return; }
             const auto key = shutdownGrant();
@@ -142,6 +150,14 @@ int main(int argc, char **argv) {
         if (!gotLock || !fileWrite("probe-confirmed", "ok")) app.exit(39);
     });
     QObject::connect(&session, &DeviceSessionWire::sessionStarted, &app, [&](quint32 caps, bool producing) {
+        if (caps == Caps::SystemMic) {
+            if (producing == phone || (phone && !micStarted)
+                || (phone && (session.sendSystemMic(micFixture.left(micFixture.size() - 2))
+                              || session.sendPlayback(micFixture, 48000, 1)
+                              || !session.sendSystemMic(micFixture)))
+                || (!phone && session.sendSystemMic(micFixture))) app.exit(74);
+            return;
+        }
         if (caps == Caps::Shutdown) {
             if (producing == phone || (phone && shutdownAttempts != 2)
                     || (!phone && session.sendShutdownResult(true))) { app.exit(64); return; }
@@ -176,10 +192,19 @@ int main(int argc, char **argv) {
             app.exit(67);
         shutdownReceived = true;
     });
+    QObject::connect(&session, &DeviceSessionWire::systemMicReceived, &app, [&](const QByteArray &pcm) {
+        if (phone || pcm != micFixture || micReceived || !fileWrite("mic-received", "ok")) { app.exit(75); return; }
+        micReceived = true;
+        session.endVoluntarily();
+    });
     QObject::connect(&session, &DeviceSessionWire::sessionStopped, &app, [&] {
+        if (phone && micStarted) {
+            app.exit(fileRead("mic-received") == "ok" && session.failure() == Failure::None ? 0 : 76);
+            return;
+        }
         if (phone && shutdownAttempts) {
             if (shutdownAttempts == 1 && session.failure() == Failure::PermissionNotConfigured) shutdownDenied = true;
-            else if (shutdownAttempts == 2 && shutdownReceived && session.failure() == Failure::None) app.exit(0);
+            else if (shutdownAttempts == 2 && shutdownReceived && session.failure() == Failure::None) shutdownCompleted = true;
             else app.exit(68);
             return;
         }
@@ -251,6 +276,15 @@ int main(int argc, char **argv) {
         }
         if (sessionTest) {
             if (phone) {
+                if (shutdownCompleted && !micStarted) {
+                    if (session.sendSystemMic(micFixture)
+                            || session.connectToDevice(otherId, otherPin, Caps::SystemMic | Caps::Audio)
+                            || !session.connectToDevice(otherId, otherPin, Caps::SystemMic)) {
+                        app.exit(77); return;
+                    }
+                    micStarted = true;
+                    return;
+                }
                 if (!localApproved && fileRead("probe-confirmed") == "ok" && !session.approveLocally(Caps::Storage)) {
                     app.exit(47); return;
                 }
@@ -278,7 +312,7 @@ int main(int argc, char **argv) {
                     if (!session.connectToDevice(otherId, otherPin, Caps::Pointer)) { app.exit(51); return; }
                     startedDecline = true;
                 }
-                if (fileRead("shutdown-received") == "ok") app.exit(receivedDecline && shutdownOffers == 2 && shutdownExecutions == 1 ? 0 : 69);
+                if (micReceived) app.exit(receivedDecline && shutdownOffers == 2 && shutdownExecutions == 1 ? 0 : 69);
             }
             return;
         }

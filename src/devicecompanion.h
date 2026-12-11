@@ -5,6 +5,8 @@
 #include <QSet>
 #include <QVariantMap>
 #include <QAudioSink>
+#include <QAudioSource>
+#include <QMediaDevices>
 #include <QIODevice>
 #include <QThread>
 #include <QTemporaryFile>
@@ -39,6 +41,7 @@ class DeviceCompanion final : public QObject {
     Q_PROPERTY(bool requestedClipboard READ requestedClipboard NOTIFY changed)
     Q_PROPERTY(bool clipboardEnabled READ clipboardEnabled WRITE setClipboardEnabled NOTIFY changed)
     Q_PROPERTY(bool requestedAudio READ requestedAudio NOTIFY changed)
+    Q_PROPERTY(QVariantList systemMicOutputs READ systemMicOutputs NOTIFY systemMicOutputsChanged)
     Q_PROPERTY(bool requestedLock READ requestedLock NOTIFY changed)
     Q_PROPERTY(bool androidLockAllowed READ androidLockAllowed NOTIFY changed)
     Q_PROPERTY(bool requestedPointer READ requestedPointer NOTIFY changed)
@@ -101,6 +104,11 @@ public:
     Q_INVOKABLE QString accessDisplay(const QString &id) const;
     Q_INVOKABLE bool setAccessDisplay(const QString &id, const QString &token);
     Q_INVOKABLE bool requestAudio(const QString &id);
+    Q_INVOKABLE bool requestSystemMic(const QString &id);
+    QVariantList systemMicOutputs() const;
+    Q_INVOKABLE QString accessSystemMicOutput(const QString &id) const;
+    Q_INVOKABLE bool setAccessSystemMicOutput(const QString &id, const QString &token);
+    Q_INVOKABLE void openSystemSoundSettings();
     Q_INVOKABLE bool requestLock(const QString &id);
     Q_INVOKABLE bool requestShutdown(const QString &id);
     Q_INVOKABLE void watchLockStatus(bool watch);
@@ -127,6 +135,7 @@ public:
 signals:
     void changed();
     void frameChanged();
+    void systemMicOutputsChanged();
     void storageComparisonChanged();
 private:
     using Policy = NearlineDeviceSession::Policy;
@@ -146,6 +155,11 @@ private:
     void pollStorageComparisonFolder(quint64 token);
     void finishStorageComparison(quint64 token, const QVariantList &local, bool partial, bool available);
     void playAudio(const QByteArray &pcm, int rate, int channels);
+    bool startSystemMicCable(const QString &peer);
+    void startSystemMicCapture();
+    void tickSystemMic();
+    void playSystemMic(const QByteArray &pcm);
+    void resetSystemMic();
     void setState(const QString &state, const QString &message);
     static NearlineDeviceLock::State localLockState();
     QVariantMap statusRoute(const QString &id) const;
@@ -172,6 +186,15 @@ private:
     std::unique_ptr<QAudioSink> audioSink_;
     QIODevice *audioOutput_ = nullptr;
     qint64 audioSession_ = 0;
+    QMediaDevices micDevices_;
+    std::unique_ptr<QAudioSource> systemMicSource_;
+    QIODevice *systemMicInput_ = nullptr;
+    QByteArray systemMicPartial_;
+    QByteArray systemMicEndpoint_;
+    QElapsedTimer systemMicLastPacket_;
+    quint64 systemMicConsentEpoch_ = 0;
+    bool systemMicPermissionGranted_ = false;
+    QString systemMicPendingPeer_;
     QThread storageThread_;
     QObject *storageWorker_ = nullptr;
     std::shared_ptr<LinkedStorageHost> storageHost_;

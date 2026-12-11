@@ -41,7 +41,8 @@ Item {
         { bit: 64, title: qsTr("Use this PC with a phone touchpad and keyboard"), shown: pc },
         { bit: 512, title: qsTr("View an existing extended display"), shown: pc },
         // Unlike the legacy default grants, remote shutdown is always opt-in.
-        { bit: 1024, title: qsTr("Allow this phone to shut down this PC"), shown: windows && !!device && device.device_type === "phone" }
+        { bit: 1024, title: qsTr("Allow this phone to shut down this PC"), shown: windows && !!device && device.device_type === "phone" },
+        { bit: 2048, title: qsTr("Accept microphone audio from this phone"), shown: windows && !!device && device.device_type === "phone" }
     ]
     function setupAccess() {
         if (!device) return
@@ -57,6 +58,7 @@ Item {
         {id:"display", tag:"EXT", title:qsTr("Extended display"), detail:qsTr("View one approved extra display from your PC."), tone:"#83a8dc", shown: android && targetPc},
         {id:"storage", tag:"FILE", title:qsTr("Device storage"), detail:qsTr("Browse and manage storage the other device allows."), tone:"#68b6a5"},
         {id:"audio", tag:"AUDIO", title:qsTr("Playback audio"), detail:qsTr("Listen to audio from the other device."), tone:"#d19875"},
+        {id:"systemMic", tag:"MIC", title:qsTr("Phone microphone"), detail:qsTr("Send your live microphone to the paired PC’s selected VB-CABLE. Stops when you leave."), tone:"#d19875", shown: android && targetPc},
         {id:"shutdown", tag:"POWER", title:qsTr("Shut down PC"), detail:qsTr("Ask Windows to shut down without forcing apps closed."), tone:"#c88789", shown: android && targetPc},
         {id:"lock", tag:"LOCK", title:qsTr("Device lock"), detail:qsTr("Send a lock request to the selected device."), tone:"#c88789", shown: targetPc || !!device && device.canRequestPhoneLock === true}
     ]
@@ -117,6 +119,7 @@ Item {
         case "display": sent = bridge.requestExtendedDisplay(selectedId); break
         case "storage": sent = bridge.requestStorage(selectedId); break
         case "audio": sent = bridge.requestAudio(selectedId); break
+        case "systemMic": sent = bridge.requestSystemMic(selectedId); break
         case "lock": sent = bridge.requestLock(selectedId); break
         }
         if (!sent) toolId = ""
@@ -522,6 +525,30 @@ Item {
                             palette.highlight: devicePanel.app.accent
                             palette.highlightedText: devicePanel.app.accentInk
                         }
+                        NLComboBox {
+                            theme: devicePanel.app
+                            id: savedMicPicker
+                            Layout.fillWidth: true
+                            visible: devicePanel.windows && !!(devicePanel.accessDraft & 2048) && count > 0
+                            model: devicePanel.windows && devicePanel.editingAccess ? (devicePanel.bridge.systemMicOutputs || []) : []
+                            textRole: "label"
+                            valueRole: "token"
+                            currentIndex: model.findIndex(row => row.token === devicePanel.bridge.accessSystemMicOutput(devicePanel.selectedId))
+                            displayText: currentIndex < 0 ? qsTr("Choose the VB-CABLE playback output") : currentText
+                            Accessible.name: qsTr("VB-CABLE playback output for this phone")
+                        }
+                        Muted {
+                            Layout.fillWidth: true
+                            visible: devicePanel.windows && !!(devicePanel.accessDraft & 2048)
+                            text: savedMicPicker.count === 0
+                                ? qsTr("No verified VB-CABLE output found. Check Driver setup in Device Connections.")
+                                : qsTr("Choose CABLE Output as the recording input in your Windows app. Nearline does not change Windows defaults.")
+                        }
+                        Action {
+                            visible: devicePanel.windows && !!(devicePanel.accessDraft & 2048)
+                            text: qsTr("Open Windows sound settings")
+                            onClicked: devicePanel.bridge.openSystemSoundSettings()
+                        }
                         ClipboardToggle { visible: devicePanel.pc }
                         Action {
                             visible: devicePanel.android
@@ -540,6 +567,12 @@ Item {
                             onClicked: {
                                 const token = savedDisplayPicker.visible && savedDisplayPicker.currentIndex >= 0
                                     ? savedDisplayPicker.currentValue : ""
+                                const wantsMic = devicePanel.windows && !!(devicePanel.accessDraft & 2048)
+                                if (wantsMic && (savedMicPicker.currentIndex < 0
+                                        || !devicePanel.bridge.setAccessSystemMicOutput(devicePanel.selectedId, savedMicPicker.currentValue))) {
+                                    devicePanel.accessError = qsTr("Choose a verified VB-CABLE playback output, or disable microphone access.")
+                                    return
+                                }
                                 if (!devicePanel.bridge.setAccessDisplay(devicePanel.selectedId, token)
                                         || !devicePanel.bridge.setAccessPermissions(devicePanel.selectedId, devicePanel.accessDraft)) {
                                     devicePanel.accessError = qsTr("Could not save access settings. Check the pairing and try again.")
