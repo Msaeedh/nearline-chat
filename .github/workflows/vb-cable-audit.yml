@@ -34,5 +34,10 @@ jobs:
               $failed = $failed -or ($rc -ne 0)
             }
           }
+          $setup = Join-Path $dir 'files/VBCABLE_Setup_x64.exe'
+          & $tool.FullName verify /pa /v $setup
+          $setupStatus = $LASTEXITCODE
+          Write-Output "VB-Audio x64 installer Authenticode exit=$setupStatus (not launched)"
+          $failed = $failed -or ($setupStatus -ne 0)
           if ($failed) { throw 'At least one catalog check failed. No stock installation attempted.' }
           Write-Output 'Static catalog checks passed. No driver was installed or run.'
