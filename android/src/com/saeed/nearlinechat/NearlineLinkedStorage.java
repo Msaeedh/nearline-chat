@@ -349,6 +349,109 @@ public final class NearlineLinkedStorage {
         finally { done(scope); }
     }
 
+    // Resolve only within Android's mounted, approved shared volumes. No absolute
+    // paths or session handles are accepted from the Explorer client.
+    private static ArrayList<Node> explorerVolumes(Scope scope) throws Exception {
+        ArrayList<Node> nodes = new ArrayList<>();
+        StorageManager manager = scope.context.getSystemService(StorageManager.class);
+        if (manager == null) return nodes;
+        for (StorageVolume volume : manager.getStorageVolumes()) {
+            File dir = volume.getDirectory();
+            if (dir == null || !dir.canRead() || volumeName(volume, dir) == null) continue;
+            Node node = new Node(dir, dir, true);
+            try {
+                StructStat info = lstat(node);
+                if (info != null && OsConstants.S_ISDIR(info.st_mode)) nodes.add(node);
+            } catch (Exception unavailable) { /* detached volume */ }
+        }
+        return nodes;
+    }
+
+    private static String explorerVolumeId(Node node) {
+        // Use the canonical volume component rather than display label.
+        return node.root.getName();
+    }
+
+    private static Node explorerNode(Scope scope, String path) throws Exception {
+        if (path == null || path.isEmpty() || path.length() > 4096) return null;
+        final String[] parts = path.split("/", -1);
+        if (parts.length > 24) return null;
+        Node result = null;
+        for (Node node : explorerVolumes(scope)) {
+            if (explorerVolumeId(node).equals(parts[0]) && nameAllowed(parts[0])) {
+                if (result != null && !result.root.equals(node.root)) return null;
+                result = node;
+            }
+        }
+        for (int i = 1; i < parts.length && result != null; ++i) result = child(result, parts[i]);
+        return result;
+    }
+
+    /** Bounded path-based stat, list, and positioned reads for the Explorer bridge. */
+    public static byte[] explorerQuery(long session, String path, int action, long offset, int count) {
+        if (path == null || offset < 0 || action < 1 || action > 3
+                || (action == 2 && offset > 100000)
+                || (action == 3 && (count < 1 || count > 20 * 1024 || offset > (1L << 42))))
+            return null;
+        Scope scope = acquire(session, false);
+        if (scope == null) return null;
+        FileDescriptor fd = null;
+        try {
+            final boolean root = path.isEmpty();
+            final Node node = root ? null : explorerNode(scope, path);
+            final StructStat info = root ? null : lstat(node);
+            if (!root && (info == null || !node.file.canRead())) return null;
+            final boolean directory = root || OsConstants.S_ISDIR(info.st_mode);
+            byte[] result;
+            if (action == 1) {
+                result = row("", root ? "" : node.file.getName(), directory, directory ? -1 : info.st_size)
+                    .toString().getBytes(StandardCharsets.UTF_8);
+            } else if (action == 2 && directory) {
+                JSONArray rows = new JSONArray();
+                int seen = 0;
+                long next = -1;
+                if (root) {
+                    for (Node volume : explorerVolumes(scope)) {
+                        String id = explorerVolumeId(volume);
+                        if (!nameAllowed(id) || seen++ < offset) continue;
+                        if (rows.length() >= 48) { next = offset + rows.length(); break; }
+                        rows.put(row("", id, true, -1));
+                    }
+                } else {
+                    final String[] entries = node.file.list();
+                    if (entries == null) return null;
+                    Arrays.sort(entries);
+                    for (String name : entries) {
+                        Node child = child(node, name);
+                        StructStat item;
+                        try { item = lstat(child); } catch (Exception inaccessible) { continue; }
+                        if (item == null || !child.file.canRead() || seen++ < offset) continue;
+                        if (rows.length() >= 48) { next = offset + rows.length(); break; }
+                        boolean folder = OsConstants.S_ISDIR(item.st_mode);
+                        rows.put(row("", name, folder, folder ? -1 : item.st_size));
+                    }
+                }
+                result = new JSONObject().put("rows", rows).put("nextOffset", next)
+                    .toString().getBytes(StandardCharsets.UTF_8);
+            } else if (action == 3 && !directory) {
+                if (state(session) != 2) return null;
+                fd = Os.open(node.file.getPath(), OsConstants.O_RDONLY | OsConstants.O_NOFOLLOW
+                    | OsConstants.O_CLOEXEC | OsConstants.O_NONBLOCK, 0);
+                if (!sameFile(info, Os.fstat(fd)) || !safePath(node)) return null;
+                byte[] bytes = new byte[count];
+                int n = Os.pread(fd, bytes, 0, count, offset);
+                if (n < 0 || n > count) return null;
+                result = Arrays.copyOf(bytes, n);
+            } else return null;
+            return state(session) == 2 ? result : null;
+        } catch (Exception unavailable) {
+            return null;
+        } finally {
+            close(fd);
+            done(scope);
+        }
+    }
+
     public static String create(long session, String parent, String name, boolean directory) {
         Scope scope = acquire(session, false);
         if (scope == null) return null;

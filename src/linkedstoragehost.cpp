@@ -1,4 +1,5 @@
 #include "linkedstoragehost.h"
+#include "explorerstorageprotocol.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -101,6 +102,27 @@ QJsonObject LinkedStorageHost::command(const QJsonObject &request) {
     if (!d->active || request.size() > 5) return failed;
     const auto action = request.value("action").toString();
     const auto name = request.value("name").toString();
+#if defined(Q_OS_ANDROID) && defined(NEARLINE_EXPLORER_EXPERIMENT)
+    // Explorer calls are stateless: they do not change the in-app browser's
+    // working directory or take ownership of its existing transfer handle.
+    if (action.startsWith("explorer-")) {
+        using Kind = nearline::explorer::Request::Kind;
+        const auto operation = nearline::explorer::decode(request);
+        if (operation.kind == Kind::Invalid || d->mode != State::Idle) return failed;
+        const auto path = jt(operation.path);
+        const auto result = QJniObject::callStaticObjectMethod(api, "explorerQuery",
+            "(JLjava/lang/String;IJI)[B", jlong(d->android), path.object<jstring>(),
+            jint(operation.kind), jlong(operation.offset), jint(operation.count));
+        if (operation.kind == Kind::Read && result.isValid()) {
+            const auto payload = takeBytes(result, operation.count);
+            return {{"ok", true}, {"data", QString::fromLatin1(payload.toBase64())}};
+        }
+        auto json = QJsonDocument::fromJson(takeBytes(result, nearline::explorer::ListingReplyLimit)).object();
+        if (json.isEmpty()) return failed;
+        json.insert("ok", true);
+        return json;
+    }
+#endif
     if (action == "list" || action == "enter" || action == "back") {
         if (d->mode != State::Idle) return failed;
         const auto previousPath = d->path;

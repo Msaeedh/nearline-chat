@@ -1,15 +1,15 @@
-name: Test Nearline Issue 15 on Windows and Android
+name: Test-only: Nearline Explorer storage protocol
 
 on:
   push:
-    branches: [work/issue-15]
+    branches: [work/explorer-drive]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: nearline-issue-15-test-${{ github.ref }}
+  group: nearline-explorer-storage-test-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -135,6 +135,7 @@ jobs:
         env:
           PACKAGE_VERSION: ${{ needs.version.outputs.label }}
           NEARLINE_ANDROID_PACKAGE_KIND: preview
+          NEARLINE_EXPLORER_EXPERIMENT: "ON"
           QT_ANDROID_ROOT: ${{ steps.qt.outputs.qt-root-dir }}
           QT_HOST_PATH: ${{ steps.qt.outputs.qt-host-path }}
         run: bash packaging/AndroidPreview.sh "$PACKAGE_VERSION"
