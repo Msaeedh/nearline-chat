@@ -1,8 +1,9 @@
-name: "Test-only: Nearline Explorer storage protocol"
+name: "Nearline Explorer preview: test packages and publish"
 
 on:
   push:
     branches: [work/explorer-drive]
+    paths: [packaging/explorer-preview-publish.txt]
   workflow_dispatch:
 
 permissions:
@@ -20,11 +21,20 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       label: ${{ steps.version.outputs.label }}
+      publish: ${{ steps.version.outputs.publish }}
     steps:
       - id: version
         shell: bash
+        env:
+          GITHUB_EVENT_AFTER: ${{ github.event.after }}
         run: |
-          echo "label=preview-${GITHUB_SHA:0:12}" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          echo "label=v1.6.7-preview.1" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/work/explorer-drive && "${GITHUB_SHA}" == "${GITHUB_EVENT_AFTER}" ]]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
 
   windows:
     needs: version
@@ -174,3 +184,50 @@ jobs:
           path: out/release/*
           if-no-files-found: error
           retention-days: 10
+
+  publish-preview:
+    name: Publish tested packages as a GitHub prerelease
+    needs: [version, windows, android]
+    if: ${{ needs.version.outputs.publish == 'true' && needs.windows.result == 'success' && needs.android.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: nearline-windows
+          path: candidate/windows
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: nearline-android-candidate
+          path: candidate/android
+      - name: Verify the two packages and create the prerelease
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.label }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" == v1.6.7-preview.1 ]]
+          grep -q '^project(NearlineChat VERSION 1\.6\.7 LANGUAGES CXX)$' CMakeLists.txt
+          [[ "$(cat packaging/explorer-preview-publish.txt)" == "$VERSION" ]]
+          cmp LICENSE packaging/licenses/GPL-3.0-only.txt
+          test -s "docs/releases/$VERSION.md"
+          windows="NearlineChat-$VERSION-windows-x64.zip"
+          android="NearlineChat-$VERSION-android-arm64-preview.apk"
+          test -s "candidate/windows/$windows"
+          test -s "candidate/android/$android"
+          if [[ -n "$(git ls-remote --tags origin "refs/tags/$VERSION")" ]]; then
+            echo "This release tag already exists; not overwriting it."
+            exit 1
+          fi
+          mkdir -p publish
+          cp "candidate/windows/$windows" "candidate/android/$android" LICENSE publish/
+          ( cd publish && sha256sum "$windows" "$android" LICENSE > SHA256SUMS.txt )
+          gh release create "$VERSION" "publish/$windows" "publish/$android" publish/LICENSE publish/SHA256SUMS.txt \
+            --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "Nearline v1.6.7 Preview 1 — Explorer drive" \
+            --notes-file "docs/releases/$VERSION.md"
