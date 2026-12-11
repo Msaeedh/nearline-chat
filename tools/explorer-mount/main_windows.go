@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -12,7 +13,11 @@ import (
 
 type filesystem struct {
 	fuse.FileSystemBase
-	p *pipe
+	p           *pipe
+	writable    bool
+	writerMu    sync.Mutex
+	writePath   string
+	writeFailed bool
 }
 
 func (f *filesystem) Init() {
@@ -23,11 +28,16 @@ func (f *filesystem) Init() {
 	}
 }
 
-func attributes(e entry) fuse.Stat_t {
-	if e.Directory {
-		return fuse.Stat_t{Mode: fuse.S_IFDIR | 0555, Nlink: 2}
+func (f *filesystem) attributes(e entry) fuse.Stat_t {
+	rights := uint32(0444)
+	if f.writable {
+		rights = 0666
 	}
-	return fuse.Stat_t{Mode: fuse.S_IFREG | 0444, Nlink: 1, Size: e.Size}
+
+	if e.Directory {
+		return fuse.Stat_t{Mode: fuse.S_IFDIR | (rights | 0111), Nlink: 2}
+	}
+	return fuse.Stat_t{Mode: fuse.S_IFREG | rights, Nlink: 1, Size: e.Size}
 }
 
 func (f *filesystem) lookup(path string) (reply, int) {
@@ -51,7 +61,7 @@ func (f *filesystem) lookup(path string) (reply, int) {
 func (f *filesystem) Getattr(path string, stat *fuse.Stat_t, _ uint64) int {
 	r, result := f.lookup(path)
 	if result == 0 {
-		*stat = attributes(r.entry)
+		*stat = f.attributes(r.entry)
 	}
 	return result
 }
@@ -107,7 +117,7 @@ func (f *filesystem) Readdir(path string, fill func(string, *fuse.Stat_t, int64)
 		if names[strings.ToUpper(row.Name)] != 1 {
 			continue
 		}
-		st := attributes(row)
+		st := f.attributes(row)
 		if !fill(row.Name, &st, 0) {
 			break
 		}
@@ -135,7 +145,110 @@ func (f *filesystem) Read(path string, buf []byte, off int64, _ uint64) int {
 	}
 	return n
 }
-func (*filesystem) Release(string, uint64) int    { return 0 }
+
+// Only new files are writable in this candidate. Existing files are never
+// truncated, opened for writing, or replaced by an Explorer write operation.
+func (f *filesystem) operation(action, path string, offset *int64, data []byte) int {
+	r, err := f.p.call(request{Action: action, Path: path, Offset: offset, Data: data})
+	if err != nil {
+		return -fuse.EIO
+	}
+	if !r.OK {
+		return -fuse.EACCES
+	}
+	return 0
+}
+
+func (f *filesystem) Create(path string, _ int, _ uint32) (int, uint64) {
+	if !f.writable {
+		return -fuse.EROFS, 0
+	}
+	p, valid := wirePath(path)
+	if !valid || !strings.Contains(p, "/") {
+		return -fuse.EINVAL, 0
+	}
+	f.writerMu.Lock()
+	defer f.writerMu.Unlock()
+	if f.writePath != "" {
+		return -fuse.EBUSY, 0
+	}
+	if result := f.operation("explorer-create", p, nil, nil); result != 0 {
+		return result, 0
+	}
+	f.writePath, f.writeFailed = p, false
+	return 0, 1
+}
+
+func (f *filesystem) Write(path string, data []byte, off int64, handle uint64) int {
+	p, valid := wirePath(path)
+	f.writerMu.Lock()
+	defer f.writerMu.Unlock()
+	if !valid || off < 0 || !f.writable || handle != 1 || p != f.writePath || f.writeFailed {
+		return -fuse.EACCES
+	}
+	written := 0
+	for written < len(data) {
+		end := min(len(data), written+maxRead)
+		offset := off + int64(written)
+		if result := f.operation("explorer-write", p, &offset, data[written:end]); result != 0 {
+			f.writeFailed = true
+			return result
+		}
+		written = end
+	}
+	return written
+}
+
+func (f *filesystem) Truncate(path string, size int64, handle uint64) int {
+	p, valid := wirePath(path)
+	f.writerMu.Lock()
+	defer f.writerMu.Unlock()
+	if !valid || size < 0 || !f.writable || handle != 1 || p != f.writePath || f.writeFailed {
+		return -fuse.EACCES
+	}
+	result := f.operation("explorer-resize", p, &size, nil)
+	f.writeFailed = result != 0
+	return result
+}
+
+func (f *filesystem) Flush(path string, handle uint64) int {
+	if handle != 1 {
+		return 0
+	}
+	p, valid := wirePath(path)
+	f.writerMu.Lock()
+	defer f.writerMu.Unlock()
+	if !valid || p != f.writePath || f.writeFailed {
+		return -fuse.EIO
+	}
+	result := f.operation("explorer-sync", p, nil, nil)
+	f.writeFailed = result != 0
+	return result
+}
+func (f *filesystem) Fsync(path string, _ bool, handle uint64) int { return f.Flush(path, handle) }
+
+func (f *filesystem) Release(path string, handle uint64) int {
+	if handle != 1 {
+		return 0
+	}
+	p, valid := wirePath(path)
+	f.writerMu.Lock()
+	defer f.writerMu.Unlock()
+	if !valid || p != f.writePath {
+		return -fuse.EIO
+	}
+	action := "explorer-finish"
+	if f.writeFailed {
+		action = "explorer-abort"
+	}
+	result := f.operation(action, p, nil, nil)
+	if action == "explorer-finish" && result != 0 {
+		_ = f.operation("explorer-abort", p, nil, nil)
+	}
+	f.writePath = ""
+	return result
+}
+
 func (*filesystem) Releasedir(string, uint64) int { return 0 }
 
 func run() (status int) {
@@ -160,17 +273,22 @@ func run() (status int) {
 	p := newPipe(os.Stdin, os.Stdout, 8*time.Second)
 	defer p.close()
 	// Do not mount if a parent has not supplied a live root over the inherited pipe.
-	if root, err := p.call(request{Action: "explorer-stat", Path: ""}); err != nil || !root.OK || !root.Directory {
+	root, err := p.call(request{Action: "explorer-stat", Path: ""})
+	if err != nil || !root.OK || !root.Directory {
 		return 1
 	}
-	host := fuse.NewFileSystemHost(&filesystem{p: p})
+	host := fuse.NewFileSystemHost(&filesystem{p: p, writable: root.CreateFiles})
 	host.SetDirectIO(true)
 	go func() {
 		<-p.stop
 		// Exiting the worker closes its WinFsp volume handle even if a callback is blocked.
 		os.Exit(1)
 	}()
-	if !host.Mount(os.Args[1], []string{"-o", "ro,volname=Nearline Phone,FileInfoTimeout=0,DirInfoTimeout=0"}) {
+	options := "volname=Nearline Phone,FileInfoTimeout=0,DirInfoTimeout=0"
+	if !root.CreateFiles {
+		options = "ro," + options
+	}
+	if !host.Mount(os.Args[1], []string{"-o", options}) {
 		return 1
 	}
 	return 0

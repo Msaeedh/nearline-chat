@@ -1391,7 +1391,7 @@ void DeviceCompanion::startExplorerWorker() {
         if (state_ == "idle") setState("idle", wasMounted ? tr("Closed the phone drive.")
             : tr("Could not mount the phone drive. Use the test Android build and check WinFsp."));
     });
-    setState("storageBrowsing", tr("Opening the experimental read-only Explorer drive…"));
+    setState("storageBrowsing", tr("Opening the experimental Explorer drive…"));
     worker->start();
 #endif
 }
@@ -1405,7 +1405,7 @@ void DeviceCompanion::explorerWorkerRequest() {
         if (object.size() == 1 && object.value("event") == "mount-ready"
                 && !explorerMounted_ && !storageBusy()) {
             explorerMounted_ = true;
-            setState("storageBrowsing", tr("Phone drive %1 is available in This PC (read-only lab).").arg(explorerDrive_));
+            setState("storageBrowsing", tr("Phone drive %1 is available in This PC (test build).").arg(explorerDrive_));
             continue;
         }
         if (nearline::explorer::decode(object).kind == nearline::explorer::Request::Kind::Invalid) { stop(); return; }

@@ -18,6 +18,7 @@ type request struct {
 	Path   string `json:"path"`
 	Offset *int64 `json:"offset,omitempty"`
 	Count  int    `json:"count,omitempty"`
+	Data   []byte `json:"data,omitempty"`
 }
 
 type entry struct {
@@ -27,6 +28,7 @@ type entry struct {
 }
 
 type reply struct {
+	CreateFiles bool `json:"createFiles"`
 	entry
 	OK   bool    `json:"ok"`
 	Rows []entry `json:"rows"`

@@ -110,6 +110,19 @@ QJsonObject LinkedStorageHost::command(const QJsonObject &request) {
         const auto operation = nearline::explorer::decode(request);
         if (operation.kind == Kind::Invalid || d->mode != State::Idle) return failed;
         const auto path = jt(operation.path);
+        if (operation.kind >= Kind::Create) {
+            QJniEnvironment jni;
+            const auto payload = jni->NewByteArray(jsize(operation.data.size()));
+            if (!payload) return failed;
+            if (!operation.data.isEmpty())
+                jni->SetByteArrayRegion(payload, 0, jsize(operation.data.size()),
+                    reinterpret_cast<const jbyte *>(operation.data.constData()));
+            const auto wrote = QJniObject::callStaticMethod<jboolean>(api, "explorerMutation",
+                "(JLjava/lang/String;IJ[B)Z", jlong(d->android), path.object<jstring>(),
+                jint(operation.kind), jlong(operation.offset), payload);
+            jni->DeleteLocalRef(payload);
+            return wrote ? ok : failed;
+        }
         const auto result = QJniObject::callStaticObjectMethod(api, "explorerQuery",
             "(JLjava/lang/String;IJI)[B", jlong(d->android), path.object<jstring>(),
             jint(operation.kind), jlong(operation.offset), jint(operation.count));

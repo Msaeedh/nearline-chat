@@ -73,7 +73,9 @@ public final class NearlineLinkedStorage {
             }
         };
         boolean busy;
-        Stream transfer;
+        Stream transfer, explorerWrite;
+        String explorerWritePath;
+        boolean explorerWriteFailed;
         Scope(long id, Context context) { this.id = id; this.context = context.getApplicationContext(); }
     }
 
@@ -182,7 +184,7 @@ public final class NearlineLinkedStorage {
 
     public static void revoke(long session) {
         final Scope scope;
-        final Stream stream;
+        final Stream stream, explorerWrite;
         synchronized (LOCK) {
             if (pending == session) pending = 0;
             if (active == null || active.id != session) return;
@@ -191,9 +193,15 @@ public final class NearlineLinkedStorage {
             scope.handles.clear();
             stream = scope.transfer;
             scope.transfer = null;
+            explorerWrite = scope.explorerWrite;
+            scope.explorerWrite = null;
+            scope.explorerWritePath = null;
         }
         try { scope.context.unregisterReceiver(scope.screenOff); } catch (RuntimeException ignored) {}
-        if (stream != null) new Thread(() -> abortStream(stream), "NearlineStorageRevoke").start();
+        if (stream != null || explorerWrite != null) new Thread(() -> {
+            if (stream != null) abortStream(stream);
+            if (explorerWrite != null) abortStream(explorerWrite);
+        }, "NearlineStorageRevoke").start();
     }
 
     private static void close(FileDescriptor fd) {
@@ -404,8 +412,9 @@ public final class NearlineLinkedStorage {
             final boolean directory = root || OsConstants.S_ISDIR(info.st_mode);
             byte[] result;
             if (action == 1) {
-                result = row("", root ? "" : node.file.getName(), directory, directory ? -1 : info.st_size)
-                    .toString().getBytes(StandardCharsets.UTF_8);
+                JSONObject metadata = row("", root ? "" : node.file.getName(), directory, directory ? -1 : info.st_size);
+                if (root) metadata.put("createFiles", true);
+                result = metadata.toString().getBytes(StandardCharsets.UTF_8);
             } else if (action == 2 && directory) {
                 JSONArray rows = new JSONArray();
                 int seen = 0;
@@ -448,6 +457,83 @@ public final class NearlineLinkedStorage {
             return null;
         } finally {
             close(fd);
+            done(scope);
+        }
+    }
+
+    /** New-file writes only. A stale/aborted session cannot finalize an upload. */
+    public static boolean explorerMutation(long session, String path, int action, long offset, byte[] bytes) {
+        final long max = 1L << 42;
+        if (path == null || path.indexOf('/') < 1 || action < 4 || action > 9
+                || offset < 0 || offset > max || bytes == null || bytes.length > 20 * 1024
+                || (action == 5 && (bytes.length == 0 || bytes.length > max - offset))
+                || (action != 5 && bytes.length != 0)) return false;
+        Scope scope = acquire(session, false);
+        if (scope == null) return false;
+        FileDescriptor created = null;
+        Stream unfinished = null;
+        try {
+            final Stream current;
+            synchronized (LOCK) { current = scope.explorerWrite; }
+            if (action == 4) {
+                if (current != null) return false; // one writer per paired drive
+                Node node = explorerNode(scope, path);
+                if (node == null || node.volume || !safePath(node) || state(session) != 2) return false;
+                created = Os.open(node.file.getPath(), OsConstants.O_WRONLY | OsConstants.O_CREAT
+                    | OsConstants.O_EXCL | OsConstants.O_NOFOLLOW | OsConstants.O_CLOEXEC, 0660);
+                StructStat info = Os.fstat(created);
+                if (!OsConstants.S_ISREG(info.st_mode) || info.st_nlink != 1) return false;
+                unfinished = new Stream(created, node, info, true);
+                if (!safePath(node) || state(session) != 2) return false;
+                synchronized (LOCK) {
+                    if (active != scope) return false;
+                    scope.explorerWrite = unfinished;
+                    scope.explorerWritePath = path;
+                    scope.explorerWriteFailed = false;
+                    unfinished = null;
+                    created = null;
+                }
+                return true;
+            }
+            if (current == null || !path.equals(scope.explorerWritePath) || state(session) != 2) return false;
+            if (action == 9) {
+                synchronized (LOCK) {
+                    if (active != scope || scope.explorerWrite != current) return false;
+                    scope.explorerWrite = null;
+                    scope.explorerWritePath = null;
+                    unfinished = current;
+                }
+                return true;
+            }
+            StructStat info = lstat(current.node);
+            if (scope.explorerWriteFailed || info == null || !sameFile(current.identity, info)) return false;
+            if (action == 5) {
+                for (int position = 0; position < bytes.length;) {
+                    if (state(session) != 2) return false;
+                    int count = Os.pwrite(current.fd, bytes, position, bytes.length - position, offset + position);
+                    if (count <= 0) throw new java.io.IOException("No write progress");
+                    position += count;
+                }
+            } else if (action == 6) {
+                Os.ftruncate(current.fd, offset);
+            } else {
+                Os.fsync(current.fd);
+                if (action == 8) {
+                    synchronized (LOCK) {
+                        if (active != scope || scope.explorerWrite != current) return false;
+                        scope.explorerWrite = null;
+                        scope.explorerWritePath = null;
+                    }
+                    close(current.fd);
+                }
+            }
+            return state(session) == 2;
+        } catch (Exception unavailable) {
+            synchronized (LOCK) { if (scope.explorerWrite != null) scope.explorerWriteFailed = true; }
+            return false;
+        } finally {
+            if (unfinished != null) abortStream(unfinished);
+            else close(created);
             done(scope);
         }
     }

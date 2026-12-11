@@ -30,8 +30,18 @@ int main() {
            "fractional offset");
     expect(decode({{"action", "explorer-list"}, {"path", ""}, {"offset", MaxPageOffset + 1}})
                .kind == Kind::Invalid, "page limit");
-    expect(decode({{"action", "explorer-write"}, {"path", "0/video"}}).kind == Kind::Invalid,
-           "mutation not accidentally enabled");
+    expect(decode({{"action", "explorer-create"}, {"path", "0/new.txt"}}).kind == Kind::Create,
+           "new file under a granted volume");
+    expect(decode({{"action", "explorer-create"}, {"path", "0"}}).kind == Kind::Invalid,
+           "do not create a new volume alias");
+    auto write = decode({{"action", "explorer-write"}, {"path", "0/new.txt"}, {"offset", 1}, {"data", "YWJj"}});
+    expect(write.kind == Kind::Write && write.offset == 1 && write.data == "abc", "bounded positioned write");
+    expect(decode({{"action", "explorer-write"}, {"path", "0/new.txt"}, {"offset", 0}, {"data", "!"}})
+               .kind == Kind::Invalid, "invalid base64 write");
+    expect(decode({{"action", "explorer-write"}, {"path", "0/new.txt"}, {"offset", double(MaxOffset)}, {"data", "YWJj"}})
+               .kind == Kind::Invalid, "write crossing maximum offset");
+    expect(decode({{"action", "explorer-delete"}, {"path", "0/keep.txt"}}).kind == Kind::Invalid,
+           "delete not accidentally enabled");
     expect(decode({{"action", "explorer-stat"}, {"path", "0"}, {"offset", 0}}).kind == Kind::Invalid,
            "unexpected keys");
     return failures ? 1 : 0;

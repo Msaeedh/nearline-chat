@@ -1,14 +1,14 @@
 # Nearline phone drive in Windows File Explorer
 
 This branch is for tests only. The optional Windows lab can mount a
-read-only drive with an independently installed WinFsp runtime. No public release,
-automatic driver installation, write access, or on-device validation is implied.
+test drive with an independently installed WinFsp runtime. No public release,
+automatic driver installation, general write access, or on-device validation is implied.
 
 ## What this branch implements
 
 The experimental Android storage host accepts path-based metadata, directory
 pages, and positioned reads on the existing authenticated linked-device storage
-session. It does not follow links to protected app storage, write phone files,
+session. It does not follow links to protected app storage,
 publish a network share, or cache any on-disk phone files. Old clients retain
 their ordinary navigation/download protocol. The new JNI entry point is compiled
 into the Android package, but command dispatch is off unless the dedicated test
@@ -38,7 +38,8 @@ must be skipped or mapped without aliasing the wrong file.
    open until done. The selected temporary drive letter is shown after mounting.
 3. Browse a folder in **This PC**, copy a file to a normal Windows folder, and
    close the workspace to disconnect. Then test Wi-Fi loss and lock/revocation.
-   Do not expect copy-to-phone or other writes in the test mount.
+   On an updated Android test build, also copy a new file to a phone folder and
+   verify it. Existing files are not writable; do not expect rename/delete or batch uploads.
 4. The automated Windows lab uses synthetic data to exercise the actual drive
    and confirms it vanishes after the parent process closes the pipe. It does
    not verify a real paired Android phone.
@@ -53,8 +54,8 @@ must be skipped or mapped without aliasing the wrong file.
    session, and a private local channel. Do not bind a new LAN listener or keep
    a disconnected listing. Disconnect, phone lock, or any permission change must
    unmount the drive and invalidate outstanding operations.
-3. Add non-caching write operations for ordinary Explorer use. Copy into a
-   phone-side temporary file and commit only on success; verify existing
+3. Extend the new-file-only lab to full write operations. Use a phone-side
+   temporary file when replacing files, and commit only on success; verify existing
    files/rename targets, interrupted writes, and cleanup. The all-or-nothing
    owner storage setting should not expose a separate read-only permission tier.
 4. Stock Windows 11 acceptance test: install approved runtime once, pair a

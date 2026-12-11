@@ -15,7 +15,8 @@ ROWS = {"": [VOLUME], "Internal storage": [ENTRY]}
 FILES = {"Internal storage/Probe.bin": CONTENTS}
 
 
-def serve(process, errors, lifecycle):
+def serve(process, errors, lifecycle, writable, files):
+    pending = {}
     try:
         for line in process.stdout:
             request = json.loads(line)
@@ -26,24 +27,58 @@ def serve(process, errors, lifecycle):
             response = {"ok": False}
             if action == "explorer-stat":
                 if path in ROWS:
-                    response = dict(ok=True, directory=True, size=-1)
-                elif path in FILES:
-                    response = dict(ok=True, **ENTRY)
+                    response = dict(ok=True, directory=True, size=-1, createFiles=writable and not path)
+                elif path in files or path in pending:
+                    data = files[path] if path in files else pending[path]
+                    response = dict(ok=True, name=path.rsplit("/", 1)[-1], directory=False, size=len(data))
             elif action == "explorer-list" and path in ROWS and request["offset"] == 0:
                 response = dict(ok=True, rows=ROWS[path], nextOffset=-1)
-            elif action == "explorer-read" and path in FILES:
+            elif action == "explorer-read" and path in files:
                 offset = request["offset"]
                 count = request["count"]
                 if 0 <= offset and 0 < count <= 20 * 1024:
-                    data = FILES[path][offset:offset + count]
+                    data = files[path][offset:offset + count]
                     response = dict(ok=True, data=base64.b64encode(data).decode())
+            elif writable and action == "explorer-create" and path.startswith("Internal storage/"):
+                if not pending and path not in files:
+                    pending[path] = bytearray()
+                    response = dict(ok=True)
+            elif writable and path in pending:
+                if action == "explorer-write":
+                    offset = request["offset"]
+                    data = base64.b64decode(request["data"], validate=True)
+                    dest = pending[path]
+                    if not (0 <= offset < 100000 and 0 < len(data) <= 20 * 1024):
+                        raise RuntimeError("Invalid write range from drive bridge")
+                    if offset + len(data) > len(dest):
+                        dest.extend(bytes(offset + len(data) - len(dest)))
+                    dest[offset:offset + len(data)] = data
+                    response = dict(ok=True)
+                elif action == "explorer-resize":
+                    size = request["offset"]
+                    dest = pending[path]
+                    if not 0 <= size <= 100000:
+                        raise RuntimeError("Invalid resize range from drive bridge")
+                    if size > len(dest):
+                        dest.extend(bytes(size - len(dest)))
+                    else:
+                        del dest[size:]
+                    response = dict(ok=True)
+                elif action == "explorer-sync":
+                    response = dict(ok=True)
+                elif action == "explorer-finish":
+                    files[path] = bytes(pending.pop(path))
+                    response = dict(ok=True)
+                elif action == "explorer-abort":
+                    pending.pop(path)
+                    response = dict(ok=True)
             process.stdin.write((json.dumps(response) + "\n").encode())
             process.stdin.flush()
     except Exception as error:
         errors.append(error)
 
 
-def main():
+def run_case(writable):
     drives = ctypes.windll.kernel32.GetLogicalDrives()
     if not drives:
         raise RuntimeError("Could not enumerate Windows drives")
@@ -51,8 +86,9 @@ def main():
     drive_path = pathlib.Path(f"{unused}:\\")
     process = subprocess.Popen([sys.argv[1], f"{unused}:"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     errors = []
+    files = FILES.copy()
     lifecycle = threading.Event()
-    server = threading.Thread(target=serve, args=(process, errors, lifecycle), daemon=True)
+    server = threading.Thread(target=serve, args=(process, errors, lifecycle, writable, files), daemon=True)
     server.start()
     try:
         for _ in range(150):
@@ -70,12 +106,27 @@ def main():
         with probe.open("rb") as f:
             f.seek(20562)
             assert f.read(9) == CONTENTS[20562:20571]
+        if writable:
+            new_name = "New.bin"
+            new_data = CONTENTS[::-1]
+            (probe.parent / new_name).write_bytes(new_data)
+            for _ in range(40):
+                if files.get("Internal storage/" + new_name) == new_data:
+                    break
+                time.sleep(0.1)
+            else:
+                raise RuntimeError("Drive did not finish its multi-chunk write")
+            assert (probe.parent / new_name).read_bytes() == new_data
+            protected = probe
+        else:
+            protected = probe.parent / "must-not-write.txt"
         try:
-            (probe.parent / "must-not-write.txt").write_text("no")
+            protected.write_bytes(b"must not replace contents")
         except OSError:
             pass
         else:
-            raise RuntimeError("Read-only laboratory mount accepted a write")
+            raise RuntimeError("Mount accepted an unsupported write")
+        assert probe.read_bytes() == CONTENTS
     finally:
         process.stdin.close()
         try:
@@ -92,8 +143,10 @@ def main():
         server.join(timeout=2)
     if errors:
         raise RuntimeError(errors)
-    print("WinFsp test: mounted, listed, read, sought, refused a write, and unmounted on disconnect")
+    print("WinFsp test:", "read/write-new" if writable else "read-only",
+          "mounted, listed, read, sought, checked write policy, and unmounted on disconnect")
 
 
 if __name__ == "__main__":
-    main()
+    run_case(False)
+    run_case(True)
