@@ -4,6 +4,8 @@
 
 **Chat nearby in seconds, or join a private room from another network.**
 
+Nearline’s own code is licensed under [GNU GPL version 3](LICENSE). Third-party dependencies retain their original licenses; see [third-party notices](packaging/ThirdPartyNotices.txt).
+
 On the same Wi-Fi, Nearline finds other people automatically. Nobody has to host, sign in, or look up an IP address. Host a room from your PC or phone on trusted Wi-Fi or a private VPN. For people on unrelated networks, use an HTTPS relay room. Nearline is a separate project inspired by [ChatRoom](https://github.com/Msaeedh/Sample-projects/tree/master/ChatRoom), which stays separate and unchanged.
 
 ## Table of Contents
