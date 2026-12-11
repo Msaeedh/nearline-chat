@@ -47,14 +47,15 @@ qt_add_executable(NearlineChat MANUAL_FINALIZATION src/main.cpp src/preferences.
     src/voiceclient.cpp src/voiceclient.h src/microphoneaccess.cpp src/microphoneaccess.h src/notices.cpp src/notices.h src/invites.cpp src/invites.h
     src/devicehost.cpp src/devicehost.h src/thirdparty/qrcodegen/qrcodegen.cpp
     src/presenterhost.cpp src/presenterhost.h src/presenterpdf.cpp src/presenterpdf.h src/presentersession.h
-    src/presenterlink.cpp src/presenterlink.h src/presenterstaging.cpp src/presenterstaging.h)
+    src/presenterlink.cpp src/presenterlink.h src/presenterstaging.cpp src/presenterstaging.h
+    src/windowsdriversetup.cpp src/windowsdriversetup.h)
 target_link_libraries(NearlineChat PRIVATE nearline-network nearline-quirc Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2
     Qt6::Multimedia Qt6::QuickDialogs2)
 target_compile_definitions(NearlineChat PRIVATE NEARLINE_APP_VERSION="${PROJECT_VERSION}")
 set_target_properties(NearlineChat PROPERTIES WIN32_EXECUTABLE ON MACOSX_BUNDLE ON)
 if(WIN32)
     find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets)
-    target_link_libraries(NearlineChat PRIVATE Qt6::Widgets User32 Gdi32 Wtsapi32 Ole32 Advapi32 Shell32 Uuid)
+    target_link_libraries(NearlineChat PRIVATE Qt6::Widgets User32 Gdi32 Wtsapi32 Ole32 Advapi32 Shell32 Uuid Wintrust)
     if(MSVC)
         target_link_libraries(NearlineChat PRIVATE WindowsApp)
     endif()
@@ -92,6 +93,13 @@ qt_finalize_executable(NearlineChat)
 
 include(CTest)
 if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
+    add_executable(NearlineDriverSetupTest tests/windowsdriversetup_test.cpp src/windowsdriversetup.cpp src/windowsdriversetup.h)
+    target_include_directories(NearlineDriverSetupTest PRIVATE src)
+    target_link_libraries(NearlineDriverSetupTest PRIVATE Qt6::Core)
+    if(WIN32)
+        target_link_libraries(NearlineDriverSetupTest PRIVATE Shell32 Wintrust)
+    endif()
+    add_test(NAME nearline-driver-setup-gates COMMAND NearlineDriverSetupTest)
     add_executable(NearlinePresenterSessionTest tests/presentersession_test.cpp)
     target_include_directories(NearlinePresenterSessionTest PRIVATE src)
     add_test(NAME nearline-presenter-session COMMAND NearlinePresenterSessionTest)

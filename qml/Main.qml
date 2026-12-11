@@ -3343,6 +3343,7 @@ ApplicationWindow {
         bridge: deviceCompanion
         presenter: typeof localPresenter === "undefined" ? null : localPresenter
         presenterLink: typeof presenterRemote === "undefined" ? null : presenterRemote
+        driverSetup: typeof windowsDriverSetup === "undefined" ? null : windowsDriverSetup
         onPairRequested: { deviceConnections.close(); localPairingSheet.open() }
     }
     SettingsSheet {

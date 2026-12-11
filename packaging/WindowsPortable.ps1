@@ -31,6 +31,7 @@ if ($LASTEXITCODE) { throw 'Configure failed' }
 & cmake --build $build --config Release --parallel
 if ($LASTEXITCODE) { throw 'Build failed' }
 if (-not $SkipRegressionChecks) {
+    & (Join-Path $root 'tests/windows_display_lab_probe_test.ps1')
     $testPath = $env:PATH
     $testStderr = $env:QT_FORCE_STDERR_LOGGING
     try {
@@ -78,6 +79,12 @@ foreach ($document in @('README.md','LICENSE')) {
 }
 Copy-Item (Join-Path $PSScriptRoot 'ThirdPartyNotices.txt') $stage
 Copy-Item (Join-Path $PSScriptRoot 'licenses') $stage -Recurse
+$hardwareLab = Join-Path $stage 'HardwareLab'
+New-Item -ItemType Directory -Force -Path $hardwareLab | Out-Null
+Copy-Item (Join-Path $PSScriptRoot 'windows/DisplayLabProbe.ps1') $hardwareLab
+Copy-Item (Join-Path $root 'docs/nearline-display-lab.md') $hardwareLab
+Copy-Item (Join-Path $root 'docs/nearline-vb-cable-setup.md') $hardwareLab
+
 
 if (-not $SkipLaunchCheck) {
     $oldPath = $env:PATH

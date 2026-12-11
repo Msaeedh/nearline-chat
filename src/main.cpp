@@ -1,6 +1,7 @@
 #include "taskstore.h"
 #include "devicecompanion.h"
 #include "presenterhost.h"
+#include "windowsdriversetup.h"
 #include "presenterlink.h"
 #include "localpairing.h"
 #include "localtasksync.h"
@@ -510,6 +511,7 @@ int main(int argc, char **argv) {
         refreshLinkedProfile();
     }
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &companion, &DeviceCompanion::disable);
+    WindowsDriverSetup driverSetup;
     NearlinePresenter::Host localPresenter;
     NearlinePresenter::Link presenterRemote(&localPairing, &mesh, &localPresenter);
     QQmlApplicationEngine engine;
@@ -531,6 +533,7 @@ int main(int argc, char **argv) {
     engine.rootContext()->setContextProperty(QStringLiteral("localPairing"), &localPairing);
     engine.rootContext()->setContextProperty(QStringLiteral("deviceCompanion"), &companion);
     engine.rootContext()->setContextProperty(QStringLiteral("localPresenter"), &localPresenter);
+    engine.rootContext()->setContextProperty(QStringLiteral("windowsDriverSetup"), &driverSetup);
     engine.rootContext()->setContextProperty(QStringLiteral("presenterRemote"), &presenterRemote);
     engine.rootContext()->setContextProperty(QStringLiteral("quitNearlineAction"), &quitNearlineAction);
     engine.rootContext()->setContextProperty(QStringLiteral("lanMesh"), &mesh);

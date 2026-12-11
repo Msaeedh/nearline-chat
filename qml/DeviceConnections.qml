@@ -12,6 +12,7 @@ Item {
     property var presenter: null
     property var presenterLink: null
     property bool presenterPhoneOpen: false
+    property var driverSetup: null
 
     signal pairRequested()
     property bool opened: false
@@ -317,6 +318,15 @@ Item {
                 width: Math.min(900, parent ? parent.width : 900)
                 anchors.horizontalCenter: parent.horizontalCenter
                 spacing: 12
+                Loader {
+                    Layout.fillWidth: true
+                    active: devicePanel.windows && devicePanel.driverSetup !== null
+                    visible: active && item !== null
+                    Component.onCompleted: {
+                        if (active) setSource("DriverSetupPanel.qml",
+                                              { app: devicePanel.app, backend: devicePanel.driverSetup })
+                    }
+                }
 
                 Rectangle {
                     Layout.fillWidth: true
