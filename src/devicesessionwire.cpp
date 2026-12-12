@@ -5,10 +5,30 @@
 
 #include <QJsonDocument>
 #include <QSslSocket>
+#include <QSet>
+#include <QUuid>
 #include <QtEndian>
 #include <limits>
 
 using SessionPolicy = NearlineDeviceSession::Policy;
+
+namespace {
+bool scheduleEnvelope(const QJsonObject &plan) {
+    const auto id = plan.value("id").toString();
+    const auto uuid = QUuid(id);
+    return plan.size() == 5 && !uuid.isNull() && uuid.toString(QUuid::WithoutBraces) == id
+        && plan.value("revision").toInteger() > 0
+        && plan.value("revision").toInteger() <= 2147483647;
+}
+bool matchedReceipt(const QJsonObject &plan, const QJsonObject &ack) {
+    static const QSet<QString> codes{"recorded", "unavailable", "denied", "expired",
+        "stale", "conflict", "finished"};
+    return ack.size() == 3 && ack.value("id") == plan.value("id")
+        && ack.value("revision") == plan.value("revision")
+        && codes.contains(ack.value("code").toString());
+}
+}
+
 
 DeviceSessionWire::DeviceSessionWire(LocalPairing *pairing, PeerHub *hub, bool incomingEndpoint, QObject *parent)
     : QObject(parent), pairing_(pairing), hub_(hub), incomingEndpoint_(incomingEndpoint) {
@@ -18,7 +38,7 @@ DeviceSessionWire::DeviceSessionWire(LocalPairing *pairing, PeerHub *hub, bool i
         if (!socket_) return;
         if (phase_ != WaitingTls && !samePeer()) finish(Failure::PairingRemoved);
         else if ((sessionAge_.isValid() && sessionAge_.elapsed() >= 2 * 60 * 60 * 1000)
-                || (phase_ != Active && phaseAge_.elapsed() >= (lockProbe_ ? 3500 : 60000))
+                || (phase_ != Active && phaseAge_.elapsed() >= ((lockProbe_ || !outgoingSchedule_.isEmpty()) ? 3500 : 60000))
                 || (phase_ == WaitingTls && phaseAge_.elapsed() >= 5000)) finish(Failure::TimedOut);
     });
 }
@@ -73,6 +93,20 @@ void DeviceSessionWire::acceptNearby(const QString &id, QSslSocket *socket, cons
         respond({{"op", "lock-state-result"}, {"state", int(status)}});
         return;
     }
+    if (op == "schedule-v1" && hello.size() == 2 && hello.value("plan").isObject()) {
+        const auto plan = hello.value("plan").toObject();
+        if (!scheduleEnvelope(plan) || QJsonDocument(plan).toJson(QJsonDocument::Compact).size() > 1024) {
+            respond({{"op", "reject"}, {"reason", int(Failure::Protocol)}});
+            return;
+        }
+        const auto ack = scheduleReceiver_ ? scheduleReceiver_(pin, plan) : QJsonObject{};
+        if (!matchedReceipt(plan, ack)) {
+            respond({{"op", "reject"}, {"reason", int(Failure::CapabilityUnavailable)}});
+            return;
+        }
+        respond({{"op", "schedule-v1-result"}, {"ack", ack}});
+        return;
+    }
     if (socket_) {
         respond({{"op", "reject"}, {"reason", int(Failure::Busy)}});
         return;
@@ -98,12 +132,22 @@ bool DeviceSessionWire::probeLockState(const QString &id, const QByteArray &peer
     return connectImpl(id, peerPin, 0, true);
 }
 
-bool DeviceSessionWire::connectImpl(const QString &id, const QByteArray &peerPin, quint32 caps, bool probe) {
+bool DeviceSessionWire::submitSchedule(const QString &id, const QByteArray &peerPin, const QJsonObject &plan) {
+    if (!scheduleEnvelope(plan) || QJsonDocument(plan).toJson(QJsonDocument::Compact).size() > 1024) {
+        failure_ = Failure::Protocol;
+        return false;
+    }
+    return connectImpl(id, peerPin, 0, false, plan);
+}
+
+bool DeviceSessionWire::connectImpl(const QString &id, const QByteArray &peerPin, quint32 caps, bool probe,
+                                    const QJsonObject &plan) {
     if (socket_) { failure_ = Failure::Busy; return false; }
-    if (!probe && !validCaps(caps)) { failure_ = Failure::CapabilityUnavailable; return false; }
+    if (plan.isEmpty() && !probe && !validCaps(caps)) { failure_ = Failure::CapabilityUnavailable; return false; }
     if (id.isEmpty() || pairing_->verifiedPeer(peerPin) != id) { failure_ = Failure::Identity; return false; }
     PeerHub::NearbySessionFailure reason = PeerHub::NearbySessionFailure::NotReachable;
-    const QJsonObject hello = probe ? QJsonObject{{"op", "lock-state"}}
+    const QJsonObject hello = !plan.isEmpty() ? QJsonObject{{"op", "schedule-v1"}, {"plan", plan}}
+        : probe ? QJsonObject{{"op", "lock-state"}}
                                    : QJsonObject{{"op", "offer"}, {"caps", int(caps)}};
     auto *socket = hub_->openDeviceSessionSocket(id, peerPin, hello, reason);
     if (!socket) {
@@ -120,6 +164,7 @@ bool DeviceSessionWire::connectImpl(const QString &id, const QByteArray &peerPin
     offered_ = caps;
     lockProbe_ = probe;
     if (!attachSocket(socket, false)) { socket->deleteLater(); failure_ = Failure::Socket; return false; }
+    outgoingSchedule_ = plan;
     connect(socket, &QSslSocket::encrypted, this, &DeviceSessionWire::onEncrypted);
     return true;
 }
@@ -265,6 +310,16 @@ bool DeviceSessionWire::consume(char kind, const QByteArray &payload) {
             return true;
         default: return false;
         }
+    }
+    if (phase_ == AwaitAnswer && !incoming_ && !outgoingSchedule_.isEmpty()) {
+        if (op != "schedule-v1-result" || value.size() != 2 || !value.value("ack").isObject()) return false;
+        const auto receipt = value.value("ack").toObject();
+        if (!matchedReceipt(outgoingSchedule_, receipt)) return false;
+        phase_ = ProbeDone;
+        const auto verifiedTarget = peerPin_;
+        emit scheduleReply(verifiedTarget, receipt);
+        stop();
+        return true;
     }
     if (phase_ == AwaitAnswer && !incoming_ && lockProbe_) {
         if (op != "lock-state-result" || value.size() != 2) return false;
@@ -446,6 +501,8 @@ void DeviceSessionWire::finish(Failure failure, bool graceful) {
     if (phase_ == Idle) return;
     failure_ = failure;
     const bool wasProbe = lockProbe_, requestedProbe = wasProbe && !incoming_;
+    const bool sendingSchedule = !outgoingSchedule_.isEmpty();
+    outgoingSchedule_ = {};
     phase_ = Idle;
     lockProbe_ = false;
     auto *socket = socket_.data();
@@ -476,6 +533,7 @@ void DeviceSessionWire::finish(Failure failure, bool graceful) {
     micFramesPerSecond_ = 0;
     inputsPerSecond_ = 0;
     watchdog_.stop();
-    if (requestedProbe) emit lockProbeFinished();
+    if (sendingSchedule) emit scheduleSubmissionFinished();
+    else if (requestedProbe) emit lockProbeFinished();
     else if (!wasProbe) emit sessionStopped();
 }

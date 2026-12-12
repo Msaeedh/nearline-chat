@@ -344,7 +344,7 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             add_executable(NearlineLocalPairingSmoke tests/localpairing_smoke.cpp
                 src/localpairing.cpp src/localpairing.h src/localtasksync.cpp src/localtasksync.h
-                src/devicesessionwire.cpp src/devicesessionwire.h
+                src/devicesessionwire.cpp src/devicesessionwire.h src/linkedscheduleinbox.cpp src/linkedscheduleinbox.h
                 src/taskstore.cpp src/taskstore.h src/accountclient.cpp src/accountclient.h)
             target_compile_definitions(NearlineLocalPairingSmoke PRIVATE NEARLINE_PAIRING_LOOPBACK_FIXTURE)
             target_link_libraries(NearlineLocalPairingSmoke PRIVATE nearline-network)

@@ -15,16 +15,17 @@ Model each device's authoritative acknowledgment of the latest revision. When a 
 
 ### Linked-device work in progress
 
-The receiving-side journal is tested independently of networking. It records
+The receiving-side journal has independent tests and a two-process Nearby transport fixture. It records
 the latest revision from an already authenticated peer, rejects stale edits,
 accepts an out-of-order cancellation, rechecks permission before execution,
 and marks any lock missed while Nearline was stopped. An acknowledgment is
 only a receipt for persisted data and must match the selected device, ID and
 revision. It does not mean that the device carried out the action.
 
-This journal is not connected to the app yet. Before turning linked schedules
-on, wire it to authenticated Nearby transport, require a separate per-device
-grant (off by default), persist the sender's pending revisions, and show each
+This journal is not enabled in the app yet. The fixture submits the same plan
+while another tool is awaiting approval: first it is denied, then explicitly
+authorized and persisted. Before enabling it in the app, connect the journal
+to production per-device grants (off by default), persist the sender's pending revisions, and show each
 device's acknowledgment and last reported result. If the device is offline,
 do not claim a cancellation has arrived. Device grant revocation and unpairing
 must discard pending actions from that source.

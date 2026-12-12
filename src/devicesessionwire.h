@@ -35,6 +35,11 @@ public:
     bool listening() const { return listening_; }
     void stopListening();
     void setLockStateProvider(std::function<NearlineDeviceLock::State()> provider) { lockState_ = std::move(provider); }
+    // One-shot submission uses its own wire instance; it cannot start or alter
+    // an interactive session. The handler must enforce the destination grant.
+    using ScheduleReceiver = std::function<QJsonObject(const QByteArray &, const QJsonObject &)>;
+    void setScheduleReceiver(ScheduleReceiver receiver) { scheduleReceiver_ = std::move(receiver); }
+    bool submitSchedule(const QString &id, const QByteArray &peerPin, const QJsonObject &plan);
     bool connectToDevice(const QString &id, const QByteArray &peerPin, quint32 caps);
     bool probeLockState(const QString &id, const QByteArray &peerPin);
     Failure failure() const { return failure_; }
@@ -73,13 +78,15 @@ signals:
     void shutdownResultReceived(bool submitted);
     void lockStateReceived(NearlineDeviceLock::State state);
     void lockProbeFinished();
+    void scheduleReply(const QByteArray &verifiedTarget, const QJsonObject &receipt);
+    void scheduleSubmissionFinished();
     void sessionStopped();
 private:
     using Policy = NearlineDeviceSession::Policy;
     static constexpr int maxControl = 64 * 1024;
     static constexpr int maxMedia = 2 * 1024 * 1024;
     enum Phase { WaitingTls, AwaitOffer, AwaitApproval, AwaitAnswer, Active, ProbeDone, Idle };
-    bool connectImpl(const QString &, const QByteArray &, quint32, bool probe);
+    bool connectImpl(const QString &, const QByteArray &, quint32, bool probe, const QJsonObject &plan = {});
     void acceptNearby(const QString &, QSslSocket *, const QJsonObject &);
     void finish(Failure failure, bool graceful = false);
     static bool writeControl(QSslSocket *, const QJsonObject &);
@@ -97,6 +104,8 @@ private:
     bool listening_ = false;
     Failure failure_ = Failure::None;
     std::function<NearlineDeviceLock::State()> lockState_;
+    ScheduleReceiver scheduleReceiver_;
+    QJsonObject outgoingSchedule_;
     QPointer<QSslSocket> socket_;
     QTimer watchdog_;
     QByteArray pending_, peerPin_, ownPin_;

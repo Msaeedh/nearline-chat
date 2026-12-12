@@ -4,6 +4,7 @@
 #include "taskstore.h"
 #include "devicesessionwire.h"
 #include "trusteddeviceaccess.h"
+#include "linkedscheduleinbox.h"
 #include "systemmicformat.h"
 
 #include <QCoreApplication>
@@ -107,8 +108,67 @@ int main(int argc, char **argv) {
     using LockState = NearlineDeviceLock::State;
     using Failure = DeviceSessionWire::Failure;
     DeviceSessionWire session(&pairing, &hub, true), probe(&pairing, &hub);
+    DeviceSessionWire scheduleProbe(&pairing, &hub);
+    LinkedScheduleInbox inbox(coordination.filePath(own + ".schedule.json"));
+    const qint64 scheduleNow = 1797163200000LL;
+    const QJsonObject schedulePlan{{"id", "845dfef3-08db-4c12-930f-312f58d4ff49"},
+        {"action", "rooms"}, {"at", scheduleNow + 60000}, {"revision", 1}, {"withdrawn", false}};
+    if (phone) inbox.start(scheduleNow);
+    bool scheduleStarted = false, scheduleDone = false, gotLock = false;
+    int scheduleResponses = 0, scheduleAttempts = 0, lockAttempts = 0;
+    inbox.setPermission([&](const QByteArray &pin, const QString &action) {
+        return fileRead("schedule-owner-granted") == "ok" && action == "rooms" && pin == QByteArray::fromHex(fileRead(other + ".pin"));
+    });
+    if (phone) session.setScheduleReceiver([&](const QByteArray &pin, const QJsonObject &plan) {
+        if (plan != schedulePlan || pin != QByteArray::fromHex(fileRead(other + ".pin"))) {
+            app.exit(85); return QJsonObject{};
+        }
+        const auto ack = inbox.receive(pin, plan, scheduleNow);
+        if (fileRead("schedule-owner-granted") != "ok") {
+            if (ack.value("code") != QJsonValue("denied") || !inbox.rows().isEmpty()) app.exit(86);
+        } else if (ack.value("code") != QJsonValue("recorded") ||
+                   LinkedScheduleInbox(coordination.filePath(own + ".schedule.json")).rows().size() != 1) app.exit(87);
+        return ack;
+    });
+    QObject::connect(&scheduleProbe, &DeviceSessionWire::scheduleReply, &app,
+        [&](const QByteArray &pin, const QJsonObject &ack) {
+            if (phone || pin != QByteArray::fromHex(fileRead(other + ".pin")) ||
+                ack.value("id") != schedulePlan.value("id") || ack.value("revision") != schedulePlan.value("revision") ||
+                ack.value("code") != QJsonValue(++scheduleResponses == 1 ? "denied" : "recorded"))
+                app.exit(88);
+        });
+    const auto scheduleAttempt = [&] {
+        ++scheduleAttempts;
+        return scheduleProbe.submitSchedule(QString::fromLatin1(fileRead(other + ".id")),
+                  QByteArray::fromHex(fileRead(other + ".pin")), schedulePlan);
+    };
+    QObject::connect(&scheduleProbe, &DeviceSessionWire::scheduleSubmissionFinished, &app, [&] {
+        const auto failure = scheduleProbe.failure();
+        // The real sender must keep this revision pending after a dropped
+        // connection. Resend the identical request, not a new schedule.
+        if (failure == DeviceSessionWire::Failure::ClosedBeforeApproval && scheduleAttempts < 3) {
+            QTimer::singleShot(180, &app, [&] { if (!scheduleAttempt()) app.exit(90); });
+            return;
+        }
+        if (phone || failure != DeviceSessionWire::Failure::None ||
+            scheduleResponses < 1 || scheduleResponses > 2) {
+            std::fprintf(stderr, "%s schedule request finished: failure=%d receipts=%d\n",
+                qPrintable(role), int(failure), scheduleResponses);
+            app.exit(89); return;
+        }
+        if (scheduleResponses == 1) {
+            // Stand-in for the owner changing only this device's permission,
+            // after the initial denial has actually made it back to the PC.
+            if (!fileWrite("schedule-owner-granted", "ok")) { app.exit(93); return; }
+            scheduleAttempts = 0;
+            QTimer::singleShot(180, &app, [&] { if (!scheduleAttempt()) app.exit(90); });
+        } else {
+            scheduleDone = true;
+            if (gotLock && !fileWrite("probe-confirmed", "ok")) app.exit(91);
+        }
+    });
     session.setLockStateProvider([] { return LockState::Unlocked; });
-    bool sessionTest = false, startedOffer = false, localApproved = false, gotLock = false;
+    bool sessionTest = false, startedOffer = false, localApproved = false;
     bool gotList = false, storageStopped = false, startedDecline = false, receivedDecline = false;
     int inboundOfferCount = 0;
     int shutdownOffers = 0, shutdownAttempts = 0, shutdownExecutions = 0;
@@ -161,7 +221,19 @@ int main(int argc, char **argv) {
         gotLock = true;
     });
     QObject::connect(&probe, &DeviceSessionWire::lockProbeFinished, &app, [&] {
-        if (!gotLock || !fileWrite("probe-confirmed", "ok")) app.exit(39);
+        if (!gotLock && probe.failure() == Failure::ClosedBeforeApproval && lockAttempts < 3) {
+            QTimer::singleShot(180, &app, [&] {
+                ++lockAttempts;
+                if (!probe.probeLockState(QString::fromLatin1(fileRead(other + ".id")),
+                          QByteArray::fromHex(fileRead(other + ".pin")))) app.exit(39);
+            });
+            return;
+        }
+        if (!gotLock || probe.failure() != Failure::None) {
+            std::fprintf(stderr, "%s lock probe finished: failure=%d gotLock=%d\n",
+                qPrintable(role), int(probe.failure()), gotLock);
+            app.exit(39);
+        }
     });
     QObject::connect(&session, &DeviceSessionWire::sessionStarted, &app, [&](quint32 caps, bool producing) {
         if (caps == Caps::Clipboard) {
@@ -252,7 +324,11 @@ int main(int argc, char **argv) {
             receivedDecline = session.failure() == Failure::Declined;
             if (!receivedDecline || !fileWrite("decline-seen", "ok")) app.exit(44);
         } else if (!storageStopped) {
-            if ((!phone && !gotList) || session.failure() != Failure::None) { app.exit(45); return; }
+            if ((!phone && !gotList) || session.failure() != Failure::None) {
+                std::fprintf(stderr, "%s storage stopped: failure=%d approved=%d gotList=%d scheduleDone=%d\n",
+                    qPrintable(role), int(session.failure()), localApproved, gotList, scheduleDone);
+                app.exit(45); return;
+            }
             storageStopped = true;
         }
     });
@@ -350,7 +426,18 @@ int main(int argc, char **argv) {
                         || !session.connectToDevice(otherId, otherPin, Caps::Storage)) { app.exit(49); return; }
                     startedOffer = true;
                 }
+                if (gotLock && !scheduleStarted && fileRead("storage-offered") == "ok") {
+                    if (scheduleProbe.submitSchedule(otherId, QByteArray(32, 'x'), schedulePlan) ||
+                        scheduleProbe.failure() != Failure::Identity ||
+                        !scheduleAttempt()) {
+                        std::fprintf(stderr, "%s first schedule could not start: %d\n",
+                            qPrintable(role), int(scheduleProbe.failure()));
+                        app.exit(92); return;
+                    }
+                    scheduleStarted = true;
+                }
                 if (!gotLock && fileRead("storage-offered") == "ok" && fileRead("probe-sent") != "ok") {
+                    ++lockAttempts;
                     if (!probe.probeLockState(otherId, otherPin) || !fileWrite("probe-sent", "ok")) { app.exit(50); return; }
                 }
                 if (storageStopped && !startedDecline) {
