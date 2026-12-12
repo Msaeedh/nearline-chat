@@ -100,11 +100,12 @@ ColumnLayout {
         removeDialog.open()
     }
 
-    function copyDroppedFile(urls) {
+    function copyDroppedFiles(urls) {
         if (!visible || busy || volumeList || comparisonState !== "" || !location.length
-                || !urls || urls.length !== 1 || !String(urls[0]).toLowerCase().startsWith("file:///"))
+                || !urls || urls.length < 1 || urls.length > 32
+                || !Array.from(urls).every(url => String(url).toLowerCase().startsWith("file:///")))
             return false
-        return bridge.storageUpload(urls[0]) === true
+        return bridge.storageUploadBatch(Array.from(urls)) === true
     }
 
     function stillHere() {
@@ -317,6 +318,14 @@ ColumnLayout {
                     Accessible.description: qsTr("Stops the transfer and disconnects linked storage.")
                     onClicked: browser.bridge.stop()
                 }
+            }
+            Label {
+                objectName: "linkedStorageBatchPosition"
+                Layout.fillWidth: true
+                visible: Number(browser.transfer.batchCount) > 1
+                color: browser.app.hint
+                text: qsTr("File %1 of %2").arg(Number(browser.transfer.batchPosition || 1))
+                    .arg(Number(browser.transfer.batchCount || 0))
             }
             ProgressBar {
                 objectName: "linkedStorageProgress"
@@ -595,14 +604,14 @@ ColumnLayout {
             objectName: "linkedStorageDropTarget"
             parent: list
             anchors.fill: parent
-            maxFiles: 1
+            maxFiles: 32
             z: 5
             enabled: !["android", "ios"].includes(Qt.platform.os) && browser.visible && !browser.busy && !browser.volumeList
                 && browser.comparisonState === "" && browser.location.length > 0
             accent: browser.app.accent
             surface: browser.app.sidebar
-            hint: qsTr("Drop one file to copy it to %1").arg(browser.location)
-            stageFiles: urls => browser.copyDroppedFile(urls)
+            hint: qsTr("Drop files to copy them to %1").arg(browser.location)
+            stageFiles: urls => browser.copyDroppedFiles(urls)
         }
 
         delegate: Column {

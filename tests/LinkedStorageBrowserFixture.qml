@@ -20,18 +20,19 @@ ApplicationWindow {
         session.storageTransfer = step === 0 ? ({}) :
             ({name:"large.bin", total: step === 1 ? -1 : 5368709120,
                 bytes: step === 1 ? 0 : step === 2 ? 2684354560 : 5368709120,
-                upload: step !== 1, finalizing: step === 3, retry: step === 4})
+                upload: step !== 1, finalizing: step === 3, retry: step === 4,
+                batchCount: step === 2 ? 3 : 0, batchPosition: 2})
     }
     function exerciseDrops() {
-        if (browser.copyDroppedFile(["https://example.test/a.txt"])) return false
-        if (browser.copyDroppedFile(["file:///a.txt", "file:///b.txt"])) return false
+        if (browser.copyDroppedFiles(["https://example.test/a.txt"])) return false
+        if (browser.copyDroppedFiles(Array(33).fill("file:///a.txt"))) return false
         session.storageVolumeList = true
-        if (browser.copyDroppedFile(["file:///a.txt"])) return false
+        if (browser.copyDroppedFiles(["file:///a.txt"])) return false
         session.storageVolumeList = false
         session.storageBusy = true
-        if (browser.copyDroppedFile(["file:///a.txt"])) return false
+        if (browser.copyDroppedFiles(["file:///a.txt"])) return false
         session.storageBusy = false
-        if (!browser.copyDroppedFile(["file:///a.txt"])) return false
+        if (!browser.copyDroppedFiles(["file:///a.txt"])) return false
         return win.dropCount === 1
     }
     property alias rows: session.storageRows
@@ -66,9 +67,10 @@ ApplicationWindow {
         property string storageComparisonState: ""
         property var storageRows: [{name:"local.txt", size:5, directory:false}]
         property var storageComparisonRows: [{name:"local.txt", status:"differentSize", localBytes:4, remoteBytes:5}]
-        function storageUpload(source) {
-            if (String(source) !== "file:///a.txt") return false
-            win.dropCount++
+        function storageUploadBatch(sources) {
+            if (!sources.length || sources.some(source => !/^file:\/\/\/[ab]\.txt$/.test(String(source))))
+                return false
+            win.dropCount += sources.length
             return true
         }
         function clearStorageComparison() {

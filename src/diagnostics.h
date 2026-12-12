@@ -68,6 +68,7 @@ enum class Code : int {
     LinkedTransferInvalidLength = 1346,
     LinkedTransferDestinationWrite = 1347,
     LinkedTransferTimedOut = 1348,
+    LinkedTransferInvalidSelection = 1349,
     ShutdownNotAccepted = 1350,
     ShutdownNotConfirmed = 1351,
     SystemMicOutputRequired = 1352,

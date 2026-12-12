@@ -77,6 +77,7 @@ public:
     Q_INVOKABLE void storageBack();
     Q_INVOKABLE void storageDownload(const QString &name);
     Q_INVOKABLE bool storageUpload(const QUrl &source);
+    Q_INVOKABLE bool storageUploadBatch(const QVariantList &sources);
     QVariantMap storageTransfer() const;
     Q_INVOKABLE void retryStorageTransfer();
     Q_INVOKABLE void storageCreateFolder(const QString &name);
@@ -224,6 +225,12 @@ private:
     std::shared_ptr<LinkedStorageHost> storageHost_;
     quint64 storageEpoch_ = 0;
     qint64 storageAndroidSession_ = 0, storageRemaining_ = 0;
+    struct StorageBatch {
+        QList<QUrl> remaining;
+        QString location;
+        int count = 0;
+        int copied = 0;
+    } storageBatch_;
     struct StorageTransfer {
         QString name;
         QString location;

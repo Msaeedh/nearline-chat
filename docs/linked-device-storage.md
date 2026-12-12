@@ -30,3 +30,6 @@ Try opening the same drive on the sharing PC in File Explorer while signed in as
 ### Transfer feedback (development build)
 
 The Device Storage browser shows the file name, direction and byte counts while a copy runs. Upload progress counts only acknowledged bytes; Nearline waits for the destination to finish saving before reporting completion. **Cancel** ends the linked storage session, not just the current copy. **Retry** is offered if the linked device rejected the initial request and the same folder is still open; retry starts again, it does not resume a partial copy. After a disconnect, reconnect and check the destination before trying again. Existing files are never replaced by a retry.
+
+
+On desktop, drag and drop up to 32 regular files onto the current linked folder. Nearline checks the entire selection first, then copies files in order to that same folder, never moving or replacing files. The progress card identifies the current file's position in the batch. If a copy fails, pending files are not started; completed files stay where they were copied.

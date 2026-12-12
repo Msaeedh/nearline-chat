@@ -87,9 +87,10 @@ int main(int argc, char **argv)
     };
     const auto local = QUrl::fromLocalFile(QStringLiteral("/a.txt"));
     REQUIRE(!drop({local}, Qt::MoveAction));
-    REQUIRE(!drop({local, local}, Qt::CopyAction));
-    REQUIRE(drop({local}, Qt::CopyAction | Qt::MoveAction));
-    REQUIRE(win->property("dropCount").toInt() == 2);
+    const auto another = QUrl::fromLocalFile(QStringLiteral("/b.txt"));
+    REQUIRE(!drop(QList<QUrl>(33, local), Qt::CopyAction));
+    REQUIRE(drop({local, another}, Qt::CopyAction | Qt::MoveAction));
+    REQUIRE(win->property("dropCount").toInt() == 3);
     engine.load(QUrl(QStringLiteral("qrc:/nearline/tests/LinkedStorageBrowserFixture.qml")));
     REQUIRE(engine.rootObjects().size() == 2);
     auto *secondBrowser = engine.rootObjects().last()->findChild<QObject *>("linkedStorageBrowser");
@@ -105,6 +106,9 @@ int main(int argc, char **argv)
     REQUIRE(transfer(1) && progress->property("indeterminate").toBool());
     REQUIRE(label->property("text").toString().contains(QStringLiteral("this device")));
     REQUIRE(transfer(2) && progress->property("value").toDouble() == 0.5);
+    auto *position = win->findChild<QObject *>("linkedStorageBatchPosition");
+    REQUIRE(position && position->property("visible").toBool()
+            && position->property("text").toString() == QStringLiteral("File 2 of 3"));
     REQUIRE(label->property("text").toString().contains(QStringLiteral("linked device")));
     REQUIRE(transfer(3) && progress->property("indeterminate").toBool());
     REQUIRE(QMetaObject::invokeMethod(cancel, "clicked") && win->property("stops").toInt() == 1);

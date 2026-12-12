@@ -83,6 +83,7 @@ This catalog is incremental; an error without a code may still occur. Success, o
 | NL-1346 | The file size was missing or invalid. |
 | NL-1347 | The download could not be written locally; check free space and folder access. |
 | NL-1348 | The linked device stopped responding during the storage operation. |
+| NL-1349 | The drop was not copied: choose at most 32 regular local files with distinct names. |
 
 ## Rooms
 

@@ -1694,7 +1694,8 @@ QVariantMap DeviceCompanion::storageTransfer() const {
     return {{"name", storageTransfer_.name}, {"location", storageTransfer_.location},
             {"bytes", storageTransfer_.bytes}, {"total", storageTransfer_.total},
             {"upload", storageTransfer_.upload}, {"retry", storageTransfer_.retry},
-            {"finalizing", storageAction_ == "write-close"}};
+            {"finalizing", storageAction_ == "write-close"},
+            {"batchCount", storageBatch_.count}, {"batchPosition", storageBatch_.copied + 1}};
 }
 
 void DeviceCompanion::retryStorageTransfer() {
@@ -1784,6 +1785,37 @@ bool DeviceCompanion::storageUpload(const QUrl &source) {
     return false;
 }
 
+bool DeviceCompanion::storageUploadBatch(const QVariantList &sources) {
+    if (state_ != "storageBrowsing" || storageBusy() || !storageListingReady_ || storageVolumeList_
+            || storageBatch_.count || sources.isEmpty()) return false;
+    constexpr int batchLimit = 32;
+    QList<QUrl> queue;
+    QSet<QString> names;
+    if (sources.size() <= batchLimit) {
+        for (const auto &source : sources) {
+            const auto url = source.toUrl();
+            if (!url.isLocalFile() || !url.host().isEmpty() || url.hasQuery() || url.hasFragment()) break;
+            const QFileInfo file(url.toLocalFile());
+            const auto name = file.fileName();
+            if (!file.isFile() || file.isSymLink() || name.isEmpty() || name.size() > 180
+                    || names.contains(name.toCaseFolded())) break;
+            names.insert(name.toCaseFolded());
+            queue.append(url);
+        }
+    }
+    if (queue.size() != sources.size()) {
+        setState("storageBrowsing", withCode(DiagnosticCode::LinkedTransferInvalidSelection,
+            tr("Choose up to 32 regular local files with different names. The selection was not copied.")));
+        return false;
+    }
+    if (queue.size() == 1) return storageUpload(queue.constFirst());
+    storageBatch_ = {queue, storageLocation_, int(queue.size()), 0};
+    const auto first = storageBatch_.remaining.takeFirst();
+    if (storageUpload(first)) return true;
+    storageBatch_ = {};
+    return false;
+}
+
 void DeviceCompanion::nextUpload() {
     if (!storageUpload_) { stop(); return; }
     if (!storageRemaining_) {
@@ -1815,11 +1847,14 @@ void DeviceCompanion::receiveStorage(const QJsonObject &response) {
     }
     if (!response.value("ok").toBool()) {
         storageCompletion_.clear();
+        const auto batch = std::exchange(storageBatch_, StorageBatch{});
+        const auto stopped = batch.count > 1
+            ? tr("Batch stopped after %1 of %2 files were copied. ").arg(batch.copied).arg(batch.count) : QString{};
         const bool streaming = action == "read" || action == "write" || action == "write-close";
         storageUpload_.reset(); storageDownload_.reset();
         if (streaming) {
             stop();
-            setState("idle", withCode(DiagnosticCode::LinkedFolderLostDuringTransfer, tr("Transfer stopped because the shared location became unavailable.")));
+            setState("idle", withCode(DiagnosticCode::LinkedFolderLostDuringTransfer, stopped + tr("Transfer stopped because the shared location became unavailable.")));
         } else {
             const bool browsing = action == "list" || action == "enter" || action == "back";
             if ((action == "read-open" || action == "write-open") && !storageTransfer_.name.isEmpty())
@@ -1827,7 +1862,7 @@ void DeviceCompanion::receiveStorage(const QJsonObject &response) {
             const auto reason = response.value("error").toString();
             if ((action == "read-open" || action == "write-open") && reason == "invalid-file-length")
                 setState("storageBrowsing", withCode(DiagnosticCode::LinkedTransferInvalidLength,
-                    tr("The linked device could not determine the file size.")));
+                    stopped + tr("The linked device could not determine the file size.")));
             else if (browsing && reason == "windows-volume-unavailable")
                 setState("storageBrowsing", withCode(DiagnosticCode::WindowsVolumeUnavailable,
                     tr("That drive is no longer available. Check it on the PC, then refresh the drive list.")));
@@ -1841,7 +1876,7 @@ void DeviceCompanion::receiveStorage(const QJsonObject &response) {
                 setState("storageBrowsing", withCode(DiagnosticCode::WindowsBrowseFailed,
                     tr("Windows could not read this folder listing. Open it on the PC to check that it is available.")));
             else setState("storageBrowsing", withCode(DiagnosticCode::StorageOperationFailed,
-                tr("The shared device could not complete that operation. Check the file or folder and try again.")));
+                stopped + tr("The shared device could not complete that operation. Check the file or folder and try again.")));
         }
         return;
     }
@@ -1903,9 +1938,24 @@ void DeviceCompanion::receiveStorage(const QJsonObject &response) {
         storageTransfer_.bytes = storageTransfer_.total - storageRemaining_;
         nextUpload();
     } else if (action == "write-close" || action == "mkdir" || action == "remove") {
-        if (action == "write-close" && !storageTransfer_.name.isEmpty())
-            storageCompletion_ = tr("Copied %1 to the linked device.").arg(storageTransfer_.name);
         storageUpload_.reset();
+        if (action == "write-close" && storageBatch_.count > 1) {
+            ++storageBatch_.copied;
+            if (!storageBatch_.remaining.isEmpty()) {
+                const auto next = storageBatch_.remaining.takeFirst();
+                if (storageBatch_.location == storageLocation_ && storageUpload(next)) return;
+                const auto batch = std::exchange(storageBatch_, StorageBatch{});
+                storageTransfer_ = {};
+                if (state_ == "storageBrowsing")
+                    setState("storageBrowsing", tr("Batch stopped after %1 of %2 files were copied. %3")
+                        .arg(batch.copied).arg(batch.count).arg(message_));
+                return;
+            }
+            storageCompletion_ = tr("Copied %1 files to the linked device.").arg(storageBatch_.copied);
+            storageBatch_ = {};
+        } else if (action == "write-close" && !storageTransfer_.name.isEmpty()) {
+            storageCompletion_ = tr("Copied %1 to the linked device.").arg(storageTransfer_.name);
+        }
         storageRefresh();
     }
     emit changed();
@@ -1924,6 +1974,7 @@ void DeviceCompanion::resetStorage() {
     storageVolumeList_ = true;
     storageRows_.clear(); storageAction_.clear(); storageLocation_.clear(); storageDestination_.clear();
     storageRemaining_ = 0;
+    storageBatch_ = {};
     storageTransfer_ = {};
     storageCompletion_.clear();
     storageDownload_.reset(); storageUpload_.reset();
