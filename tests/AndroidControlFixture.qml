@@ -58,6 +58,7 @@ Window {
         property string storageLocation: ""
         property var storageRows: []
         property bool storageRenameAvailable: false
+        property string storageDragName: ""
         property var storageTransfer: ({})
         property int androidLockAllowed: 0
         property var devices: [

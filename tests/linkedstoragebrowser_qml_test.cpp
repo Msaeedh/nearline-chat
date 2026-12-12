@@ -63,6 +63,16 @@ int main(int argc, char **argv)
     REQUIRE(QMetaObject::invokeMethod(rename, "clicked"));
     REQUIRE(win->property("renamed").toString() == QStringLiteral("Photo.png → Trip.png"));
 
+    QVariant prepared;
+    REQUIRE(QMetaObject::invokeMethod(win, "prepareTestDrag", Q_RETURN_ARG(QVariant, prepared)));
+    auto *dragHandle = win->findChild<QObject *>("linkedStorageDragHandle");
+    auto *discardDrag = win->findChild<QObject *>("linkedStorageDiscardDrag");
+    REQUIRE(prepared.toBool() && dragHandle && discardDrag);
+    REQUIRE(dragHandle->property("visible").toBool()
+            && dragHandle->property("text").toString().contains(QStringLiteral("Photo.png")));
+    REQUIRE(QMetaObject::invokeMethod(discardDrag, "clicked"));
+    REQUIRE(!dragHandle->property("visible").toBool());
+
     auto *viewMode = win->findChild<QObject *>("linkedStorageViewMode");
     auto *browser = win->findChild<QObject *>("linkedStorageBrowser");
     REQUIRE(viewMode && browser && browser->property("viewMode").toInt() == 1);

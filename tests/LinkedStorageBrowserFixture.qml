@@ -37,6 +37,10 @@ ApplicationWindow {
     }
     property string renamed: ""
     function showRename() { browser.beginRename("Photo.png", false) }
+    function prepareTestDrag() {
+        if (browser.prepareDrag("Work")) return false
+        return browser.prepareDrag("Photo.png")
+    }
     property alias rows: session.storageRows
     function addSampleRows() {
         session.storageRows = [{name:"memo.txt", size:5, directory:false},
@@ -60,6 +64,10 @@ ApplicationWindow {
         property string storageLocation: "/project"
         property bool storageBusy: false
         property bool storageRenameAvailable: true
+        property string storageDragName: ""
+        function prepareStorageDrag(name) { storageDragName = name; return true }
+        function discardStorageDrag() { storageDragName = "" }
+        function startStorageDrag() {}
         function storageRename(source, target) {
             win.renamed = source + " → " + target
             return true

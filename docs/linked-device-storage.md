@@ -36,3 +36,10 @@ On desktop, drag and drop up to 32 regular files onto the current linked folder.
 
 
 Use **Rename** from an item's More menu in a linked folder. Rename stays within that folder, never replaces an existing item, and does not apply to a drive or protected location. Windows uses a same-directory handle-based operation. Android uses the no-replace capability provided by the platform and refuses when the filesystem does not support it. Update both devices to use rename; previous versions do not advertise the action. Physical-filesystem support must still be verified.
+
+
+### Windows drag-out prototype
+
+In the in-app browser, choose **Prepare Explorer drag…** from a file's More menu. Nearline reads that one file into a temporary copy only after this explicit request. When ready, drag the preparation handle into a Windows Explorer folder or onto the desktop. Nearline offers a native copy drop only using [Qt drag-and-drop](https://doc.qt.io/qt-6/qdrag.html); it never moves or deletes the remote original. Explorer owns destination selection and conflict prompts.
+
+Discarding an unused preparation, changing the listed folder, closing the storage session, or canceling the drag clears the pending copy. An unused preparation expires after two minutes. After Windows accepts a drop, Nearline keeps the source briefly (up to five minutes while the app runs) to let Explorer read it; the final move/copy result belongs to Explorer. Check the destination. This is a two-step prototype, not a one-gesture virtual file. It is not a substitute for testing large files, cancel, and actual Explorer drop on Windows 11. If the Nearline process is unexpectedly killed, its temporary directory may remain in the current user's temp folder.

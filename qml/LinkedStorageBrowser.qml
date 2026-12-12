@@ -122,6 +122,13 @@ ColumnLayout {
         renameDialog.open()
     }
 
+    readonly property string preparedName: String(bridge.storageDragName || "")
+    function prepareDrag(name) {
+        if (visible && !busy && !volumeList && existing(name, false))
+            return bridge.prepareStorageDrag(name) === true
+        return false
+    }
+
     function stillHere() {
         return visible && !busy && !volumeList && dialogLocation === location
     }
@@ -316,6 +323,7 @@ ColumnLayout {
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
                     text: browser.transfer.retry ? qsTr("Copy not started: %1").arg(browser.transfer.name || "")
+                        : browser.transfer.drag ? qsTr("Preparing drag copy: %1").arg(browser.transfer.name || "")
                         : browser.transfer.upload ? qsTr("Copying to linked device: %1").arg(browser.transfer.name || "")
                         : qsTr("Copying to this device: %1").arg(browser.transfer.name || "")
                 }
@@ -366,6 +374,40 @@ ColumnLayout {
                         .arg(browser.formatSize(Number(browser.transfer.total)))
                     : qsTr("Waiting for the linked device…")
             }
+        }
+    }
+
+    RowLayout {
+        objectName: "linkedStoragePreparedDrag"
+        Layout.fillWidth: true
+        visible: browser.preparedName.length > 0
+        Label {
+            id: dragGrip
+            objectName: "linkedStorageDragHandle"
+            Layout.fillWidth: true
+            Accessible.name: qsTr("Drag %1 into File Explorer").arg(browser.preparedName)
+            text: Accessible.name
+            padding: 10
+            color: browser.app.accent
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            background: Rectangle {
+                radius: 8
+                color: browser.app.raised
+                border.color: browser.app.accent
+            }
+            HoverHandler { cursorShape: Qt.OpenHandCursor }
+            DragHandler {
+                target: null
+                acceptedDevices: PointerDevice.Mouse
+                onActiveChanged: if (active && !browser.busy) Qt.callLater(() => browser.bridge.startStorageDrag())
+            }
+        }
+        StorageButton {
+            objectName: "linkedStorageDiscardDrag"
+            text: qsTr("Discard copy")
+            enabled: !browser.busy
+            onClicked: browser.bridge.discardStorageDrag()
         }
     }
 
@@ -587,6 +629,12 @@ ColumnLayout {
                 text: item.directory ? qsTr("Open folder") : qsTr("Download")
                 enabled: primary.enabled
                 onTriggered: primary.clicked()
+            }
+            MenuItem {
+                text: qsTr("Prepare Explorer drag…")
+                visible: Qt.platform.os === "windows" && !browser.volumeList && !item.directory
+                enabled: primary.enabled && visible
+                onTriggered: browser.prepareDrag(item.name)
             }
             MenuItem {
                 text: qsTr("Rename…")

@@ -17,6 +17,8 @@
 #include <QStandardPaths>
 #include <QClipboard>
 #include <QMimeData>
+#include <QDrag>
+#include <QTemporaryDir>
 #include <QAudioDevice>
 #include <QMediaDevices>
 #include <QCryptographicHash>
@@ -1566,12 +1568,13 @@ void DeviceCompanion::serveStorage(const QJsonObject &request) {
 }
 
 bool DeviceCompanion::sendStorage(const QString &action, const QJsonObject &args) {
-    if (state_ != "storageBrowsing" || !storageAction_.isEmpty()) return false;
+    if (state_ != "storageBrowsing" || storageBusy()) return false;
     // A comparison refers to one immutable browsing snapshot, not a later response.
     clearStorageComparison();
     if (action == "list" || action == "enter" || action == "back") {
         storageListingReady_ = false;
         storageTransfer_ = {};
+        clearStorageDrag();
     }
     auto request = args;
     request.insert("action", action);
@@ -1698,7 +1701,7 @@ QVariantMap DeviceCompanion::storageTransfer() const {
     if (storageTransfer_.name.isEmpty() || state_ != "storageBrowsing") return {};
     return {{"name", storageTransfer_.name}, {"location", storageTransfer_.location},
             {"bytes", storageTransfer_.bytes}, {"total", storageTransfer_.total},
-            {"upload", storageTransfer_.upload}, {"retry", storageTransfer_.retry},
+            {"upload", storageTransfer_.upload}, {"retry", storageTransfer_.retry}, {"drag", storageTransfer_.drag},
             {"finalizing", storageAction_ == "write-close"},
             {"batchCount", storageBatch_.count}, {"batchPosition", storageBatch_.copied + 1}};
 }
@@ -1708,14 +1711,111 @@ void DeviceCompanion::retryStorageTransfer() {
             || !storageTransfer_.retry || storageTransfer_.location != storageLocation_) return;
     const auto attempt = storageTransfer_;
     if (attempt.upload) storageUpload(attempt.source);
+    else if (attempt.drag) prepareStorageDrag(attempt.name);
     else storageDownload(attempt.name);
 }
 
-void DeviceCompanion::storageDownload(const QString &name) {
+QString DeviceCompanion::storageDragName() const {
+    return storageDragFile_.isEmpty() ? QString() : QFileInfo(storageDragFile_).fileName();
+}
+
+void DeviceCompanion::clearStorageDrag() {
+#ifdef Q_OS_WIN
+    if (storageDragging_) QDrag::cancel();
+#endif
+    ++storageDragGeneration_;
+    storagePreparingDrag_ = false;
+    storageDragFile_.clear();
+    storageDragDir_.reset();
+}
+
+void DeviceCompanion::discardStorageDrag() {
+    if (storageBusy() || storageDragging_) return;
+    const bool ready = !storageDragFile_.isEmpty();
+    clearStorageDrag();
+    if (ready && state_ == "storageBrowsing") message_ = tr("Temporary drag copy discarded.");
+    emit changed();
+}
+
+bool DeviceCompanion::prepareStorageDrag(const QString &name) {
+#ifdef Q_OS_WIN
     if (state_ != "storageBrowsing" || storageBusy() || !storageListingReady_ || storageVolumeList_
-        || name.isEmpty() || name.size() > 180
-        || name == "." || name == ".." || name.contains(u'/') || name.contains(u'\\')
-        || name.contains(u':') || name.contains(QChar(0))) return;
+            || storageDragging_ || storageDragHandOffs_ >= 4) return false;
+    static const QRegularExpression reserved(QStringLiteral(
+        "^((CON|PRN|AUX|NUL|CONIN[$]|CONOUT[$]|COM[1-9¹²³]|LPT[1-9¹²³]))$"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (!nearline::explorer::validPart(name)
+            || reserved.match(name.section(u'.', 0, 0).trimmed()).hasMatch()) {
+        setState("storageBrowsing", tr("This file name cannot be used in Windows Explorer."));
+        return false;
+    }
+    bool regular = false;
+    for (const auto &row : storageRows_) {
+        const auto info = row.toMap();
+        if (info.value("name").toString() == name && !info.value("directory").toBool()) {
+            regular = true;
+            break;
+        }
+    }
+    if (!regular) return false;
+    clearStorageDrag();
+    storageDragDir_ = std::make_shared<QTemporaryDir>(QDir::temp().filePath(QStringLiteral("Nearline-copy-XXXXXX")));
+    if (!storageDragDir_->isValid()) {
+        clearStorageDrag();
+        setState("storageBrowsing", tr("Could not prepare a temporary file for dragging."));
+        return false;
+    }
+    const auto folder = storageDragDir_->path();
+    beginStorageDownload(name, folder, true);
+    if (storagePreparingDrag_) return true;
+    clearStorageDrag();
+#else
+    Q_UNUSED(name)
+#endif
+    return false;
+}
+
+void DeviceCompanion::startStorageDrag() {
+#ifdef Q_OS_WIN
+    if (state_ != "storageBrowsing" || storageBusy() || storageDragging_ || !storageDragDir_
+            || storageDragFile_.isEmpty() || storageDragHandOffs_ >= 4
+            || !(QGuiApplication::mouseButtons() & Qt::LeftButton)) return;
+    const auto file = QFileInfo(storageDragFile_);
+    if (!file.isFile() || file.isSymLink() || file.absolutePath() != storageDragDir_->path()) {
+        discardStorageDrag();
+        return;
+    }
+    // Hold the explicit temporary copy while the native target reads it.
+    auto payloadStorage = storageDragDir_;
+    const auto generation = storageDragGeneration_;
+    auto *drag = new QDrag(this);
+    auto *data = new QMimeData;
+    data->setUrls({QUrl::fromLocalFile(file.filePath())});
+    drag->setMimeData(data);
+    storageDragging_ = true;
+    emit changed();
+    const auto outcome = drag->exec(Qt::CopyAction, Qt::CopyAction);
+    storageDragging_ = false;
+    if (outcome == Qt::CopyAction) {
+        ++storageDragHandOffs_;
+        QTimer::singleShot(5 * 60 * 1000, this, [this, payloadStorage] {
+            --storageDragHandOffs_;
+            emit changed();
+        });
+    }
+    if (generation == storageDragGeneration_) {
+        clearStorageDrag();
+        if (state_ == "storageBrowsing")
+            message_ = outcome == Qt::CopyAction ? tr("Windows accepted the copy. Check the destination in Explorer.")
+                : tr("Drag canceled. The temporary copy was discarded.");
+    }
+    emit changed();
+#endif
+}
+
+void DeviceCompanion::storageDownload(const QString &name) {
+    if (state_ != "storageBrowsing" || storageBusy() || storageDragging_) return;
+    clearStorageDrag();
     auto base = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
 #ifdef Q_OS_ANDROID
     // App-owned downloads remain separate from the remote folder. No Android
@@ -1726,6 +1826,14 @@ void DeviceCompanion::storageDownload(const QString &name) {
     if (base.isEmpty() || !QDir().mkpath(dir)) {
         setState("storageBrowsing", tr("The download folder is unavailable on this device.")); return;
     }
+    beginStorageDownload(name, dir, false);
+}
+
+void DeviceCompanion::beginStorageDownload(const QString &name, const QString &dir, bool forDrag) {
+    if (state_ != "storageBrowsing" || storageBusy() || !storageListingReady_ || storageVolumeList_
+        || name.isEmpty() || name.size() > 180
+        || name == "." || name == ".." || name.contains(u'/') || name.contains(u'\\')
+        || name.contains(u':') || name.contains(QChar(0))) return;
     const auto path = QDir(dir).filePath(name);
     if (QFileInfo::exists(path)) {
         setState("storageBrowsing", tr("A download with that name already exists. It wasn’t overwritten.")); return;
@@ -1736,11 +1844,14 @@ void DeviceCompanion::storageDownload(const QString &name) {
     }
     storageDownload_ = std::move(output);
     storageDestination_ = path;
-    storageTransfer_ = {name, storageLocation_, {}, -1, 0, false, false};
+    storageTransfer_ = {name, storageLocation_, {}, -1, 0, false, false, forDrag};
+    storagePreparingDrag_ = forDrag;
+    if (forDrag) storageDragFile_.clear();
     message_.clear();
     if (!sendStorage("read-open", {{"name", name}})) {
         storageDownload_.reset();
         storageTransfer_ = {};
+        if (forDrag) clearStorageDrag();
         emit changed();
     }
 }
@@ -1852,6 +1963,7 @@ void DeviceCompanion::receiveStorage(const QJsonObject &response) {
     }
     if (!response.value("ok").toBool()) {
         storageCompletion_.clear();
+        if (storagePreparingDrag_) clearStorageDrag();
         const auto batch = std::exchange(storageBatch_, StorageBatch{});
         const auto stopped = batch.count > 1
             ? tr("Batch stopped after %1 of %2 files were copied. ").arg(batch.copied).arg(batch.count) : QString{};
@@ -1950,7 +2062,17 @@ void DeviceCompanion::receiveStorage(const QJsonObject &response) {
             storageDownload_->setAutoRemove(false);
             storageDownload_.reset();
             storageTransfer_ = {};
-            setState("storageBrowsing", tr("Saved to %1").arg(QDir::toNativeSeparators(storageDestination_)));
+            if (storagePreparingDrag_ && storageDragDir_) {
+                storagePreparingDrag_ = false;
+                storageDragFile_ = storageDestination_;
+                const auto expiry = storageDragGeneration_;
+                QTimer::singleShot(2 * 60 * 1000, this, [this, expiry] {
+                    if (expiry == storageDragGeneration_ && !storageDragging_) discardStorageDrag();
+                });
+                setState("storageBrowsing", tr("Temporary copy is ready to drag to File Explorer."));
+            } else {
+                setState("storageBrowsing", tr("Saved to %1").arg(QDir::toNativeSeparators(storageDestination_)));
+            }
         } else sendStorage("read");
     } else if (action == "write-open" || action == "write") {
         storageTransfer_.bytes = storageTransfer_.total - storageRemaining_;
@@ -1998,6 +2120,7 @@ void DeviceCompanion::resetStorage() {
     storageTransfer_ = {};
     storageCompletion_.clear();
     storageDownload_.reset(); storageUpload_.reset();
+    clearStorageDrag();
     storageAge_.invalidate(); storageRequestAge_.invalidate();
     auto host = storageHost_;
     if (storageWorker_ && storageThread_.isRunning())

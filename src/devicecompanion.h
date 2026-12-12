@@ -22,6 +22,7 @@
 #include "devicesessionwire.h"
 
 class PeerHub;
+class QTemporaryDir;
 
 class DeviceCompanion final : public QObject {
     Q_OBJECT
@@ -37,6 +38,7 @@ class DeviceCompanion final : public QObject {
     Q_PROPERTY(QString storageLocation READ storageLocation NOTIFY changed)
     Q_PROPERTY(bool storageBusy READ storageBusy NOTIFY changed)
     Q_PROPERTY(QVariantMap storageTransfer READ storageTransfer NOTIFY changed)
+    Q_PROPERTY(QString storageDragName READ storageDragName NOTIFY changed)
     Q_PROPERTY(bool storageCanGoBack READ storageCanGoBack NOTIFY changed)
     Q_PROPERTY(bool storageVolumeList READ storageVolumeList NOTIFY changed)
     Q_PROPERTY(bool storageRenameAvailable READ storageRenameAvailable NOTIFY changed)
@@ -67,7 +69,7 @@ public:
     QVariantList storageRows() const { return storageRows_; }
     bool storageListingPartial() const { return storageListingPartial_; }
     QString storageLocation() const { return storageLocation_; }
-    bool storageBusy() const { return !storageAction_.isEmpty(); }
+    bool storageBusy() const { return storageDragging_ || !storageAction_.isEmpty(); }
     bool storageCanGoBack() const { return storageCanGoBack_; }
     Q_INVOKABLE bool requestStorage(const QString &id);
     bool explorerLabAvailable() const;
@@ -77,6 +79,10 @@ public:
     Q_INVOKABLE void storageEnter(const QString &name);
     Q_INVOKABLE void storageBack();
     Q_INVOKABLE void storageDownload(const QString &name);
+    QString storageDragName() const;
+    Q_INVOKABLE bool prepareStorageDrag(const QString &name);
+    Q_INVOKABLE void startStorageDrag();
+    Q_INVOKABLE void discardStorageDrag();
     Q_INVOKABLE bool storageUpload(const QUrl &source);
     Q_INVOKABLE bool storageUploadBatch(const QVariantList &sources);
     QVariantMap storageTransfer() const;
@@ -242,6 +248,7 @@ private:
         qint64 bytes = 0;
         bool upload = false;
         bool retry = false;
+        bool drag = false;
     } storageTransfer_;
     bool storageServing_ = false, storageCanGoBack_ = false, storageVolumeList_ = true;
     bool storageRenameAvailable_ = false;
@@ -253,7 +260,14 @@ private:
     QVariantList storageComparisonRows_;
     QString storageComparisonState_;
     std::unique_ptr<QFile> storageUpload_;
+    void beginStorageDownload(const QString &name, const QString &dir, bool forDrag);
+    void clearStorageDrag();
     std::unique_ptr<QTemporaryFile> storageDownload_;
+    std::shared_ptr<QTemporaryDir> storageDragDir_;
+    QString storageDragFile_;
+    bool storageDragging_ = false, storagePreparingDrag_ = false;
+    int storageDragHandOffs_ = 0;
+    quint64 storageDragGeneration_ = 0;
     QElapsedTimer storageAge_, storageRequestAge_;
     QElapsedTimer androidApprovalAge_, lockAge_, shutdownAge_;
     QString requestedDevice_;
