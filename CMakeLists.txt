@@ -200,7 +200,7 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
         target_link_libraries(NearlineWindowsDeviceGuardTest PRIVATE Qt6::Core Qt6::Gui User32 Gdi32 Wtsapi32 Advapi32)
         add_test(NAME nearline-windows-device-guard COMMAND NearlineWindowsDeviceGuardTest)
         add_executable(NearlineWindowsVirtualFileTest
-            tests/windowsvirtualfile_test.cpp src/windowsvirtualfile.cpp)
+            tests/windowsvirtualfile_test.cpp src/windowsvirtualfile.cpp src/windowsvirtualstream.cpp)
         target_include_directories(NearlineWindowsVirtualFileTest PRIVATE src)
         target_link_libraries(NearlineWindowsVirtualFileTest PRIVATE Ole32 Shell32 Shlwapi User32 Uuid)
         add_test(NAME nearline-windows-virtual-file COMMAND NearlineWindowsVirtualFileTest)

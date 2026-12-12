@@ -1,10 +1,13 @@
 #include "windowsvirtualfile.h"
+#include "windowsvirtualstream.h"
 
 #include <windows.h>
 #include <ole2.h>
 #include <shlobj.h>
 #include <shlwapi.h>
+#include <algorithm>
 #include <array>
+#include <limits>
 #include <cstdio>
 #include <cwchar>
 
@@ -75,6 +78,52 @@ int main() {
     available = false;
     CHECK(data->GetData(&contents, &medium) == STG_E_REVERTED && medium.tymed == TYMED_NULL && opened == 2);
     data->Release();
+
+    // A logical >5 GiB file needs no allocation. Read across a >4 GiB
+    // offset, clone the cursor, and check cancellation and bounded CopyTo.
+    IStream *stream = nullptr;
+    ULONG largestRequest = 0;
+    available = true;
+    const auto readAt = [&](std::uint64_t at, void *target, ULONG count, ULONG *out) -> HRESULT {
+        *out = 0;
+        if (!available) return STG_E_REVERTED;
+        largestRequest = std::max(largestRequest, count);
+        auto *payload = static_cast<unsigned char *>(target);
+        for (ULONG i = 0; i < count; ++i) payload[i] = static_cast<unsigned char>((at + i) % 251);
+        *out = count;
+        return S_OK;
+    };
+    CHECK(createStream(file, size, readAt, &stream) == S_OK && stream != nullptr);
+    STATSTG stat{};
+    CHECK(stream->Stat(&stat, STATFLAG_DEFAULT) == S_OK && stat.cbSize.QuadPart == size &&
+          stat.pwcsName && std::wcscmp(stat.pwcsName, file) == 0);
+    CoTaskMemFree(stat.pwcsName);
+    LARGE_INTEGER where{};
+    where.QuadPart = (4LL << 30) + 77;
+    CHECK(stream->Seek(where, STREAM_SEEK_SET, nullptr) == S_OK);
+    IStream *clone = nullptr;
+    CHECK(stream->Clone(&clone) == S_OK && clone != nullptr);
+    std::array<unsigned char, 140000> longBuffer{};
+    CHECK(stream->Read(longBuffer.data(), ULONG(longBuffer.size()), &nread) == S_OK && nread == longBuffer.size());
+    CHECK(longBuffer[0] == where.QuadPart % 251 && longBuffer[139999] == (where.QuadPart + 139999) % 251);
+    CHECK(largestRequest <= 65536);
+    CHECK(clone->Read(bytes.data(), ULONG(bytes.size()), &nread) == S_OK &&
+          static_cast<unsigned char>(bytes[0]) == longBuffer[0]);
+    CHECK(stream->Write(bytes.data(), 1, &nread) == STG_E_ACCESSDENIED && nread == 0);
+    where.QuadPart = std::numeric_limits<std::int64_t>::min();
+    CHECK(stream->Seek(where, STREAM_SEEK_CUR, nullptr) == STG_E_INVALIDFUNCTION);
+    where.QuadPart = -3;
+    CHECK(clone->Seek(where, STREAM_SEEK_END, nullptr) == S_OK);
+    IStream *sink = SHCreateMemStream(nullptr, 0);
+    CHECK(sink);
+    ULARGE_INTEGER count{}, read{}, written{};
+    count.QuadPart = 4;
+    CHECK(clone->CopyTo(sink, count, &read, &written) == S_FALSE && read.QuadPart == 3 && written.QuadPart == 3);
+    sink->Release();
+    available = false;
+    CHECK(stream->Read(bytes.data(), ULONG(bytes.size()), &nread) == STG_E_REVERTED && nread == 0);
+    clone->Release();
+    stream->Release();
     OleUninitialize();
     return 0;
 }
