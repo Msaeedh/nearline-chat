@@ -27,6 +27,23 @@ int main(int argc, char **argv)
     REQUIRE(uploadButton->property("enabled").toBool() && mkdirButton->property("enabled").toBool());
     REQUIRE(files->property("count").toInt() == 1 && compared->property("count").toInt() == 0);
     REQUIRE(compareButton->property("enabled").toBool());
+    auto *search = win->findChild<QObject *>("linkedStorageSearch");
+    auto *sort = win->findChild<QObject *>("linkedStorageSort");
+    auto *type = win->findChild<QObject *>("linkedStorageTypeFilter");
+    REQUIRE(search && sort && type);
+    REQUIRE(QMetaObject::invokeMethod(win, "addSampleRows"));
+    const auto namesAre = [&](const char *expect) {
+        QVariant names;
+        return QMetaObject::invokeMethod(win, "visibleNames", Q_RETURN_ARG(QVariant, names))
+            && names.toString() == QString::fromLatin1(expect);
+    };
+    REQUIRE(sort->setProperty("currentIndex", 2) && namesAre("Work,Photo.png,other.png,memo.txt"));
+    REQUIRE(sort->setProperty("currentIndex", 3) && namesAre("Work,memo.txt,other.png,Photo.png"));
+    REQUIRE(type->setProperty("currentIndex", 1) && namesAre("Work,other.png,Photo.png"));
+    REQUIRE(search->setProperty("text", QStringLiteral("PHOTO")) && namesAre("Photo.png"));
+    REQUIRE(search->setProperty("text", QStringLiteral("missing")) && namesAre(""));
+    REQUIRE(search->setProperty("text", QString{}));
+
     REQUIRE(win->setProperty("compareState", "working"));
     REQUIRE(!compareButton->property("enabled").toBool());
     REQUIRE(win->setProperty("compareState", "ready"));

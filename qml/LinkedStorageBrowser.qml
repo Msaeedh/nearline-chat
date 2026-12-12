@@ -21,6 +21,51 @@ ColumnLayout {
     property string pendingRemoval: ""
     spacing: 7
 
+    function fileType(row) {
+        const name = String(row.name || "")
+        const dot = name.lastIndexOf(".")
+        return row.directory || dot < 1 ? "" : name.slice(dot + 1).toLowerCase()
+    }
+
+    readonly property var fileTypes: {
+        const types = []
+        for (const row of bridge.storageRows || []) {
+            const type = fileType(row)
+            if (type && !types.includes(type)) types.push(type)
+        }
+        return types.sort((a, b) => a.localeCompare(b))
+    }
+    readonly property var filteredRows: {
+        const query = storageSearch.text.trim().toLocaleLowerCase()
+        const type = typePicker.currentIndex > 0 ? fileTypes[typePicker.currentIndex - 1] : ""
+        const order = sortPicker.currentIndex
+        return (bridge.storageRows || []).filter(row => volumeList ||
+            ((!type || row.directory || fileType(row) === type)
+            && String(row.name || "").toLocaleLowerCase().includes(query))).slice().sort((a, b) => {
+            if (Boolean(a.directory) !== Boolean(b.directory)) return a.directory ? -1 : 1
+            const byName = String(a.name || "").localeCompare(String(b.name || ""))
+            if (!a.directory && (order === 2 || order === 3)) {
+                const left = Number(a.size), right = Number(b.size)
+                if ((left >= 0) !== (right >= 0)) return left >= 0 ? -1 : 1
+                if (left >= 0 && left !== right) return order === 2 ? right - left : left - right
+            }
+            if (!a.directory && order === 4) {
+                const byType = fileType(a).localeCompare(fileType(b))
+                if (byType) return byType
+            }
+            return order === 1 ? -byName : byName
+        })
+    }
+
+    property string peerLabel: ""
+    function confirmRemoval(name, directory) {
+        if (busy || volumeList || !existing(name, directory)) return
+        dialogLocation = location
+        pendingRemoval = name
+        removeDialog.directory = directory
+        removeDialog.open()
+    }
+
     function stillHere() {
         return visible && !busy && !volumeList && dialogLocation === location
     }
@@ -52,7 +97,11 @@ ColumnLayout {
         dismissTransientControls()
         if (bridge && typeof bridge.clearStorageComparison === "function") bridge.clearStorageComparison()
     }
-    onLocationChanged: if (dialogLocation !== location) dismissTransientControls()
+    onLocationChanged: {
+        if (dialogLocation !== location) dismissTransientControls()
+        storageSearch.clear()
+        typePicker.currentIndex = 0
+    }
 
     component StorageButton: NLButton {
         base: browser.app.raised
@@ -125,6 +174,51 @@ ColumnLayout {
                 folderName.clear()
                 createDialog.open()
             }
+        }
+    }
+
+    ColumnLayout {
+        Layout.fillWidth: true
+        visible: browser.comparisonState === "" && !browser.volumeList
+        TextField {
+            id: storageSearch
+            objectName: "linkedStorageSearch"
+            Layout.fillWidth: true
+            placeholderText: qsTr("Search this folder")
+            Accessible.name: placeholderText
+            palette.text: browser.app.ink
+            palette.base: browser.app.raised
+            palette.placeholderText: browser.app.hint
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            NLComboBox {
+                id: typePicker
+                objectName: "linkedStorageTypeFilter"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                theme: browser.app
+                Accessible.name: qsTr("File type filter")
+                model: [qsTr("All file types")].concat(browser.fileTypes.map(type => "." + type))
+                onModelChanged: currentIndex = 0
+            }
+            NLComboBox {
+                id: sortPicker
+                objectName: "linkedStorageSort"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                theme: browser.app
+                Accessible.name: qsTr("Sort files and folders")
+                model: [qsTr("Name: A to Z"), qsTr("Name: Z to A"), qsTr("Largest first"),
+                        qsTr("Smallest first"), qsTr("File type")]
+            }
+        }
+        Label {
+            Layout.fillWidth: true
+            visible: Boolean(browser.bridge.storageListingPartial)
+            color: browser.app.hint
+            text: qsTr("Only part of this folder is listed. Search and filters apply to the items shown.")
+            wrapMode: Text.WordWrap
         }
     }
 
@@ -230,57 +324,115 @@ ColumnLayout {
         spacing: 4
         clip: true
         visible: browser.comparisonState === ""
-        model: visible && browser.visible ? browser.bridge.storageRows : []
+        model: visible && browser.visible ? browser.filteredRows : []
         ScrollBar.vertical: ScrollBar {}
 
         Label {
             anchors.centerIn: parent
             visible: browser.busy || list.count === 0
-            text: browser.busy ? qsTr("Working…") : qsTr("No items to show.")
+            text: browser.busy ? qsTr("Working…") : storageSearch.text.length || typePicker.currentIndex > 0
+                ? qsTr("No matching items in this folder.") : qsTr("No items to show.")
             color: browser.app.hint
         }
 
-        delegate: Rectangle {
+        delegate: Item {
             id: item
+            required property int index
             required property var modelData
             readonly property string name: String(modelData.name || "")
             readonly property bool directory: Boolean(modelData.directory)
+            readonly property bool firstInSection: !browser.volumeList
+                && (index === 0 || Boolean(browser.filteredRows[index - 1]?.directory) !== directory)
             width: list.width - 9
-            height: controls.implicitHeight + 8
-            radius: 8
-            color: browser.app.sidebar
-            border.color: browser.app.divider
+            height: controls.implicitHeight + 8 + (firstInSection ? 24 : 0)
 
-            RowLayout {
-                id: controls
+            Label {
+                visible: item.firstInSection
+                width: parent.width
+                color: browser.app.hint
+                text: item.directory ? qsTr("Folders") : qsTr("Files")
+                font.bold: true
+                leftPadding: 8
+                verticalAlignment: Text.AlignVCenter
+                height: 24
+            }
+
+            Rectangle {
                 anchors.fill: parent
-                anchors.margins: 4
-                spacing: 4
+                anchors.topMargin: item.firstInSection ? 24 : 0
+                radius: 8
+                color: browser.app.sidebar
+                border.color: browser.app.divider
 
-                StorageButton {
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    enabled: !browser.busy && item.name.length > 0
-                    text: browser.volumeList ? item.name : item.directory ? qsTr("Folder: %1").arg(item.name)
-                        : qsTr("%1 · %2").arg(item.name).arg(browser.formatSize(Number(item.modelData.size)))
-                    Accessible.name: browser.volumeList ? qsTr("Open volume %1").arg(item.name)
-                        : item.directory ? qsTr("Open folder %1").arg(item.name)
-                        : qsTr("Download %1").arg(item.name)
-                    onClicked: {
-                        if (item.directory) browser.bridge.storageEnter(item.name)
-                        else browser.bridge.storageDownload(item.name)
+                RowLayout {
+                    id: controls
+                    anchors.fill: parent
+                    anchors.margins: 4
+                    spacing: 4
+                    Label {
+                        Layout.preferredWidth: 27
+                        horizontalAlignment: Text.AlignHCenter
+                        color: browser.app.accent
+                        text: browser.volumeList ? "▣" : item.directory ? "📁" : "▤"
+                        Accessible.ignored: true
                     }
-                }
-                StorageButton {
-                    text: "×"
-                    visible: !browser.volumeList
-                    enabled: !browser.busy && item.name.length > 0
-                    Accessible.name: qsTr("Delete %1").arg(item.name)
-                    onClicked: {
-                        browser.dialogLocation = browser.location
-                        browser.pendingRemoval = item.name
-                        removeDialog.directory = item.directory
-                        removeDialog.open()
+                    StorageButton {
+                        id: primary
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        enabled: !browser.busy && item.name.length > 0
+                        text: item.name
+                        Accessible.name: browser.volumeList ? qsTr("Open volume %1").arg(item.name)
+                            : item.directory ? qsTr("Open folder %1").arg(item.name)
+                            : qsTr("Download %1").arg(item.name)
+                        onClicked: {
+                            if (item.directory) browser.bridge.storageEnter(item.name)
+                            else browser.bridge.storageDownload(item.name)
+                        }
+                        TapHandler {
+                            acceptedButtons: Qt.RightButton
+                            enabled: !browser.volumeList && primary.enabled
+                            onTapped: actions.popup()
+                        }
+                        Keys.onPressed: event => {
+                            if (!browser.volumeList && (event.key === Qt.Key_Menu ||
+                                (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier)))) {
+                                event.accepted = true
+                                actions.popup()
+                            }
+                        }
+                    }
+                    Label {
+                        visible: !item.directory
+                        text: browser.formatSize(Number(item.modelData.size))
+                        color: browser.app.hint
+                    }
+                    StorageButton {
+                        id: more
+                        text: "⋯"
+                        visible: !browser.volumeList
+                        enabled: primary.enabled
+                        Accessible.name: qsTr("Actions for %1").arg(item.name)
+                        onClicked: actions.popup(more, 0, more.height)
+                    }
+                    Menu {
+                        id: actions
+                        palette.window: browser.app.sidebar
+                        palette.windowText: browser.app.ink
+                        palette.base: browser.app.raised
+                        palette.text: browser.app.ink
+                        palette.highlight: browser.app.accent
+                        onAboutToShow: if (!primary.enabled) Qt.callLater(() => actions.close())
+                        MenuItem {
+                            text: item.directory ? qsTr("Open folder") : qsTr("Download")
+                            enabled: primary.enabled
+                            onTriggered: primary.clicked()
+                        }
+                        MenuItem {
+                            text: qsTr("Delete…")
+                            enabled: primary.enabled && !browser.volumeList
+                            onTriggered: browser.confirmRemoval(item.name, item.directory)
+                        }
                     }
                 }
             }
@@ -362,7 +514,8 @@ ColumnLayout {
         contentItem: ColumnLayout {
             Label {
                 Layout.fillWidth: true
-                text: qsTr("Delete “%1” from the other device?").arg(browser.pendingRemoval)
+                text: browser.peerLabel.length ? qsTr("Delete “%1” from %2?").arg(browser.pendingRemoval).arg(browser.peerLabel)
+                    : qsTr("Delete “%1” from the other device?").arg(browser.pendingRemoval)
                 textFormat: Text.PlainText
                 wrapMode: Text.WrapAnywhere
                 color: browser.app.ink

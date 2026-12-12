@@ -157,7 +157,7 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
     add_executable(NearlineLinkedStorageBrowserQmlTest tests/linkedstoragebrowser_qml_test.cpp)
     target_link_libraries(NearlineLinkedStorageBrowserQmlTest PRIVATE Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::QuickDialogs2)
     qt_add_resources(NearlineLinkedStorageBrowserQmlTest nearline_linked_storage_browser_qml PREFIX "/nearline" FILES
-        tests/LinkedStorageBrowserFixture.qml qml/LinkedStorageBrowser.qml qml/NLButton.qml)
+        tests/LinkedStorageBrowserFixture.qml qml/LinkedStorageBrowser.qml qml/NLButton.qml qml/NLComboBox.qml)
     add_test(NAME nearline-qml-linked-storage-browser COMMAND NearlineLinkedStorageBrowserQmlTest)
     set_tests_properties(nearline-qml-linked-storage-browser PROPERTIES TIMEOUT 20
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")

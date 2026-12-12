@@ -656,6 +656,7 @@ Item {
                 Layout.fillHeight: true
                 visible: devicePanel.bridge.state === "storageBrowsing" && devicePanel.toolId !== "explorerLab"
                 app: devicePanel.app
+                peerLabel: devicePanel.device ? String(devicePanel.device.device_label || devicePanel.device.device_name || "") : ""
                 bridge: devicePanel.bridge
             }
             Loader {

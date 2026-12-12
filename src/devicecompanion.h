@@ -33,6 +33,7 @@ class DeviceCompanion final : public QObject {
     Q_PROPERTY(bool requestedStorage READ requestedStorage NOTIFY changed)
     Q_PROPERTY(bool explorerLabAvailable READ explorerLabAvailable CONSTANT)
     Q_PROPERTY(QVariantList storageRows READ storageRows NOTIFY changed)
+    Q_PROPERTY(bool storageListingPartial READ storageListingPartial NOTIFY changed)
     Q_PROPERTY(QString storageLocation READ storageLocation NOTIFY changed)
     Q_PROPERTY(bool storageBusy READ storageBusy NOTIFY changed)
     Q_PROPERTY(bool storageCanGoBack READ storageCanGoBack NOTIFY changed)
@@ -62,6 +63,7 @@ public:
     bool supported() const;
     bool requestedStorage() const { return requested_ == Policy::Storage; }
     QVariantList storageRows() const { return storageRows_; }
+    bool storageListingPartial() const { return storageListingPartial_; }
     QString storageLocation() const { return storageLocation_; }
     bool storageBusy() const { return !storageAction_.isEmpty(); }
     bool storageCanGoBack() const { return storageCanGoBack_; }
