@@ -60,7 +60,7 @@
 #include <QIcon>
 #include <QMenu>
 #include <QMessageBox>
-#include <QPainter>
+#include "windowcaption_windows.h"
 #include <QSystemTrayIcon>
 #include <qt_windows.h>
 #endif
@@ -560,6 +560,12 @@ int main(int argc, char **argv) {
     if (window) qInfo("Nearline main window created");
 #endif
     if (!window) return 1;
+#ifdef Q_OS_WIN
+    const QIcon nearlineIcon(QStringLiteral(":/nearline/qml/nearline-launcher.png"));
+    app.setWindowIcon(nearlineIcon);
+    window->setIcon(nearlineIcon);
+    new NearlineWindowsCaption(window);
+#endif
     // Network workers and their timers remain live after hiding the UI.
     // On OS resume, check connections immediately instead of waiting for a
     // visual/QML timer that may not have been running while suspended.
@@ -591,21 +597,7 @@ int main(int argc, char **argv) {
     QSystemTrayIcon tray;
     QMenu trayMenu;
     if (canTray) {
-        QPixmap pix(48, 48);
-        pix.fill(Qt::transparent);
-        QPainter paint(&pix);
-        paint.setRenderHint(QPainter::Antialiasing);
-        paint.setPen(Qt::NoPen);
-        paint.setBrush(QColor(QStringLiteral("#163d36")));
-        paint.drawRoundedRect(QRect(0, 0, 48, 48), 11, 11);
-        auto font = paint.font();
-        font.setPixelSize(28);
-        font.setBold(true);
-        paint.setFont(font);
-        paint.setPen(QColor(QStringLiteral("#a9e3ca")));
-        paint.drawText(pix.rect(), Qt::AlignCenter, QStringLiteral("N"));
-        paint.end();
-        tray.setIcon(QIcon(pix));
+        tray.setIcon(nearlineIcon);
         tray.setContextMenu(&trayMenu);
         const auto open = [window] { showExistingWindow(window); };
         trayMenu.addAction(QObject::tr("Open Nearline"), window, open);
