@@ -3297,7 +3297,7 @@ ApplicationWindow {
                     DrawerAction {
                         objectName: "drawerDeviceConnectionsButton"
                         visible: deviceCompanion.supported
-                        text: qsTr("Device Connections")
+                        text: qsTr("Device Tools")
                         onClicked: { mainNavigation.close(); deviceConnections.open() }
                     }
                     DrawerAction {
@@ -3367,6 +3367,8 @@ ApplicationWindow {
         alertCenter: notices
         inviteTools: invites
         host: typeof deviceHost !== "undefined" ? deviceHost : null
+        deviceToolsAvailable: deviceCompanion.supported
+        onDeviceToolsRequested: deviceConnections.open()
     }
 
     InviteScanner {

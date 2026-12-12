@@ -13,6 +13,8 @@ Popup {
     required property var alertCenter
     required property var inviteTools
     property var host: null
+    property bool deviceToolsAvailable: false
+    signal deviceToolsRequested()
 
     property int category: -1
     property string connectionPage: "main"
@@ -700,6 +702,16 @@ Popup {
                         spacing: 10
                         Eyebrow { text: qsTr("CONNECTION") }
                         Helper { text: qsTr("Join someone else’s room, host on your own device, or create a room on an existing relay.") }
+                        Destination {
+                            objectName: "settingsOpenDeviceTools"
+                            visible: sheet.deviceToolsAvailable
+                            text: qsTr("Device Tools")
+                            detail: qsTr("Manage linked devices and open their tools.")
+                            onClicked: {
+                                sheet.close()
+                                sheet.deviceToolsRequested()
+                            }
+                        }
                         Eyebrow { text: qsTr("LOCAL ROOMS") }
                         Destination {
                             objectName: "settingsJoinLocalRoom"

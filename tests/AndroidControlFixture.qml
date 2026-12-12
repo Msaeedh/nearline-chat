@@ -19,6 +19,8 @@ Window {
     property string target: ""
     QtObject {
         id: theme
+        property real width: win.width
+        property real height: win.height
         property color canvas: "#15161a"
         property color raised: "#20242c"
         property color sidebar: "#17181c"
@@ -94,11 +96,42 @@ Window {
         function setAccessDisplay(id, token) { return true }
         function watchLockStatus(watch) {}
     }
+    QtObject {
+        id: localDeck
+        property bool available: true
+        property var outputs: []
+        property bool opened: false
+        property bool ready: false
+        property bool busy: false
+        property bool live: false
+        property bool paused: false
+        property int page: 0
+        property int pageCount: 0
+        property string status: ""
+        property string title: ""
+        property url preview: ""
+    }
+    QtObject {
+        id: pairRecorder
+        property string state: "idle"
+        property var candidates: []
+        signal linkEstablished(string id)
+    }
+    NearbyPairing {
+        id: paired
+        app: theme
+        bridge: pairRecorder
+        devices: recorder.devices
+        onControlsRequested: peerId => conn.open(peerId)
+    }
+    function openMyDevices() { paired.open() }
+    function openFromSettings() { conn.open() }
     DeviceConnections {
         id: conn
         anchors.fill: parent
         app: theme
         bridge: recorder
+        presenter: localDeck
     }
     Component.onCompleted: conn.open()
 }

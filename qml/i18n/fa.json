@@ -1055,5 +1055,14 @@
   "Same size · contents not checked": "اندازه یکسان است · محتوا بررسی نشده",
   "Size unavailable": "اندازه نامشخص است",
   "This device: %1 · Linked device: %2": "این دستگاه: %1 · دستگاه پیوندشده: %2",
-  "Waiting for folder selection or reading file details…": "در انتظار انتخاب پوشه یا در حال خواندن مشخصات فایل‌ها…"
+  "Waiting for folder selection or reading file details…": "در انتظار انتخاب پوشه یا در حال خواندن مشخصات فایل‌ها…",
+  "Device Tools": "ابزارهای دستگاه",
+  "Back to Device Tools": "بازگشت به ابزارهای دستگاه",
+  "Leave Device Tools": "خروج از ابزارهای دستگاه",
+  "Manage linked devices and open their tools.": "دستگاه‌های لینک‌شده و ابزارهای آن‌ها را مدیریت کنید.",
+  "%1 is disconnected. Tools that need a connection are unavailable.": "ارتباط با %1 قطع است. ابزارهایی که به اتصال نیاز دارند در دسترس نیستند.",
+  "Requires a connected device.": "به اتصال دستگاه نیاز دارد.",
+  "Set up and present a PDF on another display.": "نمایش یک فایل PDF را روی نمایشگر دیگری تنظیم و آغاز کنید.",
+  "Control a presentation running on your PC.": "ارائهٔ در حال اجرا روی کامپیوتر را کنترل کنید.",
+  "Mount a linked phone as a temporary Windows drive.": "گوشی لینک‌شده را به‌عنوان یک درایو موقت در ویندوز باز کنید."
 }

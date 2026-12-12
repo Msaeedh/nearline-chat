@@ -11,7 +11,9 @@ Item {
     required property var bridge
     property var presenter: null
     property var presenterLink: null
-    property bool presenterPhoneOpen: false
+    readonly property bool localPresentation: pc && !!presenter && presenter.available === true
+    readonly property bool remotePresentation: android && targetPc && !!presenterLink
+    readonly property bool presenting: toolId === "presenter"
     property var driverSetup: null
 
     signal pairRequested()
@@ -58,12 +60,16 @@ Item {
         {id:"pointer", tag:"PAD", title:qsTr("Phone touchpad"), detail:qsTr("Use this phone as a mouse for your PC."), tone:"#b695d8", shown: android && targetPc},
         {id:"display", tag:"EXT", title:qsTr("Extended display"), detail:qsTr("View one approved extra display from your PC."), tone:"#83a8dc", shown: android && targetPc},
         {id:"storage", tag:"FILE", title:qsTr("Device storage"), detail:qsTr("Browse and manage storage the other device allows."), tone:"#68b6a5"},
-        {id:"explorerLab", tag:"LAB", title:qsTr("Phone drive in File Explorer"), detail:qsTr("Experimental drive. Use the same preview on both devices. WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos."), tone:"#68b6a5", shown: windows && !!device && device.device_type === "phone" && bridge.explorerLabAvailable === true},
+        {id:"explorerLab", tag:"LAB", title:qsTr("Phone drive in File Explorer"), detail:qsTr("Mount a linked phone as a temporary Windows drive."), tone:"#68b6a5", shown: windows && !!device && device.device_type === "phone" && bridge.explorerLabAvailable === true},
         {id:"audio", tag:"AUDIO", title:qsTr("Playback audio"), detail:qsTr("Listen to audio from the other device."), tone:"#d19875"},
         {id:"systemMic", tag:"MIC", title:qsTr("Phone microphone"), detail:qsTr("Send your live microphone to the paired PC’s selected VB-CABLE. Stops when you leave."), tone:"#d19875", shown: android && targetPc},
         {id:"shutdown", tag:"POWER", title:qsTr("Shut down PC"), detail:qsTr("Ask Windows to shut down without forcing apps closed."), tone:"#c88789", shown: android && targetPc},
+        {id:"presenter", tag:"PRES", title:qsTr("Presentation"),
+            detail:localPresentation ? qsTr("Set up and present a PDF on another display.") : qsTr("Control a presentation running on your PC."),
+            tone:"#a389d8", shown: localPresentation || remotePresentation, local: localPresentation},
         {id:"lock", tag:"LOCK", title:qsTr("Device lock"), detail:qsTr("Send a lock request to the selected device."), tone:"#c88789", shown: targetPc || !!device && device.canRequestPhoneLock === true}
     ]
+    readonly property var visibleTools: tools.filter(item => item.shown !== false && (!!device || item.local))
     readonly property var tool: tools.find(item => item.id === toolId) || null
     visible: opened
     focus: opened
@@ -76,7 +82,7 @@ Item {
         if (peerId && (bridge.devices || []).some(row => String(row.device_id) === peerId))
             selectedId = peerId
         ensureSelection()
-        if (peerId && device && bridge.accessPermissions(selectedId) < 0)
+        if (peerId && device && reachable && bridge.accessPermissions(selectedId) < 0)
             setupAccess()
     }
     function ensureSelection() {
@@ -90,23 +96,35 @@ Item {
         // lock watcher emits changed synchronously and must not reopen this page.
         shutdownConfirmation.close()
         bridge.watchLockStatus(false)
-        if (presenterPhoneOpen && presenterLink) presenterLink.disconnectPc()
-        presenterPhoneOpen = false
+        leavePresentation()
+        toolsScroll.contentItem.contentY = 0
         remoteText.clear()
         bridge.stop()
         toolId = ""
         editingAccess = false
         opened = false
     }
+    function leavePresentation() {
+        if (!presenting) return
+        if (!localPresentation && presenterLink) presenterLink.disconnectPc()
+        toolId = ""
+    }
     function back() {
-        if (presenterPhoneOpen) {
-            presenterLink.disconnectPc()
-            presenterPhoneOpen = false
+        if (presenting) {
+            leavePresentation()
+            toolsScroll.contentItem.contentY = 0
         } else if (idle && editingAccess) editingAccess = false
         else close()
     }
     function startTool(id) {
-        if (!idle || !device || !reachable) return
+        if (!idle || editingAccess) return
+        if (id === "presenter") {
+            if (!localPresentation && (!remotePresentation || !reachable || !presenterLink.connectPc(selectedId))) return
+            toolId = id
+            toolsScroll.contentItem.contentY = 0
+            return
+        }
+        if (!device || !reachable) return
         if (id === "shutdown") {
             if (android && targetPc)
                 shutdownConfirmation.confirmDevice(selectedId, String(device.device_label || device.device_name || qsTr("this PC")))
@@ -133,7 +151,7 @@ Item {
         function onChanged() {
             if (devicePanel.opened && devicePanel.bridge.state === "idle") {
                 devicePanel.ensureSelection()
-                devicePanel.toolId = ""
+                if (!devicePanel.presenting) devicePanel.toolId = ""
             }
         }
     }
@@ -290,7 +308,7 @@ Item {
             Action {
                 objectName: "deviceConnectionsBack"
                 text: qsTr("Back")
-                Accessible.name: devicePanel.idle && devicePanel.toolId ? qsTr("Back to connection tools") : qsTr("Leave Device Connections")
+                Accessible.name: devicePanel.idle && devicePanel.toolId ? qsTr("Back to Device Tools") : qsTr("Leave Device Tools")
                 onClicked: devicePanel.back()
             }
             ColumnLayout {
@@ -304,7 +322,7 @@ Item {
                 }
                 Copy {
                     Layout.fillWidth: true
-                    text: devicePanel.idle ? (devicePanel.tool ? devicePanel.tool.title : qsTr("Device Connections"))
+                    text: devicePanel.idle ? (devicePanel.tool ? devicePanel.tool.title : qsTr("Device Tools"))
                           : qsTr("Device session")
                     Accessible.role: Accessible.Heading
                     font.pixelSize: devicePanel.wide ? 24 : 19
@@ -313,7 +331,29 @@ Item {
             }
         }
 
+        Rectangle {
+            objectName: "deviceDisconnectedBanner"
+            visible: !!devicePanel.device && !devicePanel.reachable
+            Layout.fillWidth: true
+            Layout.maximumWidth: 900
+            Layout.alignment: Qt.AlignHCenter
+            implicitHeight: disconnectedCopy.implicitHeight + 20
+            radius: 10
+            color: Qt.tint(devicePanel.app.sidebar, "#36c55855")
+            border.color: Qt.tint(devicePanel.app.divider, "#80c55855")
+            Copy {
+                id: disconnectedCopy
+                anchors.fill: parent
+                anchors.margins: 10
+                verticalAlignment: Text.AlignVCenter
+                text: qsTr("%1 is disconnected. Tools that need a connection are unavailable.").arg(
+                    devicePanel.device ? (devicePanel.device.device_label || devicePanel.device.device_name || qsTr("The linked device")) : "")
+                font.weight: Font.DemiBold
+            }
+        }
+
         ScrollView {
+            id: toolsScroll
             Layout.fillWidth: true
             Layout.fillHeight: true
             visible: devicePanel.idle
@@ -328,7 +368,7 @@ Item {
                 Loader {
                     Layout.fillWidth: true
                     active: devicePanel.windows && devicePanel.driverSetup !== null
-                    visible: active && item !== null
+                    visible: active && item !== null && !devicePanel.presenting
                     Component.onCompleted: {
                         if (active) setSource("DriverSetupPanel.qml",
                                               { app: devicePanel.app, backend: devicePanel.driverSetup })
@@ -337,6 +377,7 @@ Item {
 
                 Rectangle {
                     Layout.fillWidth: true
+                    visible: !devicePanel.presenting
                     implicitHeight: deviceHeader.implicitHeight + 24
                     color: devicePanel.app.sidebar
                     border.color: devicePanel.app.divider
@@ -366,8 +407,7 @@ Item {
                             palette.highlight: devicePanel.app.accent
                             palette.highlightedText: devicePanel.app.accentInk
                             onActivated: function(index) {
-                                if (devicePanel.presenterPhoneOpen && devicePanel.presenterLink) devicePanel.presenterLink.disconnectPc()
-                                devicePanel.presenterPhoneOpen = false
+                                devicePanel.leavePresentation()
                                 devicePanel.selectedId = String(devicePanel.bridge.devices[index].device_id)
                                 devicePanel.toolId = ""
                                 devicePanel.editingAccess = false
@@ -391,22 +431,24 @@ Item {
                 Muted {
                     Layout.fillWidth: true
                     text: devicePanel.bridge.message || ""
-                    visible: text.length > 0
+                    visible: !devicePanel.presenting && text.length > 0
                 }
                 Muted {
                     Layout.fillWidth: true
-                    visible: !devicePanel.toolId && !devicePanel.editingAccess && !devicePanel.presenterPhoneOpen && !!devicePanel.device
+                    visible: !devicePanel.toolId && !devicePanel.editingAccess && !!devicePanel.device
                     text: qsTr("Choose a tool. Access follows the permissions saved on the other device.")
                 }
                 GridLayout {
                     objectName: "deviceToolsGrid"
                     Layout.fillWidth: true
-                    visible: !devicePanel.toolId && !devicePanel.editingAccess && !devicePanel.presenterPhoneOpen && !!devicePanel.device
-                    columns: devicePanel.wide ? 3 : devicePanel.width >= 525 ? 2 : 1
+                    visible: !devicePanel.toolId && !devicePanel.editingAccess && devicePanel.visibleTools.length > 0
+                    columns: devicePanel.wide ? 3 : devicePanel.width >= 555 ? 2 : 1
+                    uniformCellWidths: true
+                    uniformCellHeights: true
                     columnSpacing: 11
                     rowSpacing: 9
                     Repeater {
-                        model: devicePanel.tools.filter(item => item.shown !== false)
+                        model: devicePanel.visibleTools
                         Button {
                             id: toolCard
                             required property var modelData
@@ -414,11 +456,13 @@ Item {
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
                             Layout.preferredWidth: 1
+                            Layout.fillHeight: true
                             padding: 11
                             hoverEnabled: true
                             Accessible.name: modelData.title
-                            Accessible.description: modelData.detail
-                            enabled: devicePanel.reachable
+                            Accessible.description: modelData.detail + (enabled ? "" : " " + qsTr("Requires a connected device."))
+                            enabled: !!modelData.local || devicePanel.reachable
+                            opacity: enabled ? 1 : 0.62
                             onClicked: devicePanel.startTool(modelData.id)
                             background: Rectangle {
                                 color: toolCard.hovered || toolCard.down ? devicePanel.app.tone : devicePanel.app.sidebar
@@ -435,40 +479,34 @@ Item {
                                     font.weight: Font.DemiBold
                                 }
                                 Muted { Layout.fillWidth: true; text: toolCard.modelData.detail; font.pixelSize: 12 }
+                                Item { Layout.fillHeight: true }
                             }
                         }
                     }
                 }
                 Loader {
                     Layout.fillWidth: true
-                    active: !!devicePanel.presenter && devicePanel.presenter.available && !devicePanel.editingAccess
+                    objectName: "presentationHostPage"
+                    active: devicePanel.presenting && devicePanel.localPresentation
                     visible: active
                     sourceComponent: PresenterHost {
                         app: devicePanel.app
                         host: devicePanel.presenter
                         link: devicePanel.presenterLink
-                        phoneId: !devicePanel.device || devicePanel.targetPc ? "" : devicePanel.selectedId
+                        phoneId: !devicePanel.reachable || devicePanel.targetPc ? "" : devicePanel.selectedId
                     }
                 }
-                Action {
-                    objectName: "deviceTool_presenter"
-                    Layout.fillWidth: true
-                    visible: devicePanel.android && devicePanel.targetPc && !!devicePanel.presenterLink
-                        && !devicePanel.editingAccess && !devicePanel.presenterPhoneOpen
-                    enabled: devicePanel.reachable
-                    text: qsTr("Presentation remote · PDF preview")
-                    onClicked: devicePanel.presenterPhoneOpen = devicePanel.presenterLink.connectPc(devicePanel.selectedId)
-                }
                 Loader {
+                    objectName: "presentationPhonePage"
                     Layout.fillWidth: true
-                    active: devicePanel.presenterPhoneOpen
+                    active: devicePanel.presenting && devicePanel.remotePresentation
                     visible: active
                     sourceComponent: PresenterPhone { app: devicePanel.app; link: devicePanel.presenterLink }
                 }
                 Action {
                     objectName: "editTrustedDeviceAccess"
                     Layout.fillWidth: true
-                    visible: !!devicePanel.device && !devicePanel.editingAccess
+                    visible: !!devicePanel.device && !devicePanel.toolId && !devicePanel.editingAccess
                     text: devicePanel.device && devicePanel.device.savedAccessPermissions >= 0
                         ? qsTr("Edit access to this device")
                         : qsTr("Set access to this device")
@@ -505,8 +543,7 @@ Item {
                                     if (checked) devicePanel.accessDraft |= modelData.bit
                                     else {
                                         devicePanel.accessDraft &= ~modelData.bit
-                                        if (modelData.bit === 1) devicePanel.accessDraft &= ~6
-                                        if (modelData.bit === 2) devicePanel.accessDraft &= ~4
+                                        if (modelData.bit === 1) devicePanel.accessDraft &= ~2
                                     }
                                 }
                             }
@@ -545,7 +582,7 @@ Item {
                             Layout.fillWidth: true
                             visible: devicePanel.windows && !!(devicePanel.accessDraft & 2048)
                             text: savedMicPicker.count === 0
-                                ? qsTr("No verified VB-CABLE output found. Check Driver setup in Device Connections.")
+                                ? qsTr("No verified VB-CABLE output found. Check Driver setup in Device Tools.")
                                 : qsTr("Choose CABLE Output as the recording input in your Windows app. Nearline does not change Windows defaults.")
                         }
                         Action {
@@ -600,6 +637,11 @@ Item {
                 Layout.fillWidth: true
                 text: devicePanel.bridge.message || ""
                 visible: text.length > 0
+            }
+            Muted {
+                Layout.fillWidth: true
+                visible: devicePanel.toolId === "explorerLab"
+                text: qsTr("WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos.")
             }
             Label {
                 visible: devicePanel.bridge.controlling && devicePanel.bridge.androidTarget
@@ -748,7 +790,7 @@ Item {
                 Layout.fillWidth: true
                 visible: devicePanel.android && devicePanel.bridge.state === "touchpad"
                     && devicePanel.bridge.clipboardActive !== true
-                text: qsTr("Clipboard is off for this session. Check this phone’s clipboard permission in Device Connections on the PC.")
+                text: qsTr("Clipboard is off for this session. Check this phone’s clipboard permission in Device Tools on the PC.")
             }
             RowLayout {
                 Layout.fillWidth: true

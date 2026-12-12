@@ -780,7 +780,21 @@ QString PeerHub::peerStatus(const Peer &peer) const {
 
 QVariantList PeerHub::messages() const {
     const auto it = peers_.constFind(selected_);
-    return it == peers_.cend() ? QVariantList{} : MessageViewFlags::visible(it->messages);
+    if (it == peers_.cend()) return {};
+    auto rows = MessageViewFlags::visible(it->messages);
+    // Keep 'Queued' until a real acknowledgement. Hide Cancel during the
+    // in-flight attempt without persisting an intermediate delivery state.
+    if (const auto flight = textFlights_.value(selected_)) {
+        const auto id = flight->property("nearlineTextMessage").toString();
+        if (!id.isEmpty()) for (auto &entry : rows) {
+            auto row = entry.toMap();
+            if (row.value("messageId").toString() != id) continue;
+            row.remove("canCancel");
+            entry = row;
+            break;
+        }
+    }
+    return rows;
 }
 
 bool PeerHub::deleteSelectedChat() {
@@ -2253,6 +2267,8 @@ bool PeerHub::cancelQueuedAttachment(const QString &messageId) {
 }
 
 bool PeerHub::cancelQueuedMessage(const QString &messageId) {
+    const auto flight = textFlights_.value(selected_);
+    if (flight && flight->property("nearlineTextMessage").toString() == messageId) return false;
     auto peer = peers_.find(selected_);
     if (peer == peers_.end() || !isId(messageId)) return false;
     for (qsizetype i = 0; i < peer->messages.size(); ++i) {
@@ -2412,6 +2428,7 @@ bool PeerHub::transmit(const QString &peerId, const QString &messageId, const QV
     if (!attachment) {
         socket->setProperty("nearlineTargetIp", address.toIPv4Address());
         socket->setProperty("nearlineTargetPort", port);
+        if (!interaction) socket->setProperty("nearlineTextMessage", messageId);
         textFlights_.insert(peerId, socket);
     }
     socket->setReadBufferSize(kMaxTextFrame + 2);
@@ -2457,9 +2474,8 @@ bool PeerHub::transmit(const QString &peerId, const QString &messageId, const QV
                 if (clearedWarning || addressChanged) emit peersChanged();
                 if (clearedWarning && peerId == selected_) emit statusTextChanged();
                 QTimer::singleShot(0, this, &PeerHub::flushQueuedText);
-            } else {
-                if (!interaction) updateDelivery(peerId, messageId, "queued");
-                if (!active_) { socket->abort(); socket->deleteLater(); return; }
+            } else if (active_) {
+                if (!interaction && selected_ == peerId) emit messagesChanged();
                 auto peer = peers_.find(peerId);
                 if (!interaction && peer != peers_.end() && peer->online) {
                     const bool warn = peer->deliveryFailures == 1;
@@ -2515,7 +2531,7 @@ bool PeerHub::transmit(const QString &peerId, const QString &messageId, const QV
         if (error != QAbstractSocket::RemoteHostClosedError) closed();
     });
     QTimer::singleShot(attachment ? kAttachmentTimeoutMs : kSocketTimeoutMs, socket, [finish] { finish(false); });
-    if (!attachment && !interaction) updateDelivery(peerId, messageId, "sending");
+    if (!attachment && !interaction && selected_ == peerId) emit messagesChanged();
     socket->connectToHostEncrypted(address.toString(), port);
     return true;
 }

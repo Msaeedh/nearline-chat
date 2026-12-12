@@ -108,8 +108,35 @@ int main(int argc, char **argv)
         {"device_name", "Studio phone"}, {"device_type", "phone"}, {"localSessionAvailable", false}}});
     wait(60);
     CHECK(page->property("selectedId").toString() == "fixture-phone");
+    CHECK(item("deviceDisconnectedBanner") && item("deviceTool_presenter"));
     auto *controlTool = item("deviceTool_control");
     CHECK(controlTool && !controlTool->isEnabled());
+    CHECK(tap(back) && !page->isVisible());
+    CHECK(QMetaObject::invokeMethod(window, "openMyDevices"));
+    wait(220);
+    auto *offlineEntry = item("pairedDeviceTools_fixture-phone");
+    CHECK(offlineEntry && offlineEntry->isEnabled() && tap(offlineEntry));
+    wait(220);
+    CHECK(page->isVisible() && page->property("selectedId").toString() == "fixture-phone");
+    CHECK(item("deviceDisconnectedBanner") && !item("deviceTool_control")->isEnabled());
+    CHECK(tap(back) && !page->isVisible());
+    CHECK(QMetaObject::invokeMethod(window, "openFromSettings") && page->isVisible());
+    window->resize(900, 850);
+    wait(120);
+    const auto *screenTool = item("deviceTool_view");
+    const auto *storageTool = item("deviceTool_storage");
+    const auto *presentationTool = item("deviceTool_presenter");
+    CHECK(screenTool && storageTool && presentationTool
+          && std::abs(screenTool->height() - storageTool->height()) <= 1
+          && std::abs(screenTool->height() - presentationTool->height()) <= 1
+          && std::abs(screenTool->width() - presentationTool->width()) <= 1);
+    CHECK(!item("presentationHostPage") && tap(item("deviceTool_presenter")));
+    CHECK(item("presentationHostPage") && !item("deviceToolsGrid"));
+    CHECK(tap(back) && item("deviceToolsGrid") && !item("presentationHostPage"));
+    window->setProperty("deviceRows", QVariantList{QVariantMap{{"device_id", "fixture-phone"},
+        {"device_name", "Studio phone"}, {"device_type", "phone"}, {"localSessionAvailable", true}}});
+    wait(60);
+    CHECK(!item("deviceDisconnectedBanner") && item("deviceTool_control")->isEnabled());
     CHECK(QMetaObject::invokeMethod(page, "setupAccess"));
     wait(40);
     CHECK(page->property("editingAccess").toBool() && window->property("savedAccess").toInt() == -1);

@@ -155,8 +155,9 @@ Item {
                                     Layout.fillWidth: true
                                     spacing: 5
                                     Action {
-                                        text: qsTr("Device tools")
-                                        enabled: root.rowOnline(own.modelData) && !root.busy
+                                        objectName: "pairedDeviceTools_" + root.rowId(own.modelData)
+                                        text: qsTr("Device Tools")
+                                        enabled: !root.busy && root.rowId(own.modelData).length > 0
                                         onClicked: {
                                             panel.close()
                                             root.controlsRequested(root.rowId(own.modelData))
