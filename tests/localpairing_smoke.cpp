@@ -50,7 +50,10 @@ int main(int argc, char **argv) {
     const auto peerName = phone ? QStringLiteral("Windows requester") : QStringLiteral("Phone owner profile");
     pairing.setSelf(selfId, selfName, phone ? QStringLiteral("phone") : QStringLiteral("pc"));
     const auto selfPin = NearlineSecurity::deviceFingerprint();
-    if (selfPin.size() != 32 || !fileWrite(own + ".pin", selfPin.toHex())) return 3;
+    // Publish the expected identity once. Relaunch modes verify the existing
+    // fixture instead of truncating the pin while the other process reads it.
+    if (selfPin.size() != 32 || (handshake ? !fileWrite(own + ".pin", selfPin.toHex())
+                                         : fileRead(own + ".pin") != selfPin.toHex())) return 3;
     if (args[3] == "tasks") {
         const auto peerPin = QByteArray::fromHex(fileRead(other + ".pin"));
         if (pairing.verifiedPeer(peerPin) != QString::fromLatin1(fileRead(other + ".id"))) return 16;

@@ -169,19 +169,37 @@ if [[ "${NEARLINE_TEST_ANDROID_ALARM:-}" == 1 ]]; then
     fi
     "$adb" -s "$device" shell input keyevent KEYCODE_HOME
     "$adb" -s "$device" shell am kill "$package"
-    # Stop waiting only once Qt is gone; an alive process can overwrite the
-    # fixture with its normal task state before Android delivers BOOT_COMPLETED.
+    # am kill can leave this app alive when it is still foreground-service
+    # eligible. On the disposable debug AVD only, terminate the exact app PID
+    # as its own UID. Unlike force-stop this does not suppress boot broadcasts.
     for attempt in $(seq 1 10); do
-        if ! launched_pid="$(timeout 8 "$adb" -s "$device" shell pidof "$package")" &&
-           [[ -z "$launched_pid" ]]; then break; fi
+        process_list="$(timeout 8 "$adb" -s "$device" shell ps -A -o PID,NAME | tr -d '\r')"
+        launched_pid="$(awk -v app="$package" '$2 == app {print $1}' <<< "$process_list")"
+        if [[ -z "$launched_pid" ]]; then break; fi
+        if ! [[ "$launched_pid" =~ ^[0-9]+$ ]]; then
+            echo "Ambiguous Nearline PID on disposable emulator." >&2
+            exit 1
+        fi
+        if ! timeout 8 "$adb" -s "$device" shell run-as "$package" kill -TERM "$launched_pid"; then
+            # The process can disappear between ps and kill.
+            process_list="$(timeout 8 "$adb" -s "$device" shell ps -A -o PID,NAME | tr -d '\r')"
+            if awk -v app="$package" -v pid="$launched_pid" '$1 == pid && $2 == app {found=1} END{exit !found}' <<< "$process_list"; then
+                echo "Could not terminate the identified debug Nearline process." >&2
+                exit 1
+            fi
+        fi
         sleep 1
     done
-    if ! process_list="$(timeout 8 "$adb" -s "$device" shell ps -A -o NAME)" ||
-       grep -Fxq "$package" <<< "$(tr -d '\r' <<< "$process_list")"; then
+    if [[ -n "$launched_pid" ]]; then
         echo 'The Nearline process did not exit before seeding the reboot fixture.' >&2
         exit 1
     fi
     assert_alarm_permission
+    package_state="$(timeout 10 "$adb" -s "$device" shell dumpsys package "$package")"
+    if ! grep -Eq 'User 0:.*stopped=false' <<< "$package_state"; then
+        echo "Android marked Nearline stopped before reboot; boot delivery cannot be tested." >&2
+        exit 1
+    fi
     synthetic_id=bbb27d7d-6605-4429-9366-368d1940d279
     now_s="$(timeout 10 "$adb" -s "$device" shell date +%s | tr -d '\r')"
     [[ "$now_s" =~ ^[0-9]{10}$ ]]
