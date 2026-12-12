@@ -1751,6 +1751,8 @@ ApplicationWindow {
                                         anchors.fill: parent
                                         spacing: 5
                                             RowLayout {
+                                                id: roomsSidebarHeader
+                                                objectName: "roomsSidebarHeader"
                                                 Layout.fillWidth: true
                                                 spacing: 8
                                                 ColumnLayout {
@@ -1759,12 +1761,7 @@ ApplicationWindow {
                                                     BadgeText { text: qsTr("LOCAL AND ONLINE"); Layout.fillWidth: true }
                                                     LabelText { text: qsTr("Rooms"); font.pixelSize: 22; font.weight: Font.DemiBold; Layout.fillWidth: true }
                                                 }
-                                                Action {
-                                                    objectName: "sidebarRoomJoinOrCreate"
-                                                    text: qsTr("Join / Create")
-                                                    Accessible.name: qsTr("Join or create a room")
-                                                    onClicked: win.openRoomConnection("main")
-                                                }
+
                                             }
                                             Action {
                                                 objectName: "sidebarRoomMentions"
@@ -1934,6 +1931,20 @@ ApplicationWindow {
                         Layout.preferredWidth: 1
                         Layout.fillHeight: true
                         color: win.divider
+                    }
+
+                    Action {
+                        // One action moves between the desktop sidebar and compact directory.
+                        // A conversation header has its own Invite action, not another Join/Create.
+                        parent: win.compact && win.roomWorkspaceVisible
+                                ? roomWorkspace.directoryHeader : roomsSidebarHeader
+                        objectName: "roomJoinOrCreate"
+                        text: qsTr("Join / Create")
+                        Accessible.name: qsTr("Join or create a room")
+                        visible: win.compact && win.roomWorkspaceVisible
+                                 ? !win.openRoomId.length
+                                 : win.sidebarVisible && win.homeTab === 1
+                        onClicked: win.openRoomConnection("main")
                     }
 
                     RoomWorkspace {

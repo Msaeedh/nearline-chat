@@ -22,6 +22,7 @@ Item {
         }
     }
     property bool sidebarRoomDirectory: false
+    readonly property alias directoryHeader: workspaceHeader
     function openMentions() { roomMentions.open() }
     property bool showingPeople: false
     property bool selectingPeopleChats: false
@@ -454,6 +455,8 @@ Item {
         spacing: 4
 
         RowLayout {
+            id: workspaceHeader
+            objectName: "roomsWorkspaceHeader"
             Layout.fillWidth: true
             visible: view.inRoom || !view.sidebarRoomDirectory
             RoomIconAction {
@@ -470,13 +473,13 @@ Item {
                 Ink { text: view.inRoom ? view.roomName : qsTr("Your rooms"); font.pixelSize: view.app.compact ? 20 : 26; font.weight: Font.DemiBold; Layout.fillWidth: true }
             }
             Pill {
-                id: inviteOrJoin
-                text: view.inRoom ? qsTr("Invite") : "Join / Create"
-                objectName: "roomWorkspaceInviteOrJoin"
+                objectName: "roomWorkspaceInvite"
+                visible: view.inRoom
+                text: qsTr("Invite")
                 emphatic: true
-                enabled: !view.inRoom || view.current.state !== "rejected"
-                Accessible.name: view.inRoom ? qsTr("Invite to this room") : qsTr("Join or create a room")
-                onClicked: view.inRoom ? view.inviteRequested(view.roomId) : view.connectRequested("main")
+                enabled: view.inRoom && view.current.state !== "rejected"
+                Accessible.name: qsTr("Invite to this room")
+                onClicked: view.inviteRequested(view.roomId)
             }
         }
 

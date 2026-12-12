@@ -1193,8 +1193,14 @@ int main(int argc, char **argv) {
                 }
                 ++step;
             } else if (step == 6) {
-                if (!click(desktopRoomPreview ? QStringLiteral("sidebarRoomJoinOrCreate")
-                                             : QStringLiteral("roomWorkspaceInviteOrJoin"))) return;
+                auto *join = control(QStringLiteral("roomJoinOrCreate"));
+                if (!join || !join->isVisible() || !join->parentItem()
+                    || join->parentItem()->objectName() != (desktopRoomPreview
+                         ? QStringLiteral("roomsSidebarHeader") : QStringLiteral("roomsWorkspaceHeader"))
+                    || !click(QStringLiteral("roomJoinOrCreate"))) {
+                    qCritical("The Rooms directory must show its single Join / Create action in the correct pane.");
+                    app.exit(12); return;
+                }
                 ++step;
             } else if (step == 7) {
                 auto *host = control(QStringLiteral("settingsHostLocalRoom"));
