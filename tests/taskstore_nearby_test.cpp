@@ -145,9 +145,13 @@ int main(int argc, char **argv) {
     exchange(timed, phone);
     CHECK(task(phone, timedId).value("reminder").toLongLong() == at);
     CHECK(plan(phonePath).value(timedId).toInteger() == at);
+    CHECK(timed.dueReminders(at - 1).isEmpty());
+    CHECK(timed.dueReminders(at) == QStringList{timedId});
+    CHECK(timed.dueReminders(at) == QStringList{timedId}); // Failed OS submission leaves it due.
     CHECK(timed.takeDueReminders(at - 1).isEmpty());
     CHECK(timed.takeDueReminders(at) == QStringList{timedId});
     CHECK(phone.takeDueReminders(at) == QStringList{timedId});
+    CHECK(TaskStore(timedPath).dueReminders(at).isEmpty());
     CHECK(plan(timedPath).isEmpty() && plan(phonePath).isEmpty());
     CHECK(timed.takeDueReminders(at + 2000).isEmpty());
     TaskStore afterRestart(tmp.filePath("timed-pc.json"));

@@ -1,3 +1,4 @@
+#include "windowstaskreminders.h"
 #include "taskstore.h"
 #include "deviceschedule.h"
 #include "linkedschedules.h"
@@ -231,6 +232,10 @@ int main(int argc, char **argv) {
     QCoreApplication::setApplicationName(appearancePreview ? QStringLiteral("NearlineChatAppearanceTest")
         : (capture || smoke ? QStringLiteral("NearlineChatPreview") : QStringLiteral("NearlineChat")));
     QCoreApplication::setApplicationVersion(QStringLiteral(NEARLINE_APP_VERSION));
+#ifdef Q_OS_WIN
+    if (args.value(1) == QStringLiteral("--windows-todo-reminder"))
+        return args.size() == 2 ? WindowsTaskReminders::notifyIfDue() : 1;
+#endif
 #if !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
     // All portable copies under one OS user share the persisted Nearby
     // identity and chat files, so only one live desktop owner is safe.
@@ -481,6 +486,7 @@ int main(int argc, char **argv) {
     QObject::connect(&quitNearlineAction, &QAction::triggered, &app, quitNearline);
     PreferencesTranslator translator;
     TaskStore privateTaskStore(&accountClient);
+    WindowsTaskReminders windowsTaskReminders(!(capture || smoke));
     const auto scheduleBase = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     const auto scheduleFixture = schedulePreview || linkedSchedulePreview ? std::make_unique<QTemporaryDir>() : nullptr;
     DeviceSchedule deviceSchedule(scheduleFixture && scheduleFixture->isValid()
@@ -666,6 +672,7 @@ int main(int argc, char **argv) {
     const bool canTray = false;
 #endif
     engine.rootContext()->setContextProperty(QStringLiteral("canHostInTray"), canTray);
+    engine.rootContext()->setContextProperty(QStringLiteral("windowsTaskReminderOptions"), &windowsTaskReminders);
     engine.load(QUrl(QStringLiteral("qrc:/nearline/qml/Main.qml")));
     if (engine.rootObjects().isEmpty()) return 1;
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());

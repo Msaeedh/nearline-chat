@@ -3379,7 +3379,7 @@ ApplicationWindow {
             }
         }
     }
-    PrivateTasks { id: privateTasks; appWindow: win; taskStore: privateTaskStore }
+    PrivateTasks { id: privateTasks; appWindow: win; taskStore: privateTaskStore; windowsReminders: windowsTaskReminderOptions }
     DeviceSchedules {
         id: deviceSchedules
         app: win

@@ -10,6 +10,7 @@ Popup {
     // Tasks are available before pairing; the transport authorizes sync separately.
     required property var appWindow
     required property var taskStore
+    property var windowsReminders: null
     readonly property bool available: Boolean(taskStore)
     property int selectedBucket: 0
     property date calendar: new Date()
@@ -165,6 +166,25 @@ Popup {
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             color: sheet.appWindow.hint
+        }
+
+        RowLayout {
+            visible: Boolean(sheet.windowsReminders && sheet.windowsReminders.available)
+            Layout.fillWidth: true
+            Label {
+                Layout.fillWidth: true
+                text: sheet.windowsReminders && sheet.windowsReminders.status
+                    ? sheet.windowsReminders.status
+                    : qsTr("Allow Windows to check reminders every minute while you’re signed in, even after Nearline closes.")
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                color: sheet.appWindow.hint
+            }
+            Button {
+                text: sheet.windowsReminders && sheet.windowsReminders.enabled
+                    ? qsTr("Turn off") : qsTr("Enable Windows reminders")
+                onClicked: if (sheet.windowsReminders) sheet.windowsReminders.setEnabled(!sheet.windowsReminders.enabled)
+            }
         }
 
         NLComboBox {

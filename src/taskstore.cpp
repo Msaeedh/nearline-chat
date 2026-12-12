@@ -450,18 +450,27 @@ bool TaskStore::saveWithReminder(const QString &id, const QString &title, const 
     return update(id, row);
 }
 
-QStringList TaskStore::takeDueReminders(qint64 now,
-        const std::function<bool(const QString &, qint64)> &alreadyDelivered) {
+QStringList TaskStore::dueReminders(qint64 now) const {
     QStringList result;
-    const auto previous = alerted_;
     for (auto it = rows_.cbegin(); it != rows_.cend(); ++it) {
         const auto &row = it.value();
         const auto due = current(row, Reminder).toInteger();
         if (!due || due > now || due < now - reminderGrace || alerted_.value(it.key()) == due
                 || current(row, Done).toBool() || current(row, Deleted).toBool()
                 || conflict(row) != FieldCount) continue;
-        alerted_.insert(it.key(), due);
-        if (!alreadyDelivered || !alreadyDelivered(it.key(), due)) result.append(it.key());
+        result.append(it.key());
+    }
+    return result;
+}
+
+QStringList TaskStore::takeDueReminders(qint64 now,
+        const std::function<bool(const QString &, qint64)> &alreadyDelivered) {
+    QStringList result;
+    const auto previous = alerted_;
+    for (const auto &id : dueReminders(now)) {
+        const auto due = current(rows_.constFind(id).value(), Reminder).toInteger();
+        alerted_.insert(id, due);
+        if (!alreadyDelivered || !alreadyDelivered(id, due)) result.append(id);
     }
     if (alerted_ == previous || persist()) return result;
     alerted_ = previous;

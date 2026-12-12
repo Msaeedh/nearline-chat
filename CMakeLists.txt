@@ -39,6 +39,7 @@ else()
 endif()
 
 qt_add_executable(NearlineChat MANUAL_FINALIZATION src/main.cpp src/deviceschedule.cpp src/deviceschedule.h
+    src/windowstaskreminders.cpp src/windowstaskreminders.h
     src/linkedschedules.cpp src/linkedschedules.h src/linkedscheduleinbox.cpp src/linkedscheduleoutbox.cpp src/preferences.h src/attachments.cpp src/attachments.h
     src/accountclient.cpp src/accountclient.h
     src/localpairing.cpp src/localpairing.h src/localtasksync.cpp src/localtasksync.h
@@ -66,7 +67,7 @@ if(WIN32)
     find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets)
     target_link_libraries(NearlineChat PRIVATE Qt6::Widgets User32 Gdi32 Wtsapi32 Ole32 Advapi32 Shell32 Uuid Wintrust Cfgmgr32 Dwmapi)
     if(MSVC)
-        target_link_libraries(NearlineChat PRIVATE WindowsApp)
+        target_link_libraries(NearlineChat PRIVATE WindowsApp Propsys)
     endif()
     target_sources(NearlineChat PRIVATE src/linkedstorage_windows.cpp src/linkedstorage_windows.h
         src/windowcaption_windows.cpp src/windowcaption_windows.h src/windowcaption.h
