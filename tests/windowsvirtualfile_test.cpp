@@ -79,6 +79,39 @@ int main() {
     CHECK(data->GetData(&contents, &medium) == STG_E_REVERTED && medium.tymed == TYMED_NULL && opened == 2);
     data->Release();
 
+    // A target may ask for metadata on hover, but must not start a copy
+    // until left-button release. Cancel and invalidation never open it.
+    IDropSource *drag = nullptr;
+    available = true;
+    opened = 0;
+    CHECK(createDrag(file, 4, source, [&] { return available; }, &data, &drag) == S_OK);
+    CHECK(drag->QueryContinueDrag(FALSE, MK_LBUTTON) == S_OK);
+    CHECK(data->GetData(&items[0], &medium) == S_OK && opened == 0);
+    ReleaseStgMedium(&medium);
+    CHECK(data->GetData(&contents, &medium) == E_PENDING && opened == 0);
+    CHECK(drag->QueryContinueDrag(TRUE, 0) == DRAGDROP_S_CANCEL);
+    CHECK(drag->QueryContinueDrag(FALSE, 0) == DRAGDROP_S_CANCEL);
+    CHECK(data->GetData(&contents, &medium) == STG_E_REVERTED && opened == 0);
+    drag->Release();
+    data->Release();
+
+    CHECK(createDrag(file, 4, source, [&] { return available; }, &data, &drag) == S_OK);
+    CHECK(drag->QueryContinueDrag(FALSE, MK_LBUTTON | MK_RBUTTON) == DRAGDROP_S_CANCEL);
+    CHECK(data->GetData(&contents, &medium) == STG_E_REVERTED && opened == 0);
+    drag->Release();
+    data->Release();
+
+    CHECK(createDrag(file, 4, source, [&] { return available; }, &data, &drag) == S_OK);
+    CHECK(drag->QueryContinueDrag(FALSE, 0) == DRAGDROP_S_DROP);
+    CHECK(data->GetData(&contents, &medium) == S_OK && opened == 1);
+    ReleaseStgMedium(&medium);
+    available = false;
+    CHECK(data->GetData(&contents, &medium) == STG_E_REVERTED && opened == 1);
+    drag->Release();
+    data->Release();
+    CHECK(createDrag(file, 4, source, [&] { return available; }, &data, &drag) == STG_E_REVERTED);
+    CHECK(!data && !drag);
+
     // A logical >5 GiB file needs no allocation. Read across a >4 GiB
     // offset, clone the cursor, and check cancellation and bounded CopyTo.
     IStream *stream = nullptr;

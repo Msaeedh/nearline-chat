@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cstring>
 #include <new>
+#include <memory>
 #include <utility>
 
 namespace NearlineWindowsVirtualFile {
@@ -50,6 +51,57 @@ HRESULT allocateMedium(const void *src, SIZE_T length, STGMEDIUM *medium) {
     medium->hGlobal = memory;
     return S_OK;
 }
+
+struct DragGate {
+    explicit DragGate(IsCurrent current) : isCurrent(std::move(current)) {}
+    enum class State { Dragging, Released, Canceled };
+    std::atomic<State> state{State::Dragging};
+    const IsCurrent isCurrent;
+
+    bool valid() noexcept {
+        if (state.load() == State::Canceled) return false;
+        try {
+            if (isCurrent()) return state.load() != State::Canceled;
+        } catch (...) {}
+        state.store(State::Canceled);
+        return false;
+    }
+};
+
+class CopyDropSource final : public IDropSource {
+public:
+    explicit CopyDropSource(std::shared_ptr<DragGate> gate) : gate_(std::move(gate)) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void **out) override {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if (!IsEqualIID(id, IID_IUnknown) && !IsEqualIID(id, IID_IDropSource)) return E_NOINTERFACE;
+        *out = static_cast<IDropSource *>(this);
+        AddRef();
+        return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs_; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const auto count = --refs_;
+        if (!count) delete this;
+        return count;
+    }
+    HRESULT STDMETHODCALLTYPE QueryContinueDrag(BOOL escape, DWORD keys) override {
+        if (escape || (keys & (MK_RBUTTON | MK_MBUTTON | MK_XBUTTON1 | MK_XBUTTON2)) || !gate_->valid()) {
+            gate_->state.store(DragGate::State::Canceled);
+            return DRAGDROP_S_CANCEL;
+        }
+        if (keys & MK_LBUTTON) return S_OK;
+        auto expected = DragGate::State::Dragging;
+        if (gate_->state.compare_exchange_strong(expected, DragGate::State::Released)
+            || expected == DragGate::State::Released) return DRAGDROP_S_DROP;
+        return DRAGDROP_S_CANCEL;
+    }
+    HRESULT STDMETHODCALLTYPE GiveFeedback(DWORD) override { return DRAGDROP_S_USEDEFAULTCURSORS; }
+
+private:
+    std::atomic<ULONG> refs_{1};
+    const std::shared_ptr<DragGate> gate_;
+};
 
 class DataObject final : public IDataObject {
 public:
@@ -166,5 +218,28 @@ HRESULT create(const std::wstring &name, std::uint64_t size, OpenStream open, ID
     } catch (const std::bad_alloc &) { return E_OUTOFMEMORY; }
     catch (...) { return E_FAIL; }
 }
+HRESULT createDrag(const std::wstring &name, std::uint64_t size, OpenStream open,
+                   IsCurrent isCurrent, IDataObject **data, IDropSource **source) {
+    if (data) *data = nullptr;
+    if (source) *source = nullptr;
+    if (!data || !source) return E_POINTER;
+    if (!open || !isCurrent) return E_INVALIDARG;
+    try {
+        auto gate = std::make_shared<DragGate>(std::move(isCurrent));
+        if (!gate->valid()) return STG_E_REVERTED;
+        OpenStream guarded = [gate, open = std::move(open)](IStream **stream) {
+            if (!gate->valid()) return STG_E_REVERTED;
+            if (gate->state.load() != DragGate::State::Released) return E_PENDING;
+            return open(stream);
+        };
+        auto *dropSource = new CopyDropSource(gate);
+        const auto result = create(name, size, std::move(guarded), data);
+        if (FAILED(result)) { dropSource->Release(); return result; }
+        *source = dropSource;
+        return S_OK;
+    } catch (const std::bad_alloc &) { return E_OUTOFMEMORY; }
+    catch (...) { return E_FAIL; }
+}
+
 }
 #endif
