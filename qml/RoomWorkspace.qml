@@ -21,6 +21,8 @@ Item {
             if (!ok && roomWide) view.sendNotice = qsTr("The Room could not change this message. Older messages may be outside the edit window.")
         }
     }
+    property bool sidebarRoomDirectory: false
+    function openMentions() { roomMentions.open() }
     property bool showingPeople: false
     property bool selectingPeopleChats: false
     property var selectedPeopleChats: []
@@ -453,6 +455,7 @@ Item {
 
         RowLayout {
             Layout.fillWidth: true
+            visible: view.inRoom || !view.sidebarRoomDirectory
             RoomIconAction {
                 glyph: "back"
                 visible: view.inRoom || view.app.compact
@@ -478,13 +481,14 @@ Item {
         }
 
         Pill {
-            visible: !view.inRoom
+            visible: !view.inRoom && !view.sidebarRoomDirectory
             objectName: "roomDirectoryMentionsButton"
             text: view.hub.mentions.length ? qsTr("Mentions (%1)").arg(view.hub.mentions.length) : qsTr("Mentions")
             onClicked: roomMentions.open()
         }
 
         Quiet {
+            visible: view.inRoom || !view.sidebarRoomDirectory
             text: view.inRoom ? view.stateLabel(view.current.state) + "  ·  " + view.onlinePeople + " other" + (view.onlinePeople === 1 ? "" : "s") + " online"
                 : view.hub.roomList.length + " joined" + (view.unread ? "  ·  " + view.unread + " unread" : "")
             Layout.fillWidth: true
@@ -543,7 +547,7 @@ Item {
             Layout.fillWidth: true
             Layout.preferredHeight: emptyCopy.implicitHeight + 20
             visible: {
-                if (!view.inRoom) return directory.count === 0
+                if (!view.inRoom) return !view.sidebarRoomDirectory && directory.count === 0
                 if (view.showingPeople) return roomPeople.count === 0
                 return !view.relay.roomChatSupported || timeline.count === 0
             }
@@ -590,11 +594,37 @@ Item {
                 visible: view.inRoom && !view.showingPeople
             }
 
+            Item {
+                objectName: "roomDesktopEmpty"
+                anchors.fill: parent
+                visible: view.sidebarRoomDirectory && !view.inRoom
+                Column {
+                    anchors.centerIn: parent
+                    width: Math.min(Math.max(0, parent.width - 30), 430)
+                    spacing: 7
+                    Ink {
+                        width: parent.width
+                        horizontalAlignment: Text.AlignHCenter
+                        text: qsTr("Choose a room")
+                        font.pixelSize: 24
+                        font.weight: Font.DemiBold
+                    }
+                    Quiet {
+                        width: parent.width
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.Wrap
+                        text: view.hub.roomList.length > 0
+                            ? qsTr("Select a room on the left to open its chat here.")
+                            : qsTr("Join or create a room from the sidebar to start chatting.")
+                    }
+                }
+            }
+
             ListView {
                 id: directory
                 objectName: "internetRoomDirectory"
                 anchors.fill: parent
-                visible: !view.inRoom
+                visible: !view.inRoom && !view.sidebarRoomDirectory
                 model: view.app.sortedRooms
                 spacing: 7
                 clip: true

@@ -1064,5 +1064,9 @@
   "Requires a connected device.": "به اتصال دستگاه نیاز دارد.",
   "Set up and present a PDF on another display.": "نمایش یک فایل PDF را روی نمایشگر دیگری تنظیم و آغاز کنید.",
   "Control a presentation running on your PC.": "ارائهٔ در حال اجرا روی کامپیوتر را کنترل کنید.",
-  "Mount a linked phone as a temporary Windows drive.": "گوشی لینک‌شده را به‌عنوان یک درایو موقت در ویندوز باز کنید."
+  "Mount a linked phone as a temporary Windows drive.": "گوشی لینک‌شده را به‌عنوان یک درایو موقت در ویندوز باز کنید.",
+  "Join / Create": "پیوستن / ساختن",
+  "Choose a room": "یک Room انتخاب کنید",
+  "Select a room on the left to open its chat here.": "یک Room را از فهرست کناری انتخاب کنید تا گفت‌وگوی آن اینجا باز شود.",
+  "Join or create a room from the sidebar to start chatting.": "برای شروع گفت‌وگو، از فهرست کناری به یک Room بپیوندید یا یک Room بسازید."
 }

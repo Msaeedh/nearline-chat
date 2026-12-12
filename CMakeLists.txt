@@ -309,7 +309,8 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
     set_tests_properties(nearline-qml-invite-layout PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 15)
     add_test(NAME nearline-qml-room-workspace COMMAND NearlineChat --smoke --room-preview)
-    set_tests_properties(nearline-qml-room-workspace PROPERTIES
+    add_test(NAME nearline-qml-desktop-room-workspace COMMAND NearlineChat --smoke --desktop-room-preview)
+    set_tests_properties(nearline-qml-room-workspace nearline-qml-desktop-room-workspace PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 20
         RESOURCE_LOCK nearline-device-host-port)
     set_tests_properties(nearline-qml-window PROPERTIES

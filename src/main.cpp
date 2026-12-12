@@ -187,7 +187,9 @@ int main(int argc, char **argv) {
     const bool profilePreview = capture && args.contains(QStringLiteral("--profile-preview"));
     const bool fileDropPreview = smoke && args.contains(QStringLiteral("--file-drop-preview"));
     const bool saveAsPreview = smoke && args.contains(QStringLiteral("--save-as-preview"));
-    const bool roomPreview = fileDropPreview || ((capture || smoke) && args.contains(QStringLiteral("--room-preview")));
+    const bool desktopRoomPreview = (capture || smoke) && args.contains(QStringLiteral("--desktop-room-preview"));
+    const bool roomPreview = desktopRoomPreview || fileDropPreview
+        || ((capture || smoke) && args.contains(QStringLiteral("--room-preview")));
     const bool invitePreview = (capture || smoke) && args.contains(QStringLiteral("--invite-preview"));
     QCoreApplication::setOrganizationName(QStringLiteral("SaeedSamples"));
     QCoreApplication::setApplicationName(appearancePreview ? QStringLiteral("NearlineChatAppearanceTest")
@@ -1036,7 +1038,7 @@ int main(int argc, char **argv) {
                     return fail(u"room direct recipient did not get matching file bytes");
                 const auto room = rooms.roomList().value(0).toMap().value("id").toString();
                 if (room.isEmpty() || !window->setProperty("internetDirect", false)
-                    || !click(QStringLiteral("internetRoomCard_") + room))
+                    || !click(QStringLiteral("sidebarRoomCard_") + room))
                     return fail(u"could not select the public room feed");
                 ++step;
             } else if (step == 6) {
@@ -1073,7 +1075,7 @@ int main(int argc, char **argv) {
         return app.exec();
     }
     if (roomPreview) {
-        window->resize(420, 820);
+        window->resize(desktopRoomPreview ? 1120 : 420, 820);
         RelayClient guest(true);
         QTimer scenario;
         scenario.setInterval(60);
@@ -1097,21 +1099,41 @@ int main(int argc, char **argv) {
                 if (!deviceHost.start(QStringLiteral("weekend-plan"))
                     || !guest.connectToRelay(QUrl(deviceHost.address()), deviceHost.room(), deviceHost.key(),
                                              QStringLiteral("Mina"))
-                    || !window->setProperty("homeTab", 1)
-                    || !click(QStringLiteral("chooseInternetNetwork"))) {
+                    || !click(QStringLiteral("homeRoomsTab"))
+                    || (!desktopRoomPreview && !QMetaObject::invokeMethod(window, "openRooms"))) {
                     qCritical("Could not start the room workspace fixture");
                     app.exit(7); return;
                 }
                 id = rooms.roomList().value(0).toMap().value("id").toString();
+                if (desktopRoomPreview && (!control(QStringLiteral("roomDesktopEmpty"))
+                        || !control(QStringLiteral("roomDesktopEmpty"))->isVisible()
+                        || control(QStringLiteral("internetRoomDirectory"))->isVisible()
+                        || window->property("homeTab").toInt() != 1)) {
+                    qCritical("The desktop Rooms tab did not switch both panes.");
+                    app.exit(7); return;
+                }
                 ++step;
             } else if (step == 1 && client->roomOwner() && guest.roomChatSupported()) {
-                auto *card = control(QStringLiteral("internetRoomCard_") + id);
+                const auto cardName = (desktopRoomPreview ? QStringLiteral("sidebarRoomCard_") : QStringLiteral("internetRoomCard_")) + id;
+                auto *card = control(cardName);
                 if (!card || !card->isVisible()) return;
-                if (!click(QStringLiteral("internetRoomCard_") + id)
+                if (!click(cardName)
                     || !client->updateRoomOptions(QStringLiteral("Weekend crew"), QStringLiteral("Plan Saturday’s hike together."))
                     || !guest.sendRoomText(guestText)) { app.exit(8); return; }
                 ++step;
             } else if (step == 2 && client->roomMessages().size() == 1) {
+                if (desktopRoomPreview) {
+                    const auto *nearbyPane = control(QStringLiteral("conversationPane"));
+                    const auto *roomPane = control(QStringLiteral("roomWorkspace"));
+                    const auto *roomChat = control(QStringLiteral("roomChatTimeline"));
+                    if (!nearbyPane || !roomPane || !roomChat || !roomChat->isVisible()
+                        || !click(QStringLiteral("homeNearbyTab")) || !nearbyPane->isVisible() || roomPane->isVisible()
+                        || !click(QStringLiteral("homeRoomsTab")) || nearbyPane->isVisible() || !roomChat->isVisible()
+                        || window->property("openRoomId").toString() != id) {
+                        qCritical("Switching desktop tabs did not restore the room chat.");
+                        app.exit(9); return;
+                    }
+                }
                 auto *roomInput = control(QStringLiteral("roomMessageInput"));
                 if (!roomInput) { app.exit(9); return; }
                 if (smoke) {
@@ -1171,7 +1193,8 @@ int main(int argc, char **argv) {
                 }
                 ++step;
             } else if (step == 6) {
-                if (!click(QStringLiteral("roomWorkspaceInviteOrJoin"))) return;
+                if (!click(desktopRoomPreview ? QStringLiteral("sidebarRoomJoinOrCreate")
+                                             : QStringLiteral("roomWorkspaceInviteOrJoin"))) return;
                 ++step;
             } else if (step == 7) {
                 auto *host = control(QStringLiteral("settingsHostLocalRoom"));
@@ -1508,9 +1531,7 @@ int main(int argc, char **argv) {
                 app.exit(6);
                 return;
             }
-            auto *internet = window->findChild<QObject *>(QStringLiteral("chooseInternetNetwork"));
-            if (!internet || !window->setProperty("homeTab", 1)
-                || !QMetaObject::invokeMethod(internet, "clicked")
+            if (!QMetaObject::invokeMethod(window, "selectHomeTab", Q_ARG(QVariant, QVariant(1)))
                 || !window->property("internetMode").toBool() || !mesh.active()
                 || !window->setProperty("lanPaused", true) || mesh.active()
                 || !window->setProperty("lanPaused", false) || !mesh.active()

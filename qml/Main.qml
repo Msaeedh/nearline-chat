@@ -27,6 +27,8 @@ ApplicationWindow {
     readonly property int directFileCountLimit: Qt.platform.os === "android" ? 10 : 5
     readonly property bool needsProfile: lanMesh.displayName.length === 0
     property int homeTab: 0
+    property string rememberedDesktopRoom: ""
+    property string rememberedDesktopPeer: ""
     onHomeTabChanged: selectedHomeChats = []
     property bool selectingHomeChats: false
     property var selectedHomeChats: []
@@ -421,14 +423,35 @@ ApplicationWindow {
         if (noticeSheet.opened) noticeSheet.close()
         return false
     }
+    function selectHomeTab(index) {
+        if (index < 0 || index > 1) return false
+        if (compact) { homeTab = index; return true }
+        const wantsRooms = index === 1
+        if (internetMode === wantsRooms) { homeTab = index; return true }
+        if (!canNavigateCall()) return false
+        if (internetMode) rememberedDesktopRoom = openRoomId
+        else rememberedDesktopPeer = activePeerId
+        if (!chooseNetwork(wantsRooms)) return false
+        if (wantsRooms && rememberedDesktopRoom
+                && rooms.roomList.some(room => room.id === rememberedDesktopRoom))
+            return switchRoom(rememberedDesktopRoom)
+        if (!wantsRooms && rememberedDesktopPeer
+                && lanMesh.peers.some(peer => peer.id === rememberedDesktopPeer))
+            enterPeer(rememberedDesktopPeer)
+        return true
+    }
     function chooseNetwork(useInternet) {
-        if (internetMode === useInternet) return true
+        if (internetMode === useInternet) {
+            if (!compact) homeTab = useInternet ? 1 : 0
+            return true
+        }
         if (!canNavigateCall()) return false
         clearForwardNavigation()
         stash()
         clearAttachment()
         Qt.inputMethod.hide()
         internetMode = useInternet
+        if (!compact) homeTab = useInternet ? 1 : 0
         internetDirect = false
         mobileConversation = false
         if (!useInternet) lanMesh.selectPeer("")
@@ -491,7 +514,7 @@ ApplicationWindow {
             } else if (destination.internet) {
                 if (!openRooms()) return false
             } else if (chooseNetwork(false)) {
-                homeTab = destination.tab
+                homeTab = compact ? destination.tab : 0
                 if (destination.peer) enterPeer(destination.peer)
             } else return false
             return true
@@ -515,6 +538,7 @@ ApplicationWindow {
         internetDirect = false
         mobileConversation = false
         openRoomId = roomId
+        if (!compact) rememberedDesktopRoom = roomId
         enterConversationState("room:" + roomId)
         rooms.setViewedRoom(roomId)
         Qt.inputMethod.hide()
@@ -1415,7 +1439,7 @@ ApplicationWindow {
                                                 text: modelData
                                                 readonly property bool selectedSegment: win.homeTab === index
                                                 Accessible.description: selectedSegment ? qsTr("Selected") : ""
-                                                onClicked: win.homeTab = index
+                                                onClicked: win.selectHomeTab(index)
                                                 contentItem: LabelText {
                                                     text: homeSegment.text
                                                     color: homeSegment.selectedSegment ? win.accentInk : win.ink
@@ -1490,8 +1514,8 @@ ApplicationWindow {
                                 Layout.fillHeight: true
                                 clip: true
                                 currentIndex: win.homeTab
-                                onCurrentIndexChanged: if (currentIndex >= 0 && win.homeTab !== currentIndex) win.homeTab = currentIndex
-                                interactive: !win.selectingHomeChats
+                                onCurrentIndexChanged: if (win.compact && currentIndex >= 0 && win.homeTab !== currentIndex) win.homeTab = currentIndex
+                                interactive: win.compact && !win.selectingHomeChats
                                 Item {
                                     ColumnLayout {
                                         anchors.fill: parent
@@ -1736,11 +1760,18 @@ ApplicationWindow {
                                                     LabelText { text: qsTr("Rooms"); font.pixelSize: 22; font.weight: Font.DemiBold; Layout.fillWidth: true }
                                                 }
                                                 Action {
-                                                    objectName: "chooseInternetNetwork"
-                                                    text: qsTr("Manage")
-                                                    Accessible.name: qsTr("Open Rooms")
-                                                    onClicked: win.openRooms()
+                                                    objectName: "sidebarRoomJoinOrCreate"
+                                                    text: qsTr("Join / Create")
+                                                    Accessible.name: qsTr("Join or create a room")
+                                                    onClicked: win.openRoomConnection("main")
                                                 }
+                                            }
+                                            Action {
+                                                objectName: "sidebarRoomMentions"
+                                                Layout.fillWidth: true
+                                                visible: !win.compact
+                                                text: rooms.mentions.length ? qsTr("Mentions (%1)").arg(rooms.mentions.length) : qsTr("Mentions")
+                                                onClicked: roomWorkspace.openMentions()
                                             }
                                             Item {
                                                 objectName: "sidebarRooms"
@@ -1917,6 +1948,7 @@ ApplicationWindow {
                         voiceClient: voice
                         prefs: preferences
                         roomId: win.openRoomId
+                        sidebarRoomDirectory: !win.compact
                         recording: attachments.recording
                         Layout.bottomMargin: win.keyboardLift
                         onConnectRequested: page => win.openRoomConnection(page)
@@ -3258,34 +3290,6 @@ ApplicationWindow {
                         text: win.lanPaused ? qsTr("Nearby discovery paused") : qsTr("Nearby discovery active")
                     }
                     Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: win.divider }
-                    DrawerAction {
-                        text: qsTr("Nearby")
-                        onClicked: {
-                            mainNavigation.close()
-                            if (win.chooseNetwork(false)) win.homeTab = 0
-                        }
-                    }
-                    DrawerAction {
-                        objectName: "refreshNearbyMenuAction"
-                        enabled: !win.nearbyRefreshing
-                        text: win.lanPaused ? qsTr("Resume Nearby discovery") : qsTr("Refresh Nearby devices")
-                        onClicked: {
-                            mainNavigation.close()
-                            win.requestNearbyRefresh(true)
-                        }
-                    }
-                    DrawerAction {
-                        text: qsTr("Rooms")
-                        onClicked: { mainNavigation.close(); if (win.chooseNetwork(false)) win.homeTab = 1 }
-                    }
-                    DrawerAction {
-                        text: qsTr("Join a local room")
-                        onClicked: { mainNavigation.close(); win.openRoomConnection("joinLocal") }
-                    }
-                    DrawerAction {
-                        text: qsTr("Join an internet room")
-                        onClicked: { mainNavigation.close(); win.openRoomConnection("joinInternet") }
-                    }
                     DrawerAction {
                         text: qsTr("Shared Files")
                         onClicked: { mainNavigation.close(); win.openMySharedFiles() }
