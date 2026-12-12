@@ -47,6 +47,14 @@ public:
         if (!count) return S_OK;
         if (!dest) return STG_E_INVALIDPOINTER;
         std::lock_guard lock(mutex_);
+        if (reading_) return STG_E_INUSE;
+        // An STA provider can pump messages while obtaining bytes. Reject a
+        // nested operation on this cursor instead of deadlocking or moving it.
+        struct Guard {
+            bool &flag;
+            ~Guard() { flag = false; }
+        } guard{reading_};
+        reading_ = true;
         const auto remain = offset_ < source_->size ? source_->size - offset_ : 0;
         const auto length = ULONG(std::min<std::uint64_t>(remain, count));
         ULONG copied = 0;
@@ -75,6 +83,7 @@ public:
 
     HRESULT STDMETHODCALLTYPE Seek(LARGE_INTEGER delta, DWORD origin, ULARGE_INTEGER *position) override {
         std::lock_guard lock(mutex_);
+        if (reading_) return STG_E_INUSE;
         std::uint64_t base = 0;
         if (origin == STREAM_SEEK_CUR) base = offset_;
         else if (origin == STREAM_SEEK_END) base = source_->size;
@@ -148,6 +157,7 @@ public:
         if (!out) return E_POINTER;
         *out = nullptr;
         std::lock_guard lock(mutex_);
+        if (reading_) return STG_E_INUSE;
         try { *out = new ReadOnlyStream(source_, offset_); }
         catch (const std::bad_alloc &) { return E_OUTOFMEMORY; }
         return S_OK;
@@ -155,7 +165,8 @@ public:
 
 private:
     std::atomic<ULONG> refs_{1};
-    std::mutex mutex_;
+    std::recursive_mutex mutex_;
+    bool reading_ = false;
     const std::shared_ptr<const Source> source_;
     std::uint64_t offset_ = 0;
 };

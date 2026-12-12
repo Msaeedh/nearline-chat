@@ -32,9 +32,14 @@
 #include <cmath>
 #include <algorithm>
 #include <utility>
-#if defined(Q_OS_WIN) && defined(NEARLINE_EXPLORER_EXPERIMENT)
-#define NOMINMAX
+#ifdef Q_OS_WIN
+#include "windowsvirtualfile.h"
+#include "windowsvirtualstream.h"
+#include <QEventLoop>
+#include <QScopedValueRollback>
+#include <QUuid>
 #include <windows.h>
+#include <ole2.h>
 #endif
 #ifdef Q_OS_ANDROID
 #include <QJniEnvironment>
@@ -966,7 +971,7 @@ void DeviceCompanion::tick() {
         stop(); return;
     }
     if (explorerRequested_ && Win::lockState() != Win::LockState::Unlocked) { stop(); return; }
-    if (state_ == "storageBrowsing" && storageBusy() && storageRequestAge_.elapsed() >= 15000) {
+    if (state_ == "storageBrowsing" && !storageAction_.isEmpty() && storageRequestAge_.elapsed() >= 15000) {
         stop();
         setState("idle", withCode(DiagnosticCode::LinkedTransferTimedOut,
             tr("The linked device stopped responding during the storage operation.")));
@@ -1719,9 +1724,214 @@ QString DeviceCompanion::storageDragName() const {
     return storageDragFile_.isEmpty() ? QString() : QFileInfo(storageDragFile_).fileName();
 }
 
+bool DeviceCompanion::nativeStorageDrag() const {
+#ifdef Q_OS_WIN
+    return true;
+#else
+    return false;
+#endif
+}
+
+#ifdef Q_OS_WIN
+struct DeviceCompanion::NativeStorageDrag {
+    QString leaf, location;
+    QByteArray pin;
+    quint64 epoch = 0, generation = 0;
+    qint64 size = -1, available = 0;
+    bool active = true, started = false, opened = false, complete = false, waiting = false;
+    HANDLE spool = INVALID_HANDLE_VALUE;
+    ~NativeStorageDrag() { closeSpool(); }
+    void closeSpool() {
+        if (spool != INVALID_HANDLE_VALUE) CloseHandle(std::exchange(spool, INVALID_HANDLE_VALUE));
+    }
+    bool openSpool() {
+        const auto path = QDir::toNativeSeparators(QDir::temp().filePath(
+            QStringLiteral("Nearline-shell-copy-") + QUuid::createUuid().toString(QUuid::WithoutBraces))).toStdWString();
+        spool = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW,
+                           FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+        return spool != INVALID_HANDLE_VALUE;
+    }
+    bool seekSpool(qint64 offset) const {
+        LARGE_INTEGER position{};
+        position.QuadPart = offset;
+        return spool != INVALID_HANDLE_VALUE && SetFilePointerEx(spool, position, nullptr, FILE_BEGIN);
+    }
+    bool push(qint64 offset, const QByteArray &data) const {
+        if (data.isEmpty()) return true;
+        DWORD written = 0;
+        return seekSpool(offset) && WriteFile(spool, data.constData(), DWORD(data.size()), &written, nullptr)
+            && written == DWORD(data.size());
+    }
+    bool pull(qint64 offset, void *target, ULONG count) const {
+        DWORD read = 0;
+        return seekSpool(offset) && ReadFile(spool, target, DWORD(count), &read, nullptr) && read == DWORD(count);
+    }
+};
+
+bool DeviceCompanion::nativeDragCurrent(const NativeStorageDrag &drag) const {
+    return drag.active && nativeDrag_.get() == &drag && storageEpoch_ == drag.epoch
+        && storageDragGeneration_ == drag.generation && state_ == "storageBrowsing"
+        && storageListingReady_ && !storageVolumeList_ && storageLocation_ == drag.location
+        && !drag.pin.isEmpty() && wire_.peerFingerprint() == drag.pin;
+}
+
+bool DeviceCompanion::sendNativeDragRead(const QString &action, const QJsonObject &args) {
+    if (!nativeDrag_ || !nativeDragCurrent(*nativeDrag_) || !storageAction_.isEmpty()) return false;
+    auto request = args;
+    request.insert("action", action);
+    if (!wire_.sendStorageRequest(request)) return false;
+    storageAction_ = action;
+    storageRequestAge_.start();
+    emit changed();
+    return true;
+}
+
+void DeviceCompanion::receiveNativeDragRead(const QString &action, const QJsonObject &response) {
+    const auto drag = nativeDrag_;
+    if (!drag || !nativeDragCurrent(*drag)) return;
+    if (!response.value("ok").toBool()) {
+        drag->active = false;
+    } else if (action == "read-open") {
+        drag->opened = response.value("size").toInteger(-1) == drag->size;
+        drag->active = drag->opened;
+    } else {
+        const auto data = QByteArray::fromBase64Encoding(response.value("data").toString().toLatin1(),
+                                            QByteArray::AbortOnBase64DecodingErrors);
+        const bool done = response.value("done").toBool();
+        const auto remaining = drag->size - drag->available;
+        if (!data || data.decoded.size() > LinkedStorageHost::Chunk || data.decoded.size() > remaining
+                || (data.decoded.isEmpty() && !done) || (done && data.decoded.size() != remaining)
+                || (!done && data.decoded.size() == remaining)
+                || !drag->push(drag->available, data.decoded)) {
+            drag->active = false;
+        } else {
+            drag->available += data.decoded.size();
+            drag->complete = done;
+            storageTransfer_.bytes = drag->available;
+            storageAge_.restart();
+            wire_.noteStorageProgress();
+        }
+    }
+    emit changed();
+}
+#endif
+
+void DeviceCompanion::startNativeStorageDrag(const QString &name) {
+#ifdef Q_OS_WIN
+    if (state_ != "storageBrowsing" || storageBusy() || !storageListingReady_ || storageVolumeList_
+            || !nearline::explorer::validPart(name) || !(GetKeyState(VK_LBUTTON) & 0x8000)) return;
+    qint64 bytes = -1;
+    for (const auto &row : storageRows_) {
+        const auto info = row.toMap();
+        if (info.value("name").toString() == name && !info.value("directory").toBool()) {
+            bool sizeOk = false;
+            const auto candidate = info.value("size").toLongLong(&sizeOk);
+            if (sizeOk) bytes = candidate;
+            break;
+        }
+    }
+    if (bytes < 0 || wire_.peerFingerprint().isEmpty()) return;
+    clearStorageDrag();
+    auto drag = std::make_shared<NativeStorageDrag>();
+    drag->leaf = name;
+    drag->location = storageLocation_;
+    drag->pin = wire_.peerFingerprint();
+    drag->size = bytes;
+    drag->epoch = storageEpoch_;
+    drag->generation = storageDragGeneration_;
+
+    const QPointer<DeviceCompanion> self(this);
+    auto *const owner = QThread::currentThread();
+    const auto current = [self, drag, owner] {
+        // Standard COM marshaling returns calls to the originating STA.
+        // Never access Qt state if a target calls directly from another thread.
+        return QThread::currentThread() == owner && self && self->nativeDragCurrent(*drag);
+    };
+    const auto request = [self, drag, current](const QString &action, const QJsonObject &args = {}) {
+        if (!current() || drag->waiting) return false;
+        QScopedValueRollback<bool> waiting(drag->waiting, true);
+        QEventLoop loop;
+        QObject::connect(self.data(), &DeviceCompanion::changed, &loop, [&] {
+            if (!current() || self->storageAction_.isEmpty()) loop.quit();
+        });
+        QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+        if (!self->sendNativeDragRead(action, args)) return false;
+        if (current() && !self->storageAction_.isEmpty()) loop.exec();
+        return current() && self->storageAction_.isEmpty();
+    };
+
+    using namespace NearlineWindowsVirtualFile;
+    const auto opened = [self, drag, current, request](IStream **stream) -> HRESULT {
+        if (!current() || drag->waiting) return STG_E_REVERTED;
+        if (!drag->started) {
+            // This callback cannot run during hover. No temp file or network
+            // read exists until the copy gesture has actually been released.
+            if (!drag->openSpool()) return STG_E_MEDIUMFULL;
+            drag->started = true;
+            self->storageTransfer_ = {drag->leaf, drag->location, {}, drag->size, 0, false, false, false};
+            if (!request(QStringLiteral("read-open"), {{QStringLiteral("name"), drag->leaf}})
+                    || !drag->opened) return STG_E_REVERTED;
+            if (drag->size == 0 && (!request(QStringLiteral("read")) || !drag->complete))
+                return STG_E_READFAULT;
+        }
+        if (!drag->opened) return STG_E_REVERTED;
+        return createStream(drag->leaf.toStdWString(), std::uint64_t(drag->size),
+            [drag, current, request](std::uint64_t at, void *target, ULONG count, ULONG *out) -> HRESULT {
+                *out = 0;
+                if (!current() || drag->waiting) return STG_E_REVERTED;
+                const auto end = qint64(at + count); // bounded against advertised signed file size by IStream
+                while (drag->available < end && !drag->complete)
+                    if (!request(QStringLiteral("read"))) return STG_E_READFAULT;
+                if (!current() || drag->available < end || (end == drag->size && !drag->complete)
+                        || !drag->pull(qint64(at), target, count))
+                    return STG_E_READFAULT;
+                *out = count;
+                return S_OK;
+            }, stream);
+    };
+    const auto initialized = OleInitialize(nullptr);
+    if (FAILED(initialized)) return;
+    nativeDrag_ = drag;
+    storageDragging_ = true;
+    IDataObject *data = nullptr;
+    IDropSource *source = nullptr;
+    const auto creation = createDrag(name.toStdWString(), std::uint64_t(bytes), opened, current, &data, &source);
+    DWORD result = DROPEFFECT_NONE;
+    HRESULT outcome = creation;
+    if (SUCCEEDED(creation)) {
+        outcome = DoDragDrop(data, source, DROPEFFECT_COPY, &result);
+        source->Release();
+        data->Release();
+    }
+    OleUninitialize();
+    if (!self || self->nativeDrag_ != drag) return;
+    const bool success = drag->active && drag->complete && outcome == DRAGDROP_S_DROP && result == DROPEFFECT_COPY;
+    const bool incomplete = drag->started && !drag->complete;
+    drag->active = false;
+    drag->closeSpool();
+    self->nativeDrag_.reset();
+    self->storageDragging_ = false;
+    self->storageTransfer_ = {};
+    if (incomplete) {
+        self->stop(); // host owns a sequential handle until eof or disconnect
+        self->setState("idle", tr("The Explorer copy stopped before the file was read. Reopen Device Storage to retry."));
+    } else if (self->state_ == "storageBrowsing") {
+        self->setState("storageBrowsing", success ? tr("Windows accepted the copy. Check the destination in Explorer.")
+            : tr("No Explorer copy completed. The original wasn’t moved."));
+    }
+#else
+    Q_UNUSED(name)
+#endif
+}
+
 void DeviceCompanion::clearStorageDrag() {
 #ifdef Q_OS_WIN
-    if (storageDragging_) QDrag::cancel();
+    if (nativeDrag_) {
+        nativeDrag_->active = false;
+        nativeDrag_->closeSpool();
+        nativeDrag_.reset();
+        storageDragging_ = false;
+    } else if (storageDragging_) QDrag::cancel();
 #endif
     ++storageDragGeneration_;
     storagePreparingDrag_ = false;
@@ -1954,6 +2164,12 @@ void DeviceCompanion::receiveStorage(const QJsonObject &response) {
     if (state_ != "storageBrowsing" || storageAction_.isEmpty()) { stop(); return; }
     const auto action = storageAction_;
     storageAction_.clear();
+#ifdef Q_OS_WIN
+    if (nativeDrag_ && (action == "read" || action == "read-open")) {
+        receiveNativeDragRead(action, response);
+        return;
+    }
+#endif
     if (action.startsWith("explorer-")) {
         const auto bytes = QJsonDocument(response).toJson(QJsonDocument::Compact) + '\n';
         if (!explorerWorker_ || bytes.size() > 64 * 1024 || explorerWorker_->bytesToWrite() != 0

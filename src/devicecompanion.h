@@ -38,6 +38,7 @@ class DeviceCompanion final : public QObject {
     Q_PROPERTY(QString storageLocation READ storageLocation NOTIFY changed)
     Q_PROPERTY(bool storageBusy READ storageBusy NOTIFY changed)
     Q_PROPERTY(QVariantMap storageTransfer READ storageTransfer NOTIFY changed)
+    Q_PROPERTY(bool nativeStorageDrag READ nativeStorageDrag CONSTANT)
     Q_PROPERTY(QString storageDragName READ storageDragName NOTIFY changed)
     Q_PROPERTY(bool storageCanGoBack READ storageCanGoBack NOTIFY changed)
     Q_PROPERTY(bool storageVolumeList READ storageVolumeList NOTIFY changed)
@@ -81,6 +82,8 @@ public:
     Q_INVOKABLE void storageBack();
     Q_INVOKABLE void storageDownload(const QString &name);
     QString storageDragName() const;
+    bool nativeStorageDrag() const;
+    Q_INVOKABLE void startNativeStorageDrag(const QString &name);
     Q_INVOKABLE bool prepareStorageDrag(const QString &name);
     Q_INVOKABLE void startStorageDrag();
     Q_INVOKABLE void discardStorageDrag();
@@ -263,6 +266,13 @@ private:
     std::unique_ptr<QFile> storageUpload_;
     void beginStorageDownload(const QString &name, const QString &dir, bool forDrag);
     void clearStorageDrag();
+#ifdef Q_OS_WIN
+    struct NativeStorageDrag;
+    std::shared_ptr<NativeStorageDrag> nativeDrag_;
+    bool nativeDragCurrent(const NativeStorageDrag &drag) const;
+    bool sendNativeDragRead(const QString &action, const QJsonObject &args);
+    void receiveNativeDragRead(const QString &action, const QJsonObject &response);
+#endif
     std::unique_ptr<QTemporaryFile> storageDownload_;
     std::shared_ptr<QTemporaryDir> storageDragDir_;
     QString storageDragFile_;

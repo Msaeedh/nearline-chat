@@ -69,7 +69,8 @@ if(WIN32)
         target_link_libraries(NearlineChat PRIVATE WindowsApp)
     endif()
     target_sources(NearlineChat PRIVATE src/linkedstorage_windows.cpp src/linkedstorage_windows.h
-        src/windowcaption_windows.cpp src/windowcaption_windows.h src/windowcaption.h)
+        src/windowcaption_windows.cpp src/windowcaption_windows.h src/windowcaption.h
+        src/windowsvirtualfile.cpp src/windowsvirtualfile.h src/windowsvirtualstream.cpp src/windowsvirtualstream.h)
     enable_language(RC)
     configure_file(packaging/windows/nearline.rc.in nearline.rc @ONLY)
     target_sources(NearlineChat PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/nearline.rc")

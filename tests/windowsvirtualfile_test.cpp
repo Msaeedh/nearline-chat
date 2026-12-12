@@ -157,6 +157,17 @@ int main() {
     CHECK(stream->Read(bytes.data(), ULONG(bytes.size()), &nread) == STG_E_REVERTED && nread == 0);
     clone->Release();
     stream->Release();
+    IStream *reentrant = nullptr;
+    HRESULT nested = S_OK;
+    CHECK(createStream(L"reentrant.bin", 1, [&](std::uint64_t, void *target, ULONG amount, ULONG *out) {
+        LARGE_INTEGER zero{};
+        nested = reentrant->Seek(zero, STREAM_SEEK_SET, nullptr);
+        static_cast<char *>(target)[0] = 'a';
+        *out = amount;
+        return S_OK;
+    }, &reentrant) == S_OK);
+    CHECK(reentrant->Read(bytes.data(), 1, &nread) == S_OK && nested == STG_E_INUSE);
+    reentrant->Release();
     OleUninitialize();
     return 0;
 }

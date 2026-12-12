@@ -569,6 +569,17 @@ ColumnLayout {
                     if (item.directory) browser.bridge.storageEnter(item.name)
                     else browser.bridge.storageDownload(item.name)
                 }
+                DragHandler {
+                    target: null
+                    acceptedButtons: Qt.LeftButton
+                    acceptedDevices: PointerDevice.Mouse
+                    enabled: Boolean(browser.bridge.nativeStorageDrag) && primary.enabled
+                        && !browser.volumeList && !item.directory
+                    onActiveChanged: if (active) {
+                        const leaf = item.name
+                        Qt.callLater(() => browser.bridge.startNativeStorageDrag(leaf))
+                    }
+                }
                 TapHandler {
                     acceptedButtons: Qt.RightButton
                     enabled: !browser.volumeList && primary.enabled
@@ -632,7 +643,8 @@ ColumnLayout {
             }
             MenuItem {
                 text: qsTr("Prepare Explorer drag…")
-                visible: Qt.platform.os === "windows" && !browser.volumeList && !item.directory
+                visible: Qt.platform.os === "windows" && !Boolean(browser.bridge.nativeStorageDrag)
+                    && !browser.volumeList && !item.directory
                 enabled: primary.enabled && visible
                 onTriggered: browser.prepareDrag(item.name)
             }
