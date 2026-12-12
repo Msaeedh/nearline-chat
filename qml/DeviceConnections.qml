@@ -636,6 +636,7 @@ Item {
             Muted {
                 Layout.fillWidth: true
                 text: devicePanel.bridge.message || ""
+                textFormat: Text.PlainText
                 visible: text.length > 0
             }
             Muted {

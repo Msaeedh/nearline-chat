@@ -25,3 +25,8 @@ Try opening the same drive on the sharing PC in File Explorer while signed in as
 2. On unelevated Windows, verify a local drive opens and a mapped drive or junction cannot be opened through Nearline. Confirm normal read/write access in a disposable local folder but no access beyond the OS token.
 3. From each platform, create a folder, upload a new file, download it and verify its contents, and delete an empty directory. Attempt to upload over an existing file and confirm the original stays intact. Compare a folder without writing.
 4. Lock the owner device or stop the session during an upload. Confirm the browser clears on the other device and a new access attempt requires local approval. Confirm that completed explicit downloads remain available. On Android, a partial new upload may remain if permission was removed or the volume ejected before the app could clean it up.
+
+
+### Transfer feedback (development build)
+
+The Device Storage browser shows the file name, direction and byte counts while a copy runs. Upload progress counts only acknowledged bytes; Nearline waits for the destination to finish saving before reporting completion. **Cancel** ends the linked storage session, not just the current copy. **Retry** is offered if the linked device rejected the initial request and the same folder is still open; retry starts again, it does not resume a partial copy. After a disconnect, reconnect and check the destination before trying again. Existing files are never replaced by a retry.

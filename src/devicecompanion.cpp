@@ -1569,7 +1569,10 @@ bool DeviceCompanion::sendStorage(const QString &action, const QJsonObject &args
     if (state_ != "storageBrowsing" || !storageAction_.isEmpty()) return false;
     // A comparison refers to one immutable browsing snapshot, not a later response.
     clearStorageComparison();
-    if (action == "list" || action == "enter" || action == "back") storageListingReady_ = false;
+    if (action == "list" || action == "enter" || action == "back") {
+        storageListingReady_ = false;
+        storageTransfer_ = {};
+    }
     auto request = args;
     request.insert("action", action);
     if (!wire_.sendStorageRequest(request)) { stop(); return false; }
@@ -1686,8 +1689,25 @@ void DeviceCompanion::pollStorageComparisonFolder(quint64 token)
 #endif
 }
 
+QVariantMap DeviceCompanion::storageTransfer() const {
+    if (storageTransfer_.name.isEmpty() || state_ != "storageBrowsing") return {};
+    return {{"name", storageTransfer_.name}, {"location", storageTransfer_.location},
+            {"bytes", storageTransfer_.bytes}, {"total", storageTransfer_.total},
+            {"upload", storageTransfer_.upload}, {"retry", storageTransfer_.retry},
+            {"finalizing", storageAction_ == "write-close"}};
+}
+
+void DeviceCompanion::retryStorageTransfer() {
+    if (state_ != "storageBrowsing" || storageBusy() || !storageListingReady_ || storageVolumeList_
+            || !storageTransfer_.retry || storageTransfer_.location != storageLocation_) return;
+    const auto attempt = storageTransfer_;
+    if (attempt.upload) storageUpload(attempt.source);
+    else storageDownload(attempt.name);
+}
+
 void DeviceCompanion::storageDownload(const QString &name) {
-    if (state_ != "storageBrowsing" || storageBusy() || name.isEmpty() || name.size() > 180
+    if (state_ != "storageBrowsing" || storageBusy() || !storageListingReady_ || storageVolumeList_
+        || name.isEmpty() || name.size() > 180
         || name == "." || name == ".." || name.contains(u'/') || name.contains(u'\\')
         || name.contains(u':') || name.contains(QChar(0))) return;
     auto base = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
@@ -1710,7 +1730,13 @@ void DeviceCompanion::storageDownload(const QString &name) {
     }
     storageDownload_ = std::move(output);
     storageDestination_ = path;
-    if (!sendStorage("read-open", {{"name", name}})) storageDownload_.reset();
+    storageTransfer_ = {name, storageLocation_, {}, -1, 0, false, false};
+    message_.clear();
+    if (!sendStorage("read-open", {{"name", name}})) {
+        storageDownload_.reset();
+        storageTransfer_ = {};
+        emit changed();
+    }
 }
 
 bool DeviceCompanion::storageUpload(const QUrl &source) {
@@ -1749,8 +1775,12 @@ bool DeviceCompanion::storageUpload(const QUrl &source) {
     }
     storageRemaining_ = size;
     storageUpload_ = std::move(input);
+    storageTransfer_ = {name, storageLocation_, source, size, 0, true, false};
+    message_.clear();
     if (sendStorage("write-open", {{"name", name}, {"size", storageRemaining_}})) return true;
     storageUpload_.reset();
+    storageTransfer_ = {};
+    emit changed();
     return false;
 }
 
@@ -1784,6 +1814,7 @@ void DeviceCompanion::receiveStorage(const QJsonObject &response) {
         return;
     }
     if (!response.value("ok").toBool()) {
+        storageCompletion_.clear();
         const bool streaming = action == "read" || action == "write" || action == "write-close";
         storageUpload_.reset(); storageDownload_.reset();
         if (streaming) {
@@ -1791,6 +1822,8 @@ void DeviceCompanion::receiveStorage(const QJsonObject &response) {
             setState("idle", withCode(DiagnosticCode::LinkedFolderLostDuringTransfer, tr("Transfer stopped because the shared location became unavailable.")));
         } else {
             const bool browsing = action == "list" || action == "enter" || action == "back";
+            if ((action == "read-open" || action == "write-open") && !storageTransfer_.name.isEmpty())
+                storageTransfer_.retry = true;
             const auto reason = response.value("error").toString();
             if ((action == "read-open" || action == "write-open") && reason == "invalid-file-length")
                 setState("storageBrowsing", withCode(DiagnosticCode::LinkedTransferInvalidLength,
@@ -1827,8 +1860,10 @@ void DeviceCompanion::receiveStorage(const QJsonObject &response) {
         storageListingReady_ = !storageLocation_.isEmpty();
         storageListingPartial_ = response.value("truncated").toBool();
         // A successful retry must clear the prior drive/list error.
-        message_ = storageListingPartial_ ? tr("This preview shows up to 120 entries per folder.")
+        message_ = !storageCompletion_.isEmpty() ? storageCompletion_
+            : storageListingPartial_ ? tr("This preview shows up to 120 entries per folder.")
             : storageVolumeList_ ? tr("Choose a drive or storage volume.") : QString{};
+        storageCompletion_.clear();
     } else if (action == "read-open") {
         storageRemaining_ = response.value("size").toInteger(-1);
         if (storageRemaining_ < 0) {
@@ -1837,6 +1872,7 @@ void DeviceCompanion::receiveStorage(const QJsonObject &response) {
                 tr("The linked device sent an invalid file size.")));
             return;
         }
+        storageTransfer_.total = storageRemaining_;
         sendStorage("read");
     } else if (action == "read") {
         const auto data = QByteArray::fromBase64Encoding(response.value("data").toString().toLatin1(),
@@ -1851,6 +1887,7 @@ void DeviceCompanion::receiveStorage(const QJsonObject &response) {
             return;
         }
         storageRemaining_ -= data.decoded.size();
+        storageTransfer_.bytes += data.decoded.size();
         if (done) {
             if (storageRemaining_ != 0 || !storageDownload_->flush() || !storageDownload_->rename(storageDestination_)) {
                 stop();
@@ -1859,11 +1896,15 @@ void DeviceCompanion::receiveStorage(const QJsonObject &response) {
             }
             storageDownload_->setAutoRemove(false);
             storageDownload_.reset();
+            storageTransfer_ = {};
             setState("storageBrowsing", tr("Saved to %1").arg(QDir::toNativeSeparators(storageDestination_)));
         } else sendStorage("read");
     } else if (action == "write-open" || action == "write") {
+        storageTransfer_.bytes = storageTransfer_.total - storageRemaining_;
         nextUpload();
     } else if (action == "write-close" || action == "mkdir" || action == "remove") {
+        if (action == "write-close" && !storageTransfer_.name.isEmpty())
+            storageCompletion_ = tr("Copied %1 to the linked device.").arg(storageTransfer_.name);
         storageUpload_.reset();
         storageRefresh();
     }
@@ -1883,6 +1924,8 @@ void DeviceCompanion::resetStorage() {
     storageVolumeList_ = true;
     storageRows_.clear(); storageAction_.clear(); storageLocation_.clear(); storageDestination_.clear();
     storageRemaining_ = 0;
+    storageTransfer_ = {};
+    storageCompletion_.clear();
     storageDownload_.reset(); storageUpload_.reset();
     storageAge_.invalidate(); storageRequestAge_.invalidate();
     auto host = storageHost_;

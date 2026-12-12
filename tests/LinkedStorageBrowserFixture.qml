@@ -13,6 +13,15 @@ ApplicationWindow {
     property bool sessionActive: true
     property int clearCount: 0
     property int dropCount: 0
+    property int retries: 0
+    property int stops: 0
+    function transferAt(step) {
+        session.storageBusy = step === 1 || step === 2 || step === 3
+        session.storageTransfer = step === 0 ? ({}) :
+            ({name:"large.bin", total: step === 1 ? -1 : 5368709120,
+                bytes: step === 1 ? 0 : step === 2 ? 2684354560 : 5368709120,
+                upload: step !== 1, finalizing: step === 3, retry: step === 4})
+    }
     function exerciseDrops() {
         if (browser.copyDroppedFile(["https://example.test/a.txt"])) return false
         if (browser.copyDroppedFile(["file:///a.txt", "file:///b.txt"])) return false
@@ -47,6 +56,9 @@ ApplicationWindow {
         id: session
         property string storageLocation: "/project"
         property bool storageBusy: false
+        property var storageTransfer: ({})
+        function retryStorageTransfer() { win.retries++ }
+        function stop() { win.stops++ }
         property bool storageListingPartial: false
         property bool storageCanGoBack: true
         property bool storageVolumeList: false

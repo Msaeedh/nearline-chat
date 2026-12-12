@@ -17,6 +17,7 @@ ColumnLayout {
     readonly property string location: bridge.storageLocation || ""
     readonly property bool busy: bridge.storageBusy
     readonly property bool volumeList: Boolean(bridge.storageVolumeList)
+    readonly property var transfer: bridge.storageTransfer || ({})
     readonly property string comparisonState: bridge.storageComparisonState || ""
     property string dialogLocation: ""
     property string pendingRemoval: ""
@@ -273,6 +274,73 @@ ColumnLayout {
             color: browser.app.hint
             text: qsTr("Only part of this folder is listed. Search and filters apply to the items shown.")
             wrapMode: Text.WordWrap
+        }
+    }
+
+    Rectangle {
+        objectName: "linkedStorageTransfer"
+        visible: Boolean(browser.transfer.name)
+        Layout.fillWidth: true
+        implicitHeight: visible ? transferContents.implicitHeight + 16 : 0
+        radius: 8
+        color: browser.app.sidebar
+        border.color: browser.app.divider
+
+        ColumnLayout {
+            id: transferContents
+            anchors.fill: parent
+            anchors.margins: 8
+            RowLayout {
+                Layout.fillWidth: true
+                Label {
+                    objectName: "linkedStorageTransferLabel"
+                    Layout.fillWidth: true
+                    color: browser.app.ink
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    text: browser.transfer.retry ? qsTr("Copy not started: %1").arg(browser.transfer.name || "")
+                        : browser.transfer.upload ? qsTr("Copying to linked device: %1").arg(browser.transfer.name || "")
+                        : qsTr("Copying to this device: %1").arg(browser.transfer.name || "")
+                }
+                StorageButton {
+                    objectName: "linkedStorageRetry"
+                    visible: Boolean(browser.transfer.retry)
+                    text: qsTr("Retry")
+                    enabled: !browser.busy
+                    onClicked: browser.bridge.retryStorageTransfer()
+                }
+                StorageButton {
+                    objectName: "linkedStorageCancelTransfer"
+                    visible: !browser.transfer.retry
+                    enabled: browser.busy
+                    text: qsTr("Cancel")
+                    Accessible.description: qsTr("Stops the transfer and disconnects linked storage.")
+                    onClicked: browser.bridge.stop()
+                }
+            }
+            ProgressBar {
+                objectName: "linkedStorageProgress"
+                Layout.fillWidth: true
+                visible: !browser.transfer.retry
+                from: 0
+                to: 1
+                indeterminate: Number(browser.transfer.total) < 0 || Boolean(browser.transfer.finalizing)
+                value: Number(browser.transfer.total) > 0
+                    ? Math.min(1, Number(browser.transfer.bytes) / Number(browser.transfer.total)) : 0
+                palette.highlight: browser.app.accent
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: !browser.transfer.retry
+                color: browser.app.hint
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                text: browser.transfer.finalizing ? qsTr("Waiting for the linked device to finish saving…")
+                    : Number(browser.transfer.total) >= 0 ? qsTr("%1 of %2 copied")
+                        .arg(browser.formatSize(Number(browser.transfer.bytes)))
+                        .arg(browser.formatSize(Number(browser.transfer.total)))
+                    : qsTr("Waiting for the linked device…")
+            }
         }
     }
 

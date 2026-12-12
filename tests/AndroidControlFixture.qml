@@ -57,6 +57,7 @@ Window {
         property bool storageCanGoBack: false
         property string storageLocation: ""
         property var storageRows: []
+        property var storageTransfer: ({})
         property int androidLockAllowed: 0
         property var devices: [
             {device_id: "fixture-pc", device_name: "Studio PC", device_type: "pc", localSessionAvailable: true, lockState: 2},

@@ -94,6 +94,23 @@ int main(int argc, char **argv)
     REQUIRE(engine.rootObjects().size() == 2);
     auto *secondBrowser = engine.rootObjects().last()->findChild<QObject *>("linkedStorageBrowser");
     REQUIRE(secondBrowser && secondBrowser->property("viewMode").toInt() == 3);
+    auto *progress = win->findChild<QObject *>("linkedStorageProgress");
+    auto *retry = win->findChild<QObject *>("linkedStorageRetry");
+    auto *cancel = win->findChild<QObject *>("linkedStorageCancelTransfer");
+    auto *label = win->findChild<QObject *>("linkedStorageTransferLabel");
+    REQUIRE(progress && retry && cancel && label);
+    auto transfer = [&](int step) {
+        return QMetaObject::invokeMethod(win, "transferAt", Q_ARG(QVariant, QVariant(step)));
+    };
+    REQUIRE(transfer(1) && progress->property("indeterminate").toBool());
+    REQUIRE(label->property("text").toString().contains(QStringLiteral("this device")));
+    REQUIRE(transfer(2) && progress->property("value").toDouble() == 0.5);
+    REQUIRE(label->property("text").toString().contains(QStringLiteral("linked device")));
+    REQUIRE(transfer(3) && progress->property("indeterminate").toBool());
+    REQUIRE(QMetaObject::invokeMethod(cancel, "clicked") && win->property("stops").toInt() == 1);
+    REQUIRE(transfer(4) && retry->property("visible").toBool() && !progress->property("visible").toBool());
+    REQUIRE(QMetaObject::invokeMethod(retry, "clicked") && win->property("retries").toInt() == 1);
+    REQUIRE(transfer(0));
     REQUIRE(win->setProperty("compareState", "working"));
     REQUIRE(!compareButton->property("enabled").toBool());
     REQUIRE(win->setProperty("compareState", "ready"));

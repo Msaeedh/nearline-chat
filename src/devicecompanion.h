@@ -36,6 +36,7 @@ class DeviceCompanion final : public QObject {
     Q_PROPERTY(bool storageListingPartial READ storageListingPartial NOTIFY changed)
     Q_PROPERTY(QString storageLocation READ storageLocation NOTIFY changed)
     Q_PROPERTY(bool storageBusy READ storageBusy NOTIFY changed)
+    Q_PROPERTY(QVariantMap storageTransfer READ storageTransfer NOTIFY changed)
     Q_PROPERTY(bool storageCanGoBack READ storageCanGoBack NOTIFY changed)
     Q_PROPERTY(bool storageVolumeList READ storageVolumeList NOTIFY changed)
     Q_PROPERTY(bool storageComparisonAvailable READ storageComparisonAvailable NOTIFY changed)
@@ -76,6 +77,8 @@ public:
     Q_INVOKABLE void storageBack();
     Q_INVOKABLE void storageDownload(const QString &name);
     Q_INVOKABLE bool storageUpload(const QUrl &source);
+    QVariantMap storageTransfer() const;
+    Q_INVOKABLE void retryStorageTransfer();
     Q_INVOKABLE void storageCreateFolder(const QString &name);
     Q_INVOKABLE void storageRemove(const QString &name);
     bool storageComparisonAvailable() const {
@@ -221,8 +224,17 @@ private:
     std::shared_ptr<LinkedStorageHost> storageHost_;
     quint64 storageEpoch_ = 0;
     qint64 storageAndroidSession_ = 0, storageRemaining_ = 0;
+    struct StorageTransfer {
+        QString name;
+        QString location;
+        QUrl source;
+        qint64 total = -1;
+        qint64 bytes = 0;
+        bool upload = false;
+        bool retry = false;
+    } storageTransfer_;
     bool storageServing_ = false, storageCanGoBack_ = false, storageVolumeList_ = true;
-    QString storageLocation_, storageAction_, storageDestination_;
+    QString storageLocation_, storageAction_, storageDestination_, storageCompletion_;
     QVariantList storageRows_;
     bool storageListingPartial_ = false, storageListingReady_ = false, storageCompareAndroidPending_ = false;
     quint64 storageComparisonToken_ = 0;
