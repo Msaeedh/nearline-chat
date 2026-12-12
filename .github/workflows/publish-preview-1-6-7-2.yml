@@ -1,0 +1,78 @@
+name: Publish Nearline 1.6.7 Preview 2 (release only)
+on:
+  push:
+    branches: [publish/nearline-1.6.7-preview.2]
+
+permissions: {}
+
+concurrency:
+  group: publish-nearline-v1.6.7-preview.2
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'Msaeedh/nearline-chat' && github.ref == 'refs/heads/publish/nearline-1.6.7-preview.2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: Msaeedh/nearline-chat
+      SOURCE_RUN: '49024965003'
+      SOURCE_SHA: '63d8ce264af83f5855e912b502e6fbd41223b664'
+      TAG: v1.6.7-preview.2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify the exact successful build and artifact IDs
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/actions/runs/$SOURCE_RUN" | jq -e --arg sha "$SOURCE_SHA" '
+            .head_sha == $sha and .conclusion == "success" and
+            .head_branch == "work/nearline-clipboard-outbox" and .event == "push"' >/dev/null
+          gh api "repos/$GH_REPO/actions/runs/$SOURCE_RUN/jobs" | jq -e '
+            [.jobs[] | select(.conclusion == "success") | .name] |
+            (index("windows") != null) and (index("android") != null)' >/dev/null
+          gh api "repos/$GH_REPO/actions/runs/$SOURCE_RUN/artifacts" | jq -e '
+            [.artifacts[] | select(.expired == false) | [.id, .name]] |
+            (index([16637654963, "nearline-windows"]) != null) and
+            (index([16639125757, "nearline-android-candidate"]) != null)' >/dev/null
+          gh run download "$SOURCE_RUN" -n nearline-windows -n nearline-android-candidate --dir candidate
+          mkdir bundles
+          for pair in nearline-windows:windows-x64.zip nearline-android-candidate:android-arm64-preview.apk; do
+            folder="candidate/${pair%%:*}"
+            suffix="${pair#*:}"
+            filename="NearlineChat-preview-${SOURCE_SHA:0:12}-$suffix"
+            digest="$(awk 'NR == 1 {print tolower($1)}' "$folder/$filename.sha256")"
+            [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
+            (cd "$folder"; printf '%s  %s\n' "$digest" "$filename" | sha256sum --strict -c -)
+            cp "$folder/$filename" "bundles/NearlineChat-$TAG-$suffix"
+          done
+          cp LICENSE bundles/LICENSE
+          (cd bundles; sha256sum NearlineChat-*.apk NearlineChat-*.zip LICENSE > SHA256SUMS.txt)
+      - name: Stage, re-download and publish the verified prerelease
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release already exists; no assets or settings were overwritten." >&2
+            exit 1
+          fi
+          if git ls-remote --exit-code origin "refs/tags/$TAG" >/dev/null; then
+            echo "Tag already exists; refusing to overwrite." >&2
+            exit 1
+          else
+            [[ "$?" == 2 ]]
+          fi
+          gh release create "$TAG" bundles/*.zip bundles/*.apk bundles/LICENSE bundles/SHA256SUMS.txt \
+            --target "$SOURCE_SHA" --title "Nearline Chat 1.6.7 Preview 2" \
+            --notes-file docs/releases/v1.6.7-preview.2.md --draft --prerelease --latest=false
+          gh release download "$TAG" --dir published-check
+          cmp bundles/SHA256SUMS.txt published-check/SHA256SUMS.txt
+          (cd published-check; sha256sum --strict -c SHA256SUMS.txt)
+          gh release edit "$TAG" --draft=false --prerelease --latest=false
+          gh release view "$TAG" --json isDraft,isPrerelease,tagName,url --jq .
