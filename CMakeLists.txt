@@ -38,7 +38,7 @@ else()
     target_link_libraries(nearline-network PUBLIC OpenSSL::Crypto)
 endif()
 
-qt_add_executable(NearlineChat MANUAL_FINALIZATION src/main.cpp src/preferences.h src/attachments.cpp src/attachments.h
+qt_add_executable(NearlineChat MANUAL_FINALIZATION src/main.cpp src/deviceschedule.cpp src/deviceschedule.h src/preferences.h src/attachments.cpp src/attachments.h
     src/accountclient.cpp src/accountclient.h
     src/localpairing.cpp src/localpairing.h src/localtasksync.cpp src/localtasksync.h
     src/devicesessionwire.cpp src/devicesessionwire.h src/devicecompanion.cpp src/devicecompanion.h src/devicecontrol_windows.cpp src/devicecontrol_windows.h src/taskstore.cpp src/taskstore.h
@@ -199,6 +199,10 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
         target_link_libraries(NearlineWindowsDeviceGuardTest PRIVATE Qt6::Core Qt6::Gui User32 Gdi32 Wtsapi32 Advapi32)
         add_test(NAME nearline-windows-device-guard COMMAND NearlineWindowsDeviceGuardTest)
     endif()
+    add_executable(NearlineDeviceScheduleTest tests/deviceschedule_test.cpp src/deviceschedule.cpp src/deviceschedule.h)
+    target_include_directories(NearlineDeviceScheduleTest PRIVATE src)
+    target_link_libraries(NearlineDeviceScheduleTest PRIVATE Qt6::Core)
+    add_test(NAME nearline-device-schedule COMMAND NearlineDeviceScheduleTest)
     add_executable(NearlineLocalTaskStoreTest tests/taskstore_nearby_test.cpp src/taskstore.cpp src/taskstore.h)
     target_include_directories(NearlineLocalTaskStoreTest PRIVATE src)
     target_link_libraries(NearlineLocalTaskStoreTest PRIVATE Qt6::Core Qt6::Network)
@@ -265,6 +269,9 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
     set_tests_properties(nearline-qml-quit-session PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 15)
     add_test(NAME nearline-qml-window COMMAND NearlineChat --smoke)
+    add_test(NAME nearline-qml-device-schedule COMMAND NearlineChat --smoke --device-schedule-preview)
+    set_tests_properties(nearline-qml-device-schedule PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 15)
     add_test(NAME nearline-qml-linked-account COMMAND NearlineChat --smoke --account-ui-preview)
     set_tests_properties(nearline-qml-linked-account PROPERTIES TIMEOUT 15
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")

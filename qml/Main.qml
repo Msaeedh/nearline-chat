@@ -459,6 +459,18 @@ ApplicationWindow {
         rooms.setViewedRoom("")
         return true
     }
+    function openScheduledPage(action) {
+        if (!canNavigateCall() || settings.opened || deviceConnections.opened || win.needsProfile)
+            return false
+        if (mainNavigation.visible) mainNavigation.close()
+        if (deviceSchedules.opened) deviceSchedules.close()
+        if (action === "todo") { privateTasks.open(); return true }
+        if (action === "rooms") return openRooms()
+        if (action !== "nearby" || !chooseNetwork(false)) return false
+        mobileConversation = false
+        homeTab = 0
+        return true
+    }
     function openRooms() {
         return chooseNetwork(true) && showRoomDirectory()
     }
@@ -3320,6 +3332,11 @@ ApplicationWindow {
                         onClicked: { mainNavigation.close(); privateTasks.open() }
                     }
                     DrawerAction {
+                        objectName: "drawerDeviceSchedulesButton"
+                        text: qsTr("Device Schedules")
+                        onClicked: { mainNavigation.close(); deviceSchedules.open() }
+                    }
+                    DrawerAction {
                         objectName: "drawerSettingsButton"
                         text: qsTr("Settings")
                         onClicked: { mainNavigation.close(); win.showSettings(0) }
@@ -3362,6 +3379,7 @@ ApplicationWindow {
         }
     }
     PrivateTasks { id: privateTasks; appWindow: win; taskStore: privateTaskStore }
+    DeviceSchedules { id: deviceSchedules; app: win; store: deviceSchedule; timeParser: privateTaskStore }
     DeviceConnections {
         id: deviceConnections
         anchors.fill: parent

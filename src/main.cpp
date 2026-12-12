@@ -1,4 +1,5 @@
 #include "taskstore.h"
+#include "deviceschedule.h"
 #include "devicecompanion.h"
 #include "presenterhost.h"
 #include "windowsdriversetup.h"
@@ -214,6 +215,7 @@ int main(int argc, char **argv) {
     const int captureArg = args.indexOf(QStringLiteral("--capture"));
     const bool capture = captureArg >= 0;
     const bool smoke = args.contains(QStringLiteral("--smoke"));
+    const bool schedulePreview = smoke && args.contains(QStringLiteral("--device-schedule-preview"));
     const bool appearancePreview = smoke && args.contains(QStringLiteral("--appearance-preview"));
     const bool accountUiPreview = smoke && args.contains(QStringLiteral("--account-ui-preview"));
     const bool profilePreview = capture && args.contains(QStringLiteral("--profile-preview"));
@@ -306,7 +308,7 @@ int main(int argc, char **argv) {
     std::unique_ptr<PeerHub> previewPeer;
     if (capture || smoke) {
         if (appearancePreview) mesh.setDisplayName(QStringLiteral("مینا — Mina"));
-        else if (saveAsPreview || invitePreview) mesh.setDisplayName(QStringLiteral("Alex"));
+        else if (saveAsPreview || invitePreview || schedulePreview) mesh.setDisplayName(QStringLiteral("Alex"));
         else if ((capture && !profilePreview) || roomPreview) mesh.setDisplayName(QStringLiteral("Saeed"));
         previewPeer = std::make_unique<PeerHub>(companionOptions);
         previewPeer->setDisplayName(QStringLiteral("Mina"));
@@ -477,6 +479,12 @@ int main(int argc, char **argv) {
     QObject::connect(&quitNearlineAction, &QAction::triggered, &app, quitNearline);
     PreferencesTranslator translator;
     TaskStore privateTaskStore(&accountClient);
+    const auto scheduleBase = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    const auto scheduleFixture = schedulePreview ? std::make_unique<QTemporaryDir>() : nullptr;
+    DeviceSchedule deviceSchedule(scheduleFixture && scheduleFixture->isValid()
+        ? scheduleFixture->filePath(QStringLiteral("device-schedules-fixture.json"))
+        : scheduleBase.isEmpty() || capture || smoke ? QString()
+        : QDir(scheduleBase).filePath(QStringLiteral("local-device-schedules.json")));
     QTimer privateTaskReminders;
     const auto checkTaskReminders = [&] {
         if (!notices.enabled()) return;
@@ -577,6 +585,7 @@ int main(int argc, char **argv) {
     QObject::connect(&preferences, &Preferences::languageChanged, &engine, applyLanguage);
     applyLanguage();
     engine.rootContext()->setContextProperty(QStringLiteral("privateTaskStore"), &privateTaskStore);
+    engine.rootContext()->setContextProperty(QStringLiteral("deviceSchedule"), &deviceSchedule);
     engine.rootContext()->setContextProperty(QStringLiteral("localPairing"), &localPairing);
     engine.rootContext()->setContextProperty(QStringLiteral("deviceCompanion"), &companion);
     engine.rootContext()->setContextProperty(QStringLiteral("localPresenter"), &localPresenter);
@@ -613,6 +622,50 @@ int main(int argc, char **argv) {
     window->setIcon(nearlineIcon);
     new NearlineWindowsCaption(window);
 #endif
+    QTimer deviceScheduleTimer;
+    deviceScheduleTimer.setTimerType(Qt::PreciseTimer);
+    deviceSchedule.setExecutor([&](const QString &action) -> QString {
+        if (quitting) return QStringLiteral("blocked");
+        if (action == "lock") {
+#ifdef Q_OS_WIN
+            using namespace NearlineDeviceSession;
+            if (WindowsDeviceControl::lockState() == NearlineDeviceLock::State::Locked) return QStringLiteral("completed");
+            WindowsDeviceControl approvedLocalLock;
+            if (approvedLocalLock.start(false, false, true) && approvedLocalLock.lock()) return QStringLiteral("requested");
+#elif defined(Q_OS_ANDROID)
+            const auto context = QNativeInterface::QAndroidApplication::context();
+            constexpr auto admin = "com/saeed/nearlinechat/NearlineLockAdmin";
+            if (context.isValid()) {
+                const auto localState = QJniObject::callStaticMethod<jint>(admin, "state",
+                    "(Landroid/content/Context;)I", context.object<jobject>());
+                if (localState == 1) return QStringLiteral("completed");
+                if (QJniObject::callStaticMethod<jboolean>(admin, "requestLock",
+                    "(Landroid/content/Context;)Z", context.object<jobject>())) return QStringLiteral("requested");
+            }
+#endif
+            return QStringLiteral("blocked");
+        }
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+        if (QGuiApplication::applicationState() != Qt::ApplicationActive) {
+            notices.post(QStringLiteral("scheduled-page"), QObject::tr("Scheduled Nearline page"),
+                         QObject::tr("Open Schedules in Nearline to continue."), {}, true);
+            return QStringLiteral("deferred");
+        }
+#else
+        showExistingWindow(window);
+#endif
+        QVariant opened;
+        const bool called = QMetaObject::invokeMethod(window, "openScheduledPage",
+            Q_RETURN_ARG(QVariant, opened), Q_ARG(QVariant, QVariant(action)));
+        return called && opened.toBool() ? QStringLiteral("completed") : QStringLiteral("blocked");
+    });
+    QObject::connect(&deviceScheduleTimer, &QTimer::timeout, &deviceSchedule, [&] {
+        deviceSchedule.tick(QDateTime::currentMSecsSinceEpoch());
+    });
+    if (!(capture || smoke)) {
+        deviceSchedule.start(QDateTime::currentMSecsSinceEpoch());
+        deviceScheduleTimer.start(1000);
+    }
     // Network workers and their timers remain live after hiding the UI.
     // On OS resume, check connections immediately instead of waiting for a
     // visual/QML timer that may not have been running while suspended.
@@ -732,6 +785,27 @@ int main(int argc, char **argv) {
     preferences.setPaletteName(args.contains(QStringLiteral("--ember-preview")) ? QStringLiteral("ember")
         : (args.contains(QStringLiteral("--iris-preview")) || (smoke && !hackerPreview)
             ? QStringLiteral("iris") : QStringLiteral("aurora")));
+    if (schedulePreview) {
+        QTimer::singleShot(200, &app, [&] {
+            auto *sheet = window->findChild<QObject *>(QStringLiteral("deviceSchedulesSheet"));
+            auto *todo = window->findChild<QObject *>(QStringLiteral("privateTasksSheet"));
+            if (!sheet || !todo) { app.exit(85); return; }
+            const auto now = QDateTime::currentMSecsSinceEpoch();
+            deviceSchedule.start(now);
+            if (!deviceSchedule.save({}, QStringLiteral("todo"), now + 60000)) { app.exit(86); return; }
+            deviceSchedule.tick(now + 60000);
+            QTimer::singleShot(250, &app, [&, todo] {
+                const auto row = deviceSchedule.entries().value(0).toMap();
+                if (row.value("status").toString() != QStringLiteral("completed")
+                        || !todo->property("opened").toBool()) {
+                    qCritical("The scheduled To-do action did not open the actual app page.");
+                    app.exit(87); return;
+                }
+                app.exit(0);
+            });
+        });
+        return app.exec();
+    }
     if (appearancePreview) {
         // Real-window regression: follow the same controls as the user, check
         // live translation/RTL, then verify private wallpaper import and reset.
