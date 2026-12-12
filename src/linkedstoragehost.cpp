@@ -259,7 +259,8 @@ QJsonObject LinkedStorageHost::command(const QJsonObject &request) {
         result = status == Rename::Renamed ? 1 : status == Rename::Exists ? 2 : 0;
 #elif defined(Q_OS_ANDROID)
         const auto handle = jt(entry.handle), leaf = jt(target);
-        result = QJniObject::callStaticMethod<jint>(api, "rename", "(JLjava/lang/String;Ljava/lang/String;)I",
+        result = QJniObject::callStaticMethod<jint>("com/saeed/nearlinechat/NearlineActivity",
+            "renameDeviceStorage", "(JLjava/lang/String;Ljava/lang/String;)I",
             jlong(d->android), handle.object<jstring>(), leaf.object<jstring>());
 #endif
         if (result == 1) { d->entries.clear(); return ok; }

@@ -598,9 +598,13 @@ public final class NearlineLinkedStorage {
                     || "Android".equalsIgnoreCase(name))) return 0;
             final StructStat parentInfo = lstat(parent);
             if (parentInfo == null || !OsConstants.S_ISDIR(parentInfo.st_mode) || !safePath(target)) return 0;
-            fd = Os.open(parent.file.getPath(), OsConstants.O_RDONLY | OsConstants.O_DIRECTORY
+            // The public Java SDK does not expose O_DIRECTORY. Verify the opened
+            // descriptor is the same directory before passing it to renameat2.
+            fd = Os.open(parent.file.getPath(), OsConstants.O_RDONLY | OsConstants.O_NONBLOCK
                          | OsConstants.O_NOFOLLOW | OsConstants.O_CLOEXEC, 0);
-            if (!sameFile(parentInfo, Os.fstat(fd)) || !safePath(item)) return 0;
+            final StructStat openedParent = Os.fstat(fd);
+            if (!OsConstants.S_ISDIR(openedParent.st_mode) || !sameFile(parentInfo, openedParent)
+                    || !safePath(item)) return 0;
             try (ParcelFileDescriptor held = ParcelFileDescriptor.dup(fd)) {
                 synchronized (LOCK) {
                     if (state(session) != 2 || active != scope) return 0;

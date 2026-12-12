@@ -374,8 +374,8 @@ public final class NearlineActivity extends QtActivity {
         return storageWorkerThread() ? NearlineLinkedStorage.create(id, folder, name, directory) : null;
     }
 
-    public static String renameDeviceStorage(long id, String handle, String name) {
-        return storageWorkerThread() ? NearlineLinkedStorage.rename(id, handle, name) : null;
+    public static int renameDeviceStorage(long id, String handle, String name) {
+        return storageWorkerThread() ? NearlineLinkedStorage.rename(id, handle, name) : 0;
     }
 
     public static boolean deleteDeviceStorage(long id, String handle) {
