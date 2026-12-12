@@ -9,6 +9,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.util.Log;
 
 import org.json.JSONObject;
 
@@ -25,6 +26,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Local, best-effort alarms. No task text, network connection or Qt Activity is required. */
 public final class NearlineTaskAlarm extends BroadcastReceiver {
+    private static final String TAG = "NearlineTaskAlarm";
     private static final String FIRE = "com.saeed.nearlinechat.TASK_ALARM";
     private static final String CHANNEL = "nearline.task-reminders";
     private static final String SETTINGS = "nearline-task-alarms";
@@ -79,7 +81,10 @@ public final class NearlineTaskAlarm extends BroadcastReceiver {
             return;
         final PendingResult done = goAsync();
         final Context app = context.getApplicationContext();
-        WORK.execute(() -> { try { refresh(app); } finally { done.finish(); } });
+        WORK.execute(() -> {
+            try { refresh(app, action); }
+            finally { done.finish(); }
+        });
     }
 
     private static File privateTaskFile(Context context, String source) {
@@ -110,7 +115,9 @@ public final class NearlineTaskAlarm extends BroadcastReceiver {
         } catch (IOException | org.json.JSONException | SecurityException ex) { return null; }
     }
 
-    private static synchronized void refresh(Context context) {
+    private static void refresh(Context context) { refresh(context, null); }
+
+    private static synchronized void refresh(Context context, String action) {
         nextWake = Long.MAX_VALUE;
         final AlarmManager alarms = context.getSystemService(AlarmManager.class);
         if (alarms == null) return;
@@ -118,9 +125,17 @@ public final class NearlineTaskAlarm extends BroadcastReceiver {
             new Intent(context, NearlineTaskAlarm.class).setAction(FIRE),
             PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         SharedPreferences config = context.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE);
-        if (!config.getBoolean("enabled", false)) { alarms.cancel(wake); return; }
+        if (!config.getBoolean("enabled", false)) {
+            if (action != null) Log.i(TAG, action + ": reminders disabled");
+            alarms.cancel(wake);
+            return;
+        }
         JSONObject plan = readPlan(context, config.getString("path", ""));
-        if (plan == null) { alarms.cancel(wake); return; }
+        if (plan == null) {
+            if (action != null) Log.w(TAG, action + ": reminder plan unavailable");
+            alarms.cancel(wake);
+            return;
+        }
         final long now = System.currentTimeMillis();
         final SharedPreferences ledger = context.getSharedPreferences(LEDGER, Context.MODE_PRIVATE);
         final ArrayList<String> fired = new ArrayList<>();
@@ -135,12 +150,21 @@ public final class NearlineTaskAlarm extends BroadcastReceiver {
                 if (canNotify) fired.add(key);
             } else next = Math.min(next, when);
         }
+        if (action != null)
+            Log.i(TAG, action + ": plan rows=" + plan.length() + " due=" + fired.size()
+                + " Android notifications allowed=" + canNotify);
         if (!fired.isEmpty()) {
             SharedPreferences.Editor delivery = ledger.edit();
             for (String id : fired) delivery.putLong(id, plan.optLong(id));
             // Persist first so an interrupted/repeated system broadcast won't buzz twice.
-            if (delivery.commit()) show(context);
-            else next = Math.min(next, now + 60000L);
+            if (delivery.commit()) {
+                if (show(context)) Log.i(TAG, "Android To-do reminder submitted");
+                else {
+                    SharedPreferences.Editor retry = ledger.edit();
+                    for (String id : fired) retry.remove(id);
+                    if (retry.commit()) next = Math.min(next, now + 60000L);
+                }
+            } else next = Math.min(next, now + 60000L);
         }
         nextWake = next;
         if (next == Long.MAX_VALUE) alarms.cancel(wake);
@@ -156,9 +180,9 @@ public final class NearlineTaskAlarm extends BroadcastReceiver {
         return channel != null && channel.getImportance() != NotificationManager.IMPORTANCE_NONE;
     }
 
-    private static void show(Context context) {
-        Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
-        if (launch == null) return;
+    private static boolean show(Context context) {
+        Intent launch = new Intent(context, NearlineActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent open = PendingIntent.getActivity(context, NOTICE, launch,
             PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         int icon = context.getResources().getIdentifier("nearline_launcher_monochrome", "drawable",
@@ -168,7 +192,12 @@ public final class NearlineTaskAlarm extends BroadcastReceiver {
             .setSmallIcon(icon).setContentTitle("Nearline")
             .setContentText("Private To-do reminder").setVisibility(Notification.VISIBILITY_PRIVATE)
             .setCategory(Notification.CATEGORY_REMINDER).setContentIntent(open).setAutoCancel(true).build();
-        try { context.getSystemService(NotificationManager.class).notify(NOTICE, note); }
-        catch (SecurityException ignored) { /* Notification access may have changed during delivery. */ }
+        try {
+            context.getSystemService(NotificationManager.class).notify(NOTICE, note);
+            return true;
+        } catch (SecurityException denied) {
+            Log.w(TAG, "Android rejected the To-do notification");
+            return false;
+        }
     }
 }

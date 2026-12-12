@@ -160,6 +160,11 @@ if [[ "${NEARLINE_TEST_ANDROID_ALARM:-}" == 1 ]]; then
     printf '{"version":1,"replica":"04b9f1fc-75db-4fcc-a8bc-bd453b47f901","rows":[],"pendingSystemReminders":{"%s":%s}}\n' \
         "$synthetic_id" "$due_ms" |
         timeout 10 "$adb" -s "$device" shell -T "run-as $package sh -c 'cat > $route'"
+    # Attest the test preconditions before reboot (no titles or real user data).
+    timeout 10 "$adb" -s "$device" shell run-as "$package" cat "$route" |
+        python3 -c 'import json,sys; assert json.load(sys.stdin)["pendingSystemReminders"] == {sys.argv[1]:int(sys.argv[2])}' "$synthetic_id" "$due_ms"
+    timeout 10 "$adb" -s "$device" shell run-as "$package" cat shared_prefs/nearline-task-alarms.xml |
+        python3 -c 'import sys,xml.etree.ElementTree as X; cfg={n.get("name"):n for n in X.parse(sys.stdin).getroot()}; assert cfg["enabled"].get("value")=="true"; assert cfg["path"].text.endswith("/"+sys.argv[1])' "$route"
     timeout 15 "$adb" -s "$device" reboot
     for attempt in $(seq 1 36); do
         if [[ "$(timeout 5 "$adb" -s "$device" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" == 1 ]]; then
@@ -171,9 +176,9 @@ if [[ "${NEARLINE_TEST_ANDROID_ALARM:-}" == 1 ]]; then
     [[ "$(timeout 8 "$adb" -s "$device" shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]
     timeout 10 "$adb" -s "$device" shell input keyevent 82
     delivered=false
-    for attempt in $(seq 1 25); do
+    for attempt in $(seq 1 45); do
         records="$(timeout 8 "$adb" -s "$device" shell dumpsys notification 2>/dev/null || true)"
-        if grep -Eq 'NotificationRecord\(.*pkg=com\.saeed\.nearlinechat.*id=7430\b' <<< "$records"; then
+        if grep -Eq '^[[:space:]]*NotificationRecord\(.*(pkg=com\.saeed\.nearlinechat.*id=7430\b|key=[0-9]+\|com\.saeed\.nearlinechat\|7430\|)' <<< "$records"; then
             delivered=true
             break
         fi
@@ -181,10 +186,14 @@ if [[ "${NEARLINE_TEST_ANDROID_ALARM:-}" == 1 ]]; then
     done
     if [[ "$delivered" != true ]]; then
         echo 'No Android-native To-do reminder appeared after reboot with Nearline closed.' >&2
+        timeout 10 "$adb" -s "$device" logcat -d -s 'NearlineTaskAlarm:V' '*:S' >&2 || true
+        timeout 10 "$adb" -s "$device" shell dumpsys notification |
+            grep -iE 'com\.saeed\.nearlinechat|nearline\.task-reminders' | tail -25 >&2 || true
+        timeout 10 "$adb" -s "$device" shell run-as "$package" cat shared_prefs/nearline-task-alarm-delivered.xml >&2 || true
         exit 1
     fi
-    ledger="$(timeout 10 "$adb" -s "$device" shell run-as "$package" cat shared_prefs/nearline-task-alarm-delivered.xml)"
-    grep -Fq "name=\"$synthetic_id\" value=\"$due_ms\"" <<< "$ledger"
+    timeout 10 "$adb" -s "$device" shell run-as "$package" cat shared_prefs/nearline-task-alarm-delivered.xml |
+        python3 -c 'import sys,xml.etree.ElementTree as X; assert any(n.get("name")==sys.argv[1] and n.get("value")==sys.argv[2] for n in X.parse(sys.stdin).findall("long"))' "$synthetic_id" "$due_ms"
     activities="$(timeout 8 "$adb" -s "$device" shell dumpsys activity activities)"
     if grep -Eiq '(topResumedActivity|mResumedActivity).*com\.saeed\.nearlinechat' <<< "$activities"; then
         echo 'Reminder delivery unexpectedly launched the Nearline Activity.' >&2
