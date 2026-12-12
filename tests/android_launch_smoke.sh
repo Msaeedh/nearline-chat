@@ -131,6 +131,23 @@ assert_launch() {
     echo 'The installed ARM64 APK opened and initialized secure transport and the To-do alarm bridge on Android API 35.'
 }
 
+assert_alarm_permission() {
+    local android_state
+    android_state="$(timeout 10 "$adb" -s "$device" shell dumpsys package "$package")"
+    if ! grep -Eq 'android\.permission\.POST_NOTIFICATIONS: granted=true, flags=\[[^]]*USER_SET' <<< "$android_state"; then
+        echo "Android did not retain the test user's explicit notification permission." >&2
+        grep -F 'android.permission.POST_NOTIFICATIONS' <<< "$android_state" >&2 || true
+        return 1
+    fi
+}
+
+if [[ "${NEARLINE_TEST_ANDROID_ALARM:-}" == 1 ]]; then
+    # Match the durable "Allow" decision, not a transient pre-grant without
+    # USER_SET. This setup touches only the freshly installed emulator APK.
+    "$adb" -s "$device" shell pm grant --user 0 "$package" android.permission.POST_NOTIFICATIONS
+    "$adb" -s "$device" shell pm set-permission-flags --user 0 "$package" android.permission.POST_NOTIFICATIONS user-set
+    assert_alarm_permission
+fi
 assert_launch online
 
 # Exercise a real cold start with both Internet transports unavailable.
@@ -150,9 +167,9 @@ if [[ "${NEARLINE_TEST_ANDROID_ALARM:-}" == 1 ]]; then
         printf 'Expected one app-private task file, got: %s\n' "$route" >&2
         exit 1
     fi
-    "$adb" -s "$device" shell pm grant "$package" android.permission.POST_NOTIFICATIONS
     "$adb" -s "$device" shell input keyevent KEYCODE_HOME
     "$adb" -s "$device" shell am kill "$package"
+    assert_alarm_permission
     synthetic_id=bbb27d7d-6605-4429-9366-368d1940d279
     now_s="$(timeout 10 "$adb" -s "$device" shell date +%s | tr -d '\r')"
     [[ "$now_s" =~ ^[0-9]{10}$ ]]
@@ -175,6 +192,7 @@ if [[ "${NEARLINE_TEST_ANDROID_ALARM:-}" == 1 ]]; then
     done
     [[ "$(timeout 8 "$adb" -s "$device" shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]
     timeout 10 "$adb" -s "$device" shell input keyevent 82
+    assert_alarm_permission
     delivered=false
     for attempt in $(seq 1 45); do
         records="$(timeout 8 "$adb" -s "$device" shell dumpsys notification 2>/dev/null || true)"

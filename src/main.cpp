@@ -523,12 +523,13 @@ int main(int argc, char **argv) {
         const auto now = QDateTime::currentMSecsSinceEpoch();
 #ifdef Q_OS_ANDROID
         const auto ctx = QNativeInterface::QAndroidApplication::context();
-        if (nativeTaskReminders && ctx.isValid() && notices.systemAlerts()) {
+        if (nativeTaskReminders && ctx.isValid() && notices.systemAlerts()
+            && notices.deliveryNotificationsAllowed()) {
             QJniObject::callStaticMethod<void>(androidTaskAlarm, "tick", "(Landroid/content/Context;)V",
                 ctx.object<jobject>());
             return;
         }
-        // With Android system alerts turned off, retain the in-app reminder.
+        // If Android system alerts are disabled or denied, keep in-app reminders.
         // Consume an already-posted OS occurrence without showing it again.
         const auto due = privateTaskStore.takeDueReminders(now, [&](const QString &id, qint64 at) {
             return ctx.isValid() && QJniObject::callStaticMethod<jboolean>(androidTaskAlarm, "wasDelivered",
