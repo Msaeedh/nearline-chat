@@ -2,12 +2,18 @@
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQuickWindow>
+#include <QSettings>
 
 #define REQUIRE(x) do { if (!(x)) { qCritical("Folder browser line %d: %s", __LINE__, #x); return 1; } } while(false)
 
 int main(int argc, char **argv)
 {
     QGuiApplication app(argc, argv);
+    QCoreApplication::setOrganizationName(QStringLiteral("NearlineStorageFixture"));
+    QCoreApplication::setApplicationName(QStringLiteral("ViewModes"));
+    QSettings prefs;
+    prefs.setValue(QStringLiteral("linkedStorageBrowser/mode"), 1);
+    prefs.sync();
     QQmlApplicationEngine engine;
     engine.load(QUrl(QStringLiteral("qrc:/nearline/tests/LinkedStorageBrowserFixture.qml")));
     REQUIRE(!engine.rootObjects().isEmpty());
@@ -44,6 +50,24 @@ int main(int argc, char **argv)
     REQUIRE(search->setProperty("text", QStringLiteral("missing")) && namesAre(""));
     REQUIRE(search->setProperty("text", QString{}));
 
+    auto *viewMode = win->findChild<QObject *>("linkedStorageViewMode");
+    auto *browser = win->findChild<QObject *>("linkedStorageBrowser");
+    REQUIRE(viewMode && browser && browser->property("viewMode").toInt() == 1);
+    for (const int mode : {0, 2, 3}) {
+        REQUIRE(QMetaObject::invokeMethod(viewMode, "activated", Q_ARG(int, mode)));
+        QCoreApplication::processEvents();
+        REQUIRE(browser->property("viewMode").toInt() == mode);
+        REQUIRE(browser->property("iconView").toBool() == (mode >= 2));
+        REQUIRE(namesAre("Work,other.png,Photo.png"));
+    }
+    REQUIRE(win->setProperty("volumeList", true));
+    REQUIRE(browser->property("viewMode").toInt() == 0);
+    REQUIRE(win->setProperty("volumeList", false));
+    REQUIRE(browser->property("viewMode").toInt() == 3);
+    engine.load(QUrl(QStringLiteral("qrc:/nearline/tests/LinkedStorageBrowserFixture.qml")));
+    REQUIRE(engine.rootObjects().size() == 2);
+    auto *secondBrowser = engine.rootObjects().last()->findChild<QObject *>("linkedStorageBrowser");
+    REQUIRE(secondBrowser && secondBrowser->property("viewMode").toInt() == 3);
     REQUIRE(win->setProperty("compareState", "working"));
     REQUIRE(!compareButton->property("enabled").toBool());
     REQUIRE(win->setProperty("compareState", "ready"));

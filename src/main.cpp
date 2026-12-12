@@ -62,7 +62,10 @@
 #include <QMessageBox>
 #include "windowcaption_windows.h"
 #include <QSystemTrayIcon>
+#include <QQuickImageProvider>
+#include <QRegularExpression>
 #include <qt_windows.h>
+#include <shellapi.h>
 #endif
 #include <QUrl>
 
@@ -70,6 +73,34 @@
 #include <memory>
 
 namespace {
+#ifdef Q_OS_WIN
+// Resolve by association, not by opening any peer-supplied path. The file name
+// here is always synthetic and USEFILEATTRIBUTES avoids file or network IO.
+class LinkedStorageIconProvider final : public QQuickImageProvider {
+public:
+    LinkedStorageIconProvider() : QQuickImageProvider(QQuickImageProvider::Image) {}
+    QImage requestImage(const QString &id, QSize *size, const QSize &requestedSize) override {
+        const bool folder = id == QStringLiteral("folder");
+        QString name = folder ? QStringLiteral("folder") : QStringLiteral("nearline-item");
+        if (!folder && id.startsWith(QStringLiteral("file/"))) {
+            const auto ext = id.mid(5);
+            static const QRegularExpression allowed(QStringLiteral("^[a-zA-Z0-9_+-]{1,16}$"));
+            if (allowed.match(ext).hasMatch()) name += QLatin1Char('.') + ext;
+        }
+        SHFILEINFOW info{};
+        const auto flags = SHGFI_ICON | SHGFI_USEFILEATTRIBUTES
+            | (requestedSize.width() >= 32 ? SHGFI_LARGEICON : SHGFI_SMALLICON);
+        if (!SHGetFileInfoW(reinterpret_cast<LPCWSTR>(name.utf16()),
+                            folder ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL,
+                            &info, sizeof(info), flags) || !info.hIcon) return {};
+        const auto image = QImage::fromHICON(info.hIcon);
+        DestroyIcon(info.hIcon);
+        if (size) *size = image.size();
+        return image;
+    }
+};
+#endif
+
 #if !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
 // This endpoint accepts only a fixed-size, argument-free request to activate the
 // existing window. In particular it cannot open URLs, files or room invites.
@@ -517,6 +548,9 @@ int main(int argc, char **argv) {
     NearlinePresenter::Host localPresenter;
     NearlinePresenter::Link presenterRemote(&localPairing, &mesh, &localPresenter);
     QQmlApplicationEngine engine;
+#ifdef Q_OS_WIN
+    engine.addImageProvider(QStringLiteral("linkedstorageicons"), new LinkedStorageIconProvider);
+#endif
     bool persianInstalled = false;
     const auto applyLanguage = [&] {
         const bool persianRequested = preferences.language() == QStringLiteral("fa");

@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs as NativeDialogs
 import QtQuick.Layouts
+import QtCore
 
 ColumnLayout {
     id: browser
@@ -55,6 +56,38 @@ ColumnLayout {
             }
             return order === 1 ? -byName : byName
         })
+    }
+
+    Settings {
+        id: viewSettings
+        category: "linkedStorageBrowser"
+        property int mode: 1
+    }
+    readonly property int viewMode: volumeList ? 0 : Math.max(0, Math.min(3, viewSettings.mode))
+    readonly property bool iconView: viewMode >= 2
+    readonly property real cardWidth: viewMode === 3 ? 150 : 116
+    readonly property int columns: iconView ? Math.max(1, Math.floor((list.width - 3) / (cardWidth + 6))) : 1
+    readonly property var visualRows: {
+        const rows = []
+        let section = ""
+        let pending = null
+        for (const entry of filteredRows) {
+            const group = volumeList ? "volume" : entry.directory ? "folder" : "file"
+            const newSection = group !== section
+            if (newSection || !pending || pending.items.length >= columns) {
+                pending = { items: [], header: !volumeList && newSection ? group : "" }
+                rows.push(pending)
+            }
+            pending.items.push(entry)
+            section = group
+        }
+        return rows
+    }
+    function entryType(row) {
+        if (volumeList) return qsTr("Drive")
+        if (row.directory) return qsTr("Folder")
+        const ext = fileType(row)
+        return ext ? ext.toUpperCase() : qsTr("File")
     }
 
     property string peerLabel: ""
@@ -213,6 +246,20 @@ ColumnLayout {
                         qsTr("Smallest first"), qsTr("File type")]
             }
         }
+        NLComboBox {
+            id: viewPicker
+            objectName: "linkedStorageViewMode"
+            Layout.fillWidth: true
+            theme: browser.app
+            Accessible.name: qsTr("Folder view")
+            model: [qsTr("List"), qsTr("Details"), qsTr("Small icons"), qsTr("Large icons")]
+            currentIndex: browser.viewMode
+            onActivated: index => {
+                viewSettings.mode = index
+                viewSettings.setValue("mode", index)
+                viewSettings.sync()
+            }
+        }
         Label {
             Layout.fillWidth: true
             visible: Boolean(browser.bridge.storageListingPartial)
@@ -315,6 +362,140 @@ ColumnLayout {
         }
     }
 
+    component StorageItem: Rectangle {
+        id: item
+        required property var entry
+        readonly property string name: String(entry.name || "")
+        readonly property bool directory: Boolean(entry.directory)
+        readonly property bool big: browser.viewMode === 3
+        readonly property int glyphSide: browser.iconView ? (big ? 46 : 25) : 22
+        implicitHeight: browser.iconView ? (big ? 112 : 84) : 48
+        radius: 8
+        color: browser.app.sidebar
+        border.color: browser.app.divider
+
+        GridLayout {
+            anchors.fill: parent
+            anchors.margins: 4
+            columns: browser.iconView ? 2 : 5
+            columnSpacing: 4
+            rowSpacing: 2
+
+            Item {
+                Layout.row: 0
+                Layout.column: 0
+                Layout.preferredHeight: item.glyphSide
+                Layout.preferredWidth: item.glyphSide + 4
+                Layout.alignment: browser.iconView ? Qt.AlignHCenter : Qt.AlignVCenter
+                Accessible.ignored: true
+                Image {
+                    id: nativeIcon
+                    anchors.fill: parent
+                    fillMode: Image.PreserveAspectFit
+                    sourceSize.width: item.glyphSide
+                    sourceSize.height: item.glyphSide
+                    source: Qt.platform.os !== "windows" || browser.volumeList ? ""
+                        : "image://linkedstorageicons/" + (item.directory ? "folder"
+                          : "file/" + encodeURIComponent(browser.fileType(item.entry)))
+                }
+                Label {
+                    anchors.fill: parent
+                    visible: nativeIcon.status !== Image.Ready
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    font.pixelSize: item.glyphSide - 4
+                    color: browser.app.accent
+                    text: browser.volumeList ? "▣" : item.directory ? "📁" : "▤"
+                }
+            }
+
+            StorageButton {
+                id: primary
+                objectName: "linkedStorageEntry_" + item.name
+                Layout.row: browser.iconView ? 1 : 0
+                Layout.column: browser.iconView ? 0 : 1
+                Layout.columnSpan: browser.iconView ? 2 : 1
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                Layout.preferredHeight: browser.iconView ? 32 : 40
+                enabled: !browser.busy && browser.visible && item.name.length > 0
+                text: item.name
+                Accessible.name: browser.volumeList ? qsTr("Open volume %1").arg(item.name)
+                    : item.directory ? qsTr("Open folder %1").arg(item.name)
+                    : qsTr("Download %1").arg(item.name)
+                onClicked: {
+                    if (item.directory) browser.bridge.storageEnter(item.name)
+                    else browser.bridge.storageDownload(item.name)
+                }
+                TapHandler {
+                    acceptedButtons: Qt.RightButton
+                    enabled: !browser.volumeList && primary.enabled
+                    onTapped: actions.popup()
+                }
+                Keys.onPressed: event => {
+                    if (!browser.volumeList && primary.enabled && (event.key === Qt.Key_Menu ||
+                        (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier)))) {
+                        event.accepted = true
+                        actions.popup()
+                    }
+                }
+            }
+
+            Label {
+                Layout.row: 0
+                Layout.column: 2
+                Layout.preferredWidth: Math.min(80, item.width * 0.13)
+                visible: browser.viewMode === 1
+                text: browser.entryType(item.entry)
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                color: browser.app.hint
+            }
+            Label {
+                Layout.row: 0
+                Layout.column: 3
+                Layout.preferredWidth: Math.min(90, item.width * 0.18)
+                visible: browser.viewMode === 1
+                text: item.directory ? "–" : browser.formatSize(Number(item.entry.size))
+                elide: Text.ElideRight
+                color: browser.app.hint
+            }
+            StorageButton {
+                id: more
+                Layout.row: 0
+                Layout.column: browser.iconView ? 1 : 4
+                Layout.preferredWidth: browser.iconView ? 40 : 44
+                Layout.preferredHeight: browser.iconView ? 32 : 40
+                Layout.alignment: Qt.AlignRight
+                text: "⋯"
+                visible: !browser.volumeList
+                enabled: primary.enabled
+                Accessible.name: qsTr("Actions for %1").arg(item.name)
+                onClicked: actions.popup(more, 0, more.height)
+            }
+        }
+
+        Menu {
+            id: actions
+            palette.window: browser.app.sidebar
+            palette.windowText: browser.app.ink
+            palette.base: browser.app.raised
+            palette.text: browser.app.ink
+            palette.highlight: browser.app.accent
+            onAboutToShow: if (!primary.enabled) Qt.callLater(() => actions.close())
+            MenuItem {
+                text: item.directory ? qsTr("Open folder") : qsTr("Download")
+                enabled: primary.enabled
+                onTriggered: primary.clicked()
+            }
+            MenuItem {
+                text: qsTr("Delete…")
+                enabled: primary.enabled && !browser.volumeList
+                onTriggered: browser.confirmRemoval(item.name, item.directory)
+            }
+        }
+    }
+
     ListView {
         id: list
         objectName: "linkedStorageList"
@@ -324,7 +505,7 @@ ColumnLayout {
         spacing: 4
         clip: true
         visible: browser.comparisonState === ""
-        model: visible && browser.visible ? browser.filteredRows : []
+        model: visible && browser.visible ? browser.visualRows : []
         ScrollBar.vertical: ScrollBar {}
 
         Label {
@@ -335,104 +516,35 @@ ColumnLayout {
             color: browser.app.hint
         }
 
-        delegate: Item {
-            id: item
-            required property int index
+        delegate: Column {
+            id: line
             required property var modelData
-            readonly property string name: String(modelData.name || "")
-            readonly property bool directory: Boolean(modelData.directory)
-            readonly property bool firstInSection: !browser.volumeList
-                && (index === 0 || Boolean(browser.filteredRows[index - 1]?.directory) !== directory)
-            width: list.width - 9
-            height: controls.implicitHeight + 8 + (firstInSection ? 24 : 0)
+            width: Math.max(0, list.width - 9)
 
             Label {
-                visible: item.firstInSection
+                visible: line.modelData.header.length > 0
                 width: parent.width
                 color: browser.app.hint
-                text: item.directory ? qsTr("Folders") : qsTr("Files")
+                text: line.modelData.header === "folder" ? qsTr("Folders") : qsTr("Files")
                 font.bold: true
                 leftPadding: 8
                 verticalAlignment: Text.AlignVCenter
                 height: 24
             }
 
-            Rectangle {
-                anchors.fill: parent
-                anchors.topMargin: item.firstInSection ? 24 : 0
-                radius: 8
-                color: browser.app.sidebar
-                border.color: browser.app.divider
-
-                RowLayout {
-                    id: controls
-                    anchors.fill: parent
-                    anchors.margins: 4
-                    spacing: 4
-                    Label {
-                        Layout.preferredWidth: 27
-                        horizontalAlignment: Text.AlignHCenter
-                        color: browser.app.accent
-                        text: browser.volumeList ? "▣" : item.directory ? "📁" : "▤"
-                        Accessible.ignored: true
-                    }
-                    StorageButton {
-                        id: primary
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        enabled: !browser.busy && item.name.length > 0
-                        text: item.name
-                        Accessible.name: browser.volumeList ? qsTr("Open volume %1").arg(item.name)
-                            : item.directory ? qsTr("Open folder %1").arg(item.name)
-                            : qsTr("Download %1").arg(item.name)
-                        onClicked: {
-                            if (item.directory) browser.bridge.storageEnter(item.name)
-                            else browser.bridge.storageDownload(item.name)
-                        }
-                        TapHandler {
-                            acceptedButtons: Qt.RightButton
-                            enabled: !browser.volumeList && primary.enabled
-                            onTapped: actions.popup()
-                        }
-                        Keys.onPressed: event => {
-                            if (!browser.volumeList && (event.key === Qt.Key_Menu ||
-                                (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier)))) {
-                                event.accepted = true
-                                actions.popup()
-                            }
-                        }
-                    }
-                    Label {
-                        visible: !item.directory
-                        text: browser.formatSize(Number(item.modelData.size))
-                        color: browser.app.hint
-                    }
-                    StorageButton {
-                        id: more
-                        text: "⋯"
-                        visible: !browser.volumeList
-                        enabled: primary.enabled
-                        Accessible.name: qsTr("Actions for %1").arg(item.name)
-                        onClicked: actions.popup(more, 0, more.height)
-                    }
-                    Menu {
-                        id: actions
-                        palette.window: browser.app.sidebar
-                        palette.windowText: browser.app.ink
-                        palette.base: browser.app.raised
-                        palette.text: browser.app.ink
-                        palette.highlight: browser.app.accent
-                        onAboutToShow: if (!primary.enabled) Qt.callLater(() => actions.close())
-                        MenuItem {
-                            text: item.directory ? qsTr("Open folder") : qsTr("Download")
-                            enabled: primary.enabled
-                            onTriggered: primary.clicked()
-                        }
-                        MenuItem {
-                            text: qsTr("Delete…")
-                            enabled: primary.enabled && !browser.volumeList
-                            onTriggered: browser.confirmRemoval(item.name, item.directory)
-                        }
+            Row {
+                id: cards
+                width: parent.width
+                spacing: 6
+                Repeater {
+                    model: line.modelData.items
+                    delegate: StorageItem {
+                        required property var modelData
+                        entry: modelData
+                        width: browser.iconView
+                            ? Math.max(1, Math.floor((cards.width - cards.spacing * (browser.columns - 1)) / browser.columns))
+                            : cards.width
+                        height: implicitHeight
                     }
                 }
             }
