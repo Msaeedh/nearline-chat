@@ -10,9 +10,10 @@ DropArea {
     required property color surface
     required property string hint
     required property var stageFiles
+    property int maxFiles: 0
 
     function localFiles(event) {
-        return event.hasUrls && event.urls.length > 0
+        return event.hasUrls && event.urls.length > 0 && (!maxFiles || event.urls.length <= maxFiles)
             && Array.from(event.urls).every(url => String(url).toLowerCase().startsWith("file:///"))
     }
     onEntered: function(event) {

@@ -3,6 +3,9 @@
 #include <QQmlApplicationEngine>
 #include <QQuickWindow>
 #include <QSettings>
+#include <QQuickItem>
+#include <QDragEnterEvent>
+#include <QMimeData>
 
 #define REQUIRE(x) do { if (!(x)) { qCritical("Folder browser line %d: %s", __LINE__, #x); return 1; } } while(false)
 
@@ -64,6 +67,29 @@ int main(int argc, char **argv)
     REQUIRE(browser->property("viewMode").toInt() == 0);
     REQUIRE(win->setProperty("volumeList", false));
     REQUIRE(browser->property("viewMode").toInt() == 3);
+    QVariant copied;
+    REQUIRE(QMetaObject::invokeMethod(win, "exerciseDrops", Q_RETURN_ARG(QVariant, copied)));
+    REQUIRE(copied.toBool());
+    auto *target = win->findChild<QQuickItem *>("linkedStorageDropTarget");
+    REQUIRE(target && target->isVisible() && target->isEnabled() && !target->boundingRect().isEmpty());
+    const auto drop = [&](const QList<QUrl> &urls, Qt::DropActions actions) {
+        const auto point = target->mapToScene(target->boundingRect().center());
+        QMimeData mime;
+        mime.setUrls(urls);
+        QDragLeaveEvent leave;
+        QCoreApplication::sendEvent(win, &leave);
+        QDragEnterEvent enter(point.toPoint(), actions, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(win, &enter);
+        if (!enter.isAccepted()) return false;
+        QDropEvent event(point, actions, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(win, &event);
+        return event.isAccepted() && event.dropAction() == Qt::CopyAction;
+    };
+    const auto local = QUrl::fromLocalFile(QStringLiteral("/a.txt"));
+    REQUIRE(!drop({local}, Qt::MoveAction));
+    REQUIRE(!drop({local, local}, Qt::CopyAction));
+    REQUIRE(drop({local}, Qt::CopyAction | Qt::MoveAction));
+    REQUIRE(win->property("dropCount").toInt() == 2);
     engine.load(QUrl(QStringLiteral("qrc:/nearline/tests/LinkedStorageBrowserFixture.qml")));
     REQUIRE(engine.rootObjects().size() == 2);
     auto *secondBrowser = engine.rootObjects().last()->findChild<QObject *>("linkedStorageBrowser");

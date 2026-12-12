@@ -99,6 +99,13 @@ ColumnLayout {
         removeDialog.open()
     }
 
+    function copyDroppedFile(urls) {
+        if (!visible || busy || volumeList || comparisonState !== "" || !location.length
+                || !urls || urls.length !== 1 || !String(urls[0]).toLowerCase().startsWith("file:///"))
+            return false
+        return bridge.storageUpload(urls[0]) === true
+    }
+
     function stillHere() {
         return visible && !busy && !volumeList && dialogLocation === location
     }
@@ -514,6 +521,20 @@ ColumnLayout {
             text: browser.busy ? qsTr("Working…") : storageSearch.text.length || typePicker.currentIndex > 0
                 ? qsTr("No matching items in this folder.") : qsTr("No items to show.")
             color: browser.app.hint
+        }
+
+        FileDropTarget {
+            objectName: "linkedStorageDropTarget"
+            parent: list
+            anchors.fill: parent
+            maxFiles: 1
+            z: 5
+            enabled: !["android", "ios"].includes(Qt.platform.os) && browser.visible && !browser.busy && !browser.volumeList
+                && browser.comparisonState === "" && browser.location.length > 0
+            accent: browser.app.accent
+            surface: browser.app.sidebar
+            hint: qsTr("Drop one file to copy it to %1").arg(browser.location)
+            stageFiles: urls => browser.copyDroppedFile(urls)
         }
 
         delegate: Column {

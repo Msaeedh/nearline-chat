@@ -75,7 +75,7 @@ public:
     Q_INVOKABLE void storageEnter(const QString &name);
     Q_INVOKABLE void storageBack();
     Q_INVOKABLE void storageDownload(const QString &name);
-    Q_INVOKABLE void storageUpload(const QUrl &source);
+    Q_INVOKABLE bool storageUpload(const QUrl &source);
     Q_INVOKABLE void storageCreateFolder(const QString &name);
     Q_INVOKABLE void storageRemove(const QString &name);
     bool storageComparisonAvailable() const {

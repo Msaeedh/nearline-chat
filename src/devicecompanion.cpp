@@ -1713,14 +1713,20 @@ void DeviceCompanion::storageDownload(const QString &name) {
     if (!sendStorage("read-open", {{"name", name}})) storageDownload_.reset();
 }
 
-void DeviceCompanion::storageUpload(const QUrl &source) {
-    if (state_ != "storageBrowsing" || storageBusy()) return;
+bool DeviceCompanion::storageUpload(const QUrl &source) {
+    if (state_ != "storageBrowsing" || storageBusy() || !storageListingReady_ || storageVolumeList_) return false;
     const auto path = source.isLocalFile() ? source.toLocalFile()
 #ifdef Q_OS_ANDROID
         : source.scheme() == "content" ? source.toString(QUrl::FullyEncoded)
 #endif
         : QString();
-    QString name = QFileInfo(path).fileName();
+    const QFileInfo sourceInfo(path);
+    if (source.isLocalFile() && (!sourceInfo.isFile() || sourceInfo.isSymLink())) {
+        setState("storageBrowsing", withCode(DiagnosticCode::LinkedTransferSourceUnreadable,
+            tr("Choose a regular local file, not a folder or a shortcut.")));
+        return false;
+    }
+    QString name = sourceInfo.fileName();
 #ifdef Q_OS_ANDROID
     if (source.scheme() == "content") {
         const auto uri = QJniObject::fromString(path);
@@ -1728,22 +1734,24 @@ void DeviceCompanion::storageUpload(const QUrl &source) {
             "(Ljava/lang/String;)Ljava/lang/String;", uri.object<jstring>()).toString();
     }
 #endif
-    if (path.isEmpty() || name.isEmpty() || name.size() > 180) return;
+    if (path.isEmpty() || name.isEmpty() || name.size() > 180) return false;
     auto input = std::make_unique<QFile>(path);
     if (!input->open(QIODevice::ReadOnly)) {
         setState("storageBrowsing", withCode(DiagnosticCode::LinkedTransferSourceUnreadable,
             tr("Nearline could not open that file for reading.")));
-        return;
+        return false;
     }
     const auto size = input->size();
     if (size < 0) {
         setState("storageBrowsing", withCode(DiagnosticCode::LinkedTransferInvalidLength,
             tr("Nearline could not determine the file size. Choose a local copy.")));
-        return;
+        return false;
     }
     storageRemaining_ = size;
     storageUpload_ = std::move(input);
-    if (!sendStorage("write-open", {{"name", name}, {"size", storageRemaining_}})) storageUpload_.reset();
+    if (sendStorage("write-open", {{"name", name}, {"size", storageRemaining_}})) return true;
+    storageUpload_.reset();
+    return false;
 }
 
 void DeviceCompanion::nextUpload() {

@@ -12,6 +12,19 @@ ApplicationWindow {
     property alias volumeList: session.storageVolumeList
     property bool sessionActive: true
     property int clearCount: 0
+    property int dropCount: 0
+    function exerciseDrops() {
+        if (browser.copyDroppedFile(["https://example.test/a.txt"])) return false
+        if (browser.copyDroppedFile(["file:///a.txt", "file:///b.txt"])) return false
+        session.storageVolumeList = true
+        if (browser.copyDroppedFile(["file:///a.txt"])) return false
+        session.storageVolumeList = false
+        session.storageBusy = true
+        if (browser.copyDroppedFile(["file:///a.txt"])) return false
+        session.storageBusy = false
+        if (!browser.copyDroppedFile(["file:///a.txt"])) return false
+        return win.dropCount === 1
+    }
     property alias rows: session.storageRows
     function addSampleRows() {
         session.storageRows = [{name:"memo.txt", size:5, directory:false},
@@ -41,6 +54,11 @@ ApplicationWindow {
         property string storageComparisonState: ""
         property var storageRows: [{name:"local.txt", size:5, directory:false}]
         property var storageComparisonRows: [{name:"local.txt", status:"differentSize", localBytes:4, remoteBytes:5}]
+        function storageUpload(source) {
+            if (String(source) !== "file:///a.txt") return false
+            win.dropCount++
+            return true
+        }
         function clearStorageComparison() {
             win.clearCount++
             storageComparisonState = ""
