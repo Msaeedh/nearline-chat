@@ -21,3 +21,8 @@ Implementation wiring: construct LocalTaskSync with TaskStore and LocalPairing,
 advertise port() after portChanged(), pass current trusted-interface discovery
 routes with `setRoutes` (address, port, raw 32-byte fingerprint), and call
 `setEnabled` whenever the Nearby discovery lifecycle changes.
+
+
+## Reminder compatibility
+
+An optional fifth conflict-tracked field carries the reminder as milliseconds since the Unix epoch (zero explicitly clears it). The feature is negotiated in the authenticated session after direct discovery. Sessions with older peers still use the original four fields and digest, sync non-reminder task edits, and do not send reminder data. An older local binary cannot open a newer timed task row and leaves the task store unchanged; upgrade again to read it. Notification delivery bookkeeping is device-local and is excluded from all sync payloads and digests.

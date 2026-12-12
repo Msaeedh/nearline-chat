@@ -54,7 +54,8 @@ int main(int argc, char **argv) {
         const auto peerPin = QByteArray::fromHex(fileRead(other + ".pin"));
         if (pairing.verifiedPeer(peerPin) != QString::fromLatin1(fileRead(other + ".id"))) return 16;
         TaskStore tasks(coordination.filePath(own + ".tasks.json"));
-        if (!tasks.save({}, own, {})) return 17;
+        const auto due = qint64(1797163200000LL);
+        if (!tasks.saveWithReminder({}, own, {}, due, {}, {}, 0)) return 17;
         LocalTaskSync sync(&tasks, &pairing);
         sync.setEnabled(true);
         if (!sync.port() || !fileWrite(own + ".task-port", QByteArray::number(sync.port()))) return 18;
@@ -66,10 +67,14 @@ int main(int argc, char **argv) {
                 const auto port = fileRead(other + ".task-port").toInt();
                 if (port <= 0) return;
                 sync.setRoutes({QVariantMap{{"address", QStringLiteral("127.0.0.1")},
-                                            {"port", port}, {"fingerprint", peerPin}}});
+                                            {"port", port}, {"fingerprint", peerPin}, {"reminders", true}}});
                 configured = true;
             }
             if (!finished && tasks.tasks().size() == 2) {
+                for (const auto &row : tasks.tasks())
+                    if (row.toMap().value("reminder").toLongLong() != due) { app.exit(21); return; }
+                if (tasks.takeDueReminders(due - 1).size() != 0 || tasks.takeDueReminders(due).size() != 2
+                    || tasks.takeDueReminders(due).size() != 0) { app.exit(22); return; }
                 finished = true;
                 if (!fileWrite(own + ".tasks-ready", "ok")) { app.exit(19); return; }
             }

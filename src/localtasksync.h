@@ -48,6 +48,6 @@ private:
     QByteArray expectedPin_, ownPin_, peerPin_;
     QString peerId_, cursor_;
     Phase phase_ = Phase::Idle;
-    bool enabled_ = false, outgoing_ = false, pushEnded_ = false;
+    bool enabled_ = false, outgoing_ = false, pushEnded_ = false, reminders_ = false;
     int pages_ = 0, routeIndex_ = 0;
 };

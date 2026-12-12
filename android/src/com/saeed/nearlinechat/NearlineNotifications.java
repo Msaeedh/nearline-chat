@@ -121,6 +121,7 @@ public final class NearlineNotifications {
         else if ("voice".equals(kind)) body = "New voice note";
         else if ("host-online".equals(kind)) body = "A room host is back online";
         else if ("connection".equals(kind)) body = "Connection update";
+        else if ("task".equals(kind)) body = "Private To-do reminder";
 
         Notification.Builder builder = new Notification.Builder(context, channelId)
             .setSmallIcon(icon)

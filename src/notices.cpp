@@ -218,6 +218,7 @@ void Notices::post(const QString &kind, const QString &title, const QString &bod
             const auto row = entry.toMap();
             if (row.value("kind") == kind && row.value("title") == title &&
                 row.value("body") == body && row.value("roomId") == roomId &&
+                (kind != QStringLiteral("task") || row.value("messageKey") == messageKey) &&
                 row.value("ts").toDateTime().msecsTo(now) < 2800 && kind != QStringLiteral("file") &&
                 kind != QStringLiteral("voice")) return;
         }

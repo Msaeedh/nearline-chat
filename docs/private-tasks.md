@@ -1,6 +1,8 @@
 # Private To-do
 
-This feature is scoped to the currently signed-in Nearline account. Open **Private To-do** in the navigation menu. The Today view includes overdue work; Tomorrow, This Week, This Month, Later, and Undated are separate views. Due dates are calendar dates, not reminders or time-of-day alarms.
+Open **Private To-do** in the navigation menu. No online account is needed. The Today view includes overdue work; Tomorrow, This Week, This Month, Later, and Undated are separate views. A due date remains date-only. An optional **Reminder** accepts a local date and 24-hour time, for example `2026-12-20 09:30`. Paired devices that support timed reminders sync the absolute instant and show it in their own local time.
+
+Each device checks its own synced tasks while the Nearline application process is running. It does not need the other device to be online at the scheduled time. An incomplete, conflict-free reminder is shown once per device; Nearline catches up within one day after the scheduled time. Changing the reminder, completing, or deleting a task is synchronized on the next authenticated Nearby connection. An offline device cannot know about an edit it hasn't received. Enable system alerts if you want operating-system notifications. Task text stays out of the system notification. This implementation does not wake a stopped or OS-suspended app; platform background alarms are separate work.
 
 Edits are saved locally first. Linked clients synchronize through an updated trusted Nearline account service. Devices running an older app do not show the list. An old account service does not erase the local list; Nearline tells you it needs an update and retries. The account service stores and serves tasks only to linked devices in that same account. It is not end-to-end encrypted; use a service you control or trust.
 

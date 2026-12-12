@@ -27,6 +27,7 @@
 #include <QCryptographicHash>
 #include <QElapsedTimer>
 #include <QDebug>
+#include <QDateTime>
 #include <QDir>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -476,6 +477,16 @@ int main(int argc, char **argv) {
     QObject::connect(&quitNearlineAction, &QAction::triggered, &app, quitNearline);
     PreferencesTranslator translator;
     TaskStore privateTaskStore(&accountClient);
+    QTimer privateTaskReminders;
+    const auto checkTaskReminders = [&] {
+        if (!notices.enabled()) return;
+        for (const auto &id : privateTaskStore.takeDueReminders(QDateTime::currentMSecsSinceEpoch()))
+            notices.post(QStringLiteral("task"), QObject::tr("Private To-do reminder"),
+                         QObject::tr("Open Private To-do to review the task."), {}, true,
+                         QStringLiteral("todo:") + id);
+    };
+    QObject::connect(&privateTaskReminders, &QTimer::timeout, &notices, checkTaskReminders);
+    if (!(capture || smoke)) privateTaskReminders.start(5000);
     LocalPairing localPairing;
     localPairing.useNearby(&mesh);
     LocalTaskSync nearbyTasks(&privateTaskStore, &localPairing);
@@ -660,6 +671,7 @@ int main(int argc, char **argv) {
             if (!tray.isVisible() || window->isActive()) return;
             // Do not leak chat content or sender names on shared desktops.
             const auto hint = kind == QStringLiteral("call") ? QObject::tr("Incoming Nearline call")
+                : kind == QStringLiteral("task") ? QObject::tr("Private To-do reminder")
                 : kind == QStringLiteral("connection") ? QObject::tr("Check your Nearline connection")
                 : QObject::tr("New Nearline activity");
             tray.showMessage(QObject::tr("Nearline"), hint);

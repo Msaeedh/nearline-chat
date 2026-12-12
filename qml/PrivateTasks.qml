@@ -16,6 +16,10 @@ Popup {
     property string editingId: ""
     property string openedTitle: ""
     property string openedDue: ""
+    property double openedReminder: 0
+    property string openedReminderText: ""
+    readonly property double draftReminder: reminderInput.text === openedReminderText ? openedReminder
+        : (taskStore ? Number(taskStore.parseReminder(reminderInput.text.trim())) : -1)
     property string editError: ""
     property string deletingId: ""
 
@@ -54,13 +58,21 @@ Popup {
     function conflictSummary(version) {
         if (version.deleted) return qsTr("Deleted")
         const title = version.title || qsTr("Untitled task")
-        return [title, version.due || qsTr("Undated"), version.done ? qsTr("Complete") : qsTr("Incomplete")].join(" · ")
+        return [title, version.due || qsTr("Undated"), version.done ? qsTr("Complete") : qsTr("Incomplete"),
+            version.reminder ? qsTr("Remind %1").arg(formatReminder(version.reminder)) : qsTr("No reminder")].join(" · ")
+    }
+
+    function formatReminder(stamp) {
+        return stamp > 0 ? Qt.formatDateTime(new Date(Number(stamp)), "yyyy-MM-dd HH:mm") : ""
     }
 
     function edit(row) {
         editingId = row ? String(row.id) : ""
         openedTitle = row ? String(row.title || "") : ""
         openedDue = row ? String(row.due || "") : ""
+        openedReminder = row ? Number(row.reminder || 0) : 0
+        openedReminderText = formatReminder(openedReminder)
+        reminderInput.text = openedReminderText
         editError = ""
         titleInput.text = openedTitle
         dateInput.text = openedDue
@@ -75,12 +87,14 @@ Popup {
         deletingId = ""
         titleInput.clear()
         dateInput.clear()
+        reminderInput.clear()
     }
     onAvailableChanged: if (!available) {
         editor.close()
         deletion.close()
         titleInput.clear()
         dateInput.clear()
+        reminderInput.clear()
         editingId = ""
         deletingId = ""
     }
@@ -230,6 +244,13 @@ Popup {
                     }
                     Label {
                         Layout.fillWidth: true
+                        visible: !card.conflict && !card.modelData.done && Number(card.modelData.reminder || 0) > 0
+                        text: qsTr("Remind %1").arg(sheet.formatReminder(card.modelData.reminder))
+                        textFormat: Text.PlainText
+                        color: sheet.appWindow.hint
+                    }
+                    Label {
+                        Layout.fillWidth: true
                         visible: card.conflict
                         text: qsTr("This task changed on another device. Choose which version to keep.")
                         wrapMode: Text.Wrap
@@ -315,6 +336,24 @@ Popup {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
             }
+            TextField {
+                id: reminderInput
+                objectName: "privateTaskReminderInput"
+                Layout.fillWidth: true
+                placeholderText: qsTr("Reminder (YYYY-MM-DD HH:MM)")
+                Accessible.name: qsTr("Reminder date and local time")
+                maximumLength: 16
+                onAccepted: if (save.enabled) save.clicked()
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: reminderInput.text.length > 0
+                text: sheet.draftReminder < 0
+                    ? qsTr("Enter a valid local date and 24-hour time.")
+                    : qsTr("The same instant syncs to your paired devices. Nearline must be running to alert you.")
+                color: sheet.appWindow.hint
+                wrapMode: Text.Wrap
+            }
             Label {
                 visible: sheet.editError.length > 0
                 text: sheet.editError
@@ -328,11 +367,10 @@ Popup {
                 objectName: "privateTaskSave"
                 text: qsTr("Save")
                 enabled: sheet.available && titleInput.text.trim().length > 0
-                    && sheet.validDue(dateInput.text)
+                    && sheet.validDue(dateInput.text) && sheet.draftReminder >= 0
                 onClicked: {
-                    const saved = sheet.editingId
-                        ? sheet.taskStore.saveEdited(sheet.editingId, titleInput.text, dateInput.text, sheet.openedTitle, sheet.openedDue)
-                        : sheet.taskStore.save("", titleInput.text, dateInput.text)
+                    const saved = sheet.taskStore.saveWithReminder(sheet.editingId, titleInput.text, dateInput.text,
+                        sheet.draftReminder, sheet.openedTitle, sheet.openedDue, sheet.openedReminder)
                     if (saved !== false) {
                         if (!sheet.editingId || dateInput.text !== sheet.openedDue)
                             sheet.selectedBucket = sheet.bucket(dateInput.text, sheet.calendar)

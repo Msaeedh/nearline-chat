@@ -116,5 +116,35 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 12; ++i) CHECK(a.save({}, QString::number(i), {}));
     exchange(a, c); exchange(c, a);
     CHECK(a.nearbyDigest() == c.nearbyDigest() && a.tasks().size() == 13);
+    // A timed task is delivered once on each replica after sync, without a
+    // live connection. The delivery marker is local, not part of task sync.
+    const auto at = qint64(1797163200000LL);
+    TaskStore timed(tmp.filePath("timed-pc.json")), phone(tmp.filePath("timed-phone.json"));
+    CHECK(timed.parseReminder(QStringLiteral("not a date")) == -1);
+    CHECK(timed.parseReminder(QString{}) == 0);
+    CHECK(timed.saveWithReminder({}, "A timed task", {}, at, {}, {}, 0));
+    const auto timedId = timed.tasks().first().toMap().value("id").toString();
+    const auto v1 = timed.exportNearby({}, 3, false);
+    CHECK(v1.first().toObject().value("fields").toArray().size() == 4);
+    CHECK(!phone.importNearby(timed.exportNearby(), false));
+    CHECK(phone.importNearby(v1, false));
+    CHECK(task(phone, timedId).value("reminder").toLongLong() == 0);
+    exchange(timed, phone);
+    CHECK(task(phone, timedId).value("reminder").toLongLong() == at);
+    CHECK(timed.takeDueReminders(at - 1).isEmpty());
+    CHECK(timed.takeDueReminders(at) == QStringList{timedId});
+    CHECK(phone.takeDueReminders(at) == QStringList{timedId});
+    CHECK(timed.takeDueReminders(at + 2000).isEmpty());
+    TaskStore afterRestart(tmp.filePath("timed-pc.json"));
+    CHECK(afterRestart.takeDueReminders(at + 2000).isEmpty());
+    CHECK(afterRestart.nearbyDigest() == phone.nearbyDigest());
+    CHECK(timed.saveWithReminder(timedId, "A timed task", {}, at + 60000, "A timed task", {}, at));
+    exchange(timed, phone);
+    CHECK(phone.takeDueReminders(at + 59000).isEmpty());
+    CHECK(phone.takeDueReminders(at + 60000) == QStringList{timedId});
+    CHECK(timed.setDone(timedId, true));
+    exchange(timed, phone);
+    CHECK(timed.takeDueReminders(at + 60000).isEmpty());
+    CHECK(phone.takeDueReminders(at + 60000).isEmpty());
     return 0;
 }

@@ -138,6 +138,7 @@ void LocalTaskSync::tick() {
         if (!socket) continue;
         routeIndex_ = (index + 1) % count;
         expectedPin_ = pin;
+        reminders_ = route.value("reminders").toBool();
         attach(socket, true);
         socket->connectToHostEncrypted(address.toString(), quint16(port));
         return;
@@ -173,9 +174,10 @@ void LocalTaskSync::encrypted() {
         return;
     }
     phase_ = Phase::Hello;
-    if (outgoing_ && !write({{"op", "hello"}, {"digest", QString::fromLatin1(store_->nearbyDigest().toHex())}})) {
-        stop();
-        return;
+    if (outgoing_) {
+        QJsonObject greeting{{"op", "hello"}, {"digest", QString::fromLatin1(store_->nearbyDigest(reminders_).toHex())}};
+        if (reminders_) greeting.insert("reminders", true);
+        if (!write(greeting)) { stop(); return; }
     }
     read();
 }
@@ -213,13 +215,17 @@ void LocalTaskSync::record(const QJsonObject &object) {
     const auto op = object.value("op").toString();
     if (phase_ == Phase::Hello) {
         const auto peerDigest = digest(object.value("digest"));
-        const auto localDigest = store_->nearbyDigest();
-        if (object.size() != 2 || op != (outgoing_ ? "hello-reply" : "hello") ||
-            peerDigest.size() != 32 || localDigest.size() != 32) { stop(); return; }
+        const bool remoteReminder = object.value("reminders") == QJsonValue(true);
+        if (object.size() != (remoteReminder ? 3 : 2) || (!remoteReminder && object.contains("reminders"))
+            || op != (outgoing_ ? "hello-reply" : "hello") || peerDigest.size() != 32
+            || (outgoing_ && remoteReminder != reminders_)) { stop(); return; }
+        reminders_ = remoteReminder;
+        const auto localDigest = store_->nearbyDigest(reminders_);
         const bool same = peerDigest == localDigest;
-        if (!outgoing_ && !write({{"op", "hello-reply"}, {"digest", QString::fromLatin1(localDigest.toHex())}})) {
-            stop();
-            return;
+        if (!outgoing_) {
+            QJsonObject greeting{{"op", "hello-reply"}, {"digest", QString::fromLatin1(localDigest.toHex())}};
+            if (reminders_) greeting.insert("reminders", true);
+            if (!write(greeting)) { stop(); return; }
         }
         phase_ = same ? Phase::Finished : Phase::Push;
         if (same) {
@@ -239,7 +245,7 @@ void LocalTaskSync::record(const QJsonObject &object) {
             const auto v = object.value("rows");
             const auto rows = v.toArray();
             if (op != "push" || object.size() != 2 || !v.isArray() || ++pages_ > pageLimit
-                || !advance(rows, cursor_) || (!rows.isEmpty() && !store_->importNearby(rows))) { stop(); return; }
+                || !advance(rows, cursor_) || (!rows.isEmpty() && !store_->importNearby(rows, reminders_))) { stop(); return; }
             if (!write({{"op", "ack"}})) { stop(); return; }
             if (rows.isEmpty()) {
                 phase_ = Phase::Pull;
@@ -255,7 +261,7 @@ void LocalTaskSync::record(const QJsonObject &object) {
             const auto v = object.value("rows");
             const auto rows = v.toArray();
             if (op != "page" || object.size() != 2 || !v.isArray() || !advance(rows, cursor_)
-                || (!rows.isEmpty() && !store_->importNearby(rows))) { stop(); return; }
+                || (!rows.isEmpty() && !store_->importNearby(rows, reminders_))) { stop(); return; }
             if (rows.isEmpty()) {
                 phase_ = Phase::Finished;
                 socket_->disconnectFromHost();
@@ -266,7 +272,7 @@ void LocalTaskSync::record(const QJsonObject &object) {
                 stop();
                 return;
             }
-            const auto rows = store_->exportNearby(cursor_, rowsPerPage);
+            const auto rows = store_->exportNearby(cursor_, rowsPerPage, reminders_);
             if (!advance(rows, cursor_) || !write({{"op", "page"}, {"rows", rows}})) { stop(); return; }
             if (rows.isEmpty()) phase_ = Phase::Finished;
         }
@@ -277,7 +283,7 @@ void LocalTaskSync::record(const QJsonObject &object) {
 
 void LocalTaskSync::sendPush() {
     if (++pages_ > pageLimit) { stop(); return; }
-    const auto rows = store_->exportNearby(cursor_, rowsPerPage);
+    const auto rows = store_->exportNearby(cursor_, rowsPerPage, reminders_);
     if (!advance(rows, cursor_)) { stop(); return; }
     pushEnded_ = rows.isEmpty();
     if (!write({{"op", "push"}, {"rows", rows}})) stop();
@@ -291,7 +297,7 @@ void LocalTaskSync::stop() {
         socket->deleteLater();
     }
     phase_ = Phase::Idle;
-    outgoing_ = pushEnded_ = false;
+    outgoing_ = pushEnded_ = reminders_ = false;
     pages_ = 0;
     expectedPin_.clear();
     ownPin_.clear();

@@ -191,6 +191,7 @@ private:
         bool interactions = false;
         quint16 transferPort = 0;
         quint16 offlinePairPort = 0, nearbyTaskPort = 0;
+        bool nearbyTaskReminders = false;
         bool deviceSessionSupported = false, deviceSessionReady = false;
         QByteArray avatarHash, advertisedCertificate;
         QByteArray trustedAvatarHash, cachedAvatar, cachedAvatarHash;

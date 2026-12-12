@@ -23,6 +23,9 @@ constexpr qint64 maxCounter = 2147483647;
 constexpr qsizetype maxFile = 12 * 1024 * 1024;
 constexpr qsizetype maxPage = 42 * 1024;
 constexpr int pageRows = 3;
+constexpr qint64 minReminder = 946684800000LL; // 2000-01-01 UTC
+constexpr qint64 maxReminder = 4102444800000LL; // 2100-01-01 UTC
+constexpr qint64 reminderGrace = 24 * 60 * 60 * 1000LL;
 
 QString newId() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
 QString dataFile() {
@@ -60,6 +63,10 @@ bool TaskStore::validValue(Field field, const QJsonValue &value) {
     }
     case Done:
     case Deleted: return value.isBool();
+    case Reminder: {
+        const auto instant = value.toInteger(-1);
+        return instant == 0 || (instant >= minReminder && instant < maxReminder && instant % 60000 == 0);
+    }
     default: return false;
     }
 }
@@ -115,9 +122,11 @@ bool TaskStore::mergeVersions(Versions &versions, const Versions &incoming) {
     return true;
 }
 
-QJsonObject TaskStore::encode(const QString &id, const Row &row) {
+QJsonObject TaskStore::encode(const QString &id, const Row &row, bool reminders) {
     QJsonArray fields;
-    for (const auto &field : row) {
+    const int count = reminders && !row[Reminder].isEmpty() ? FieldCount : Reminder;
+    for (int i = 0; i < count; ++i) {
+        const auto &field = row[i];
         QJsonArray versions;
         for (const auto &variant : field) {
             QJsonObject clock;
@@ -129,11 +138,12 @@ QJsonObject TaskStore::encode(const QString &id, const Row &row) {
     return {{"id", id}, {"fields", fields}};
 }
 
-bool TaskStore::decode(const QJsonObject &object, QString &id, Row &row) {
+bool TaskStore::decode(const QJsonObject &object, QString &id, Row &row, bool reminders) {
     const auto fields = object.value("fields").toArray();
     id = object.value("id").toString();
-    if (object.size() != 2 || !validId(id) || fields.size() != FieldCount) return false;
-    for (int i = 0; i < FieldCount; ++i) {
+    if (object.size() != 2 || !validId(id)
+            || (fields.size() != Reminder && (!reminders || fields.size() != FieldCount))) return false;
+    for (int i = 0; i < fields.size(); ++i) {
         const auto field = fields.at(i).toArray();
         if (field.isEmpty() || field.size() > maxVersions) return false;
         for (const auto &entry : field) {
@@ -167,7 +177,8 @@ TaskStore::Field TaskStore::conflict(const Row &row) {
     if (gone) {
         // A deletion superseding all observed edits is final; a concurrent
         // unseen edit is a conflict even when it didn't edit the delete field.
-        for (int field = Title; field <= Done; ++field) {
+        for (int field = Title; field < FieldCount; ++field) {
+            if (field == Deleted) continue;
             for (const auto &edit : row[field]) {
                 bool observed = false;
                 for (const auto &del : row[Deleted]) observed |= includes(del.clock, edit.clock);
@@ -176,9 +187,14 @@ TaskStore::Field TaskStore::conflict(const Row &row) {
         }
         return FieldCount;
     }
-    for (int field = Title; field <= Done; ++field)
-        if (choices(row[field]).size() > 1) return Field(field);
+    for (int field = Title; field < FieldCount; ++field)
+        if (field != Deleted && choices(row[field]).size() > 1) return Field(field);
     return FieldCount;
+}
+
+QJsonValue TaskStore::current(const Row &row, Field field) {
+    if (row[field].isEmpty()) return QJsonValue(qint64(0));
+    return row[field].first().value;
 }
 
 bool TaskStore::writeField(Row &row, Field field, const QJsonValue &value) const {
@@ -193,11 +209,11 @@ QVariantList TaskStore::tasks() const {
     for (auto it = rows_.cbegin(); it != rows_.cend(); ++it) {
         const auto &row = it.value();
         const auto field = conflict(row);
-        const auto value = [&row](Field f) { return row[f].first().value; };
+        const auto value = [&row](Field f) { return current(row, f); };
         if (value(Deleted).toBool() && field == FieldCount) continue;
         QVariantMap item{{"id", it.key()}, {"title", value(Title).toString()},
             {"due", value(Due).toString()}, {"done", value(Done).toBool()},
-            {"draftConflict", field != FieldCount}, {"pending", false}};
+            {"reminder", value(Reminder).toInteger()}, {"draftConflict", field != FieldCount}, {"pending", false}};
         if (field != FieldCount) {
             const auto options = field == Deleted ? QList<QJsonValue>{false, true} : choices(row[field]);
             const auto pick = [&](Field f, int index) { return f == field ? options.at(index) : value(f); };
@@ -205,7 +221,7 @@ QVariantList TaskStore::tasks() const {
             for (int i = 0; i < options.size(); ++i) {
                 versions.push_back(QVariantMap{{"title", pick(Title, i).toString()},
                     {"due", pick(Due, i).toString()}, {"done", pick(Done, i).toBool()},
-                    {"deleted", pick(Deleted, i).toBool()}});
+                    {"deleted", pick(Deleted, i).toBool()}, {"reminder", pick(Reminder, i).toInteger()}});
             }
             item.insert("versions", versions);
             item.insert("localTitle", pick(Title, 0).toString());
@@ -219,13 +235,13 @@ QVariantList TaskStore::tasks() const {
     return list;
 }
 
-QJsonArray TaskStore::exportNearby(const QString &afterId, int limit) const {
+QJsonArray TaskStore::exportNearby(const QString &afterId, int limit, bool reminders) const {
     if (!afterId.isEmpty() && !validId(afterId)) return {};
     QJsonArray page;
     const auto count = qBound(1, limit, pageRows);
     qsizetype size = 2;
     for (auto it = rows_.upperBound(afterId); it != rows_.cend() && page.size() < count; ++it) {
-        const auto object = encode(it.key(), it.value());
+        const auto object = encode(it.key(), it.value(), reminders);
         size += 1 + QJsonDocument(object).toJson(QJsonDocument::Compact).size();
         if (size > maxPage) break;
         page.append(object);
@@ -233,23 +249,23 @@ QJsonArray TaskStore::exportNearby(const QString &afterId, int limit) const {
     return page;
 }
 
-QByteArray TaskStore::nearbyDigest() const {
+QByteArray TaskStore::nearbyDigest(bool reminders) const {
     QCryptographicHash hash(QCryptographicHash::Sha256);
     for (auto it = rows_.cbegin(); it != rows_.cend(); ++it) {
-        hash.addData(QJsonDocument(encode(it.key(), it.value())).toJson(QJsonDocument::Compact));
+        hash.addData(QJsonDocument(encode(it.key(), it.value(), reminders)).toJson(QJsonDocument::Compact));
         hash.addData(QByteArrayView("\n", 1));
     }
     return hash.result();
 }
 
-bool TaskStore::importNearby(const QJsonArray &page) {
+bool TaskStore::importNearby(const QJsonArray &page, bool reminders) {
     if (fileName_.isEmpty() || page.size() > pageRows || compact(page).size() > maxPage) return false;
     auto next = rows_;
     QString previous;
     for (const auto &entry : page) {
         QString id;
         Row incoming;
-        if (!decode(entry.toObject(), id, incoming) || id <= previous) return false;
+        if (!decode(entry.toObject(), id, incoming, reminders) || id <= previous) return false;
         previous = id;
         const auto it = next.find(id);
         if (it == next.end()) {
@@ -285,7 +301,10 @@ bool TaskStore::persist() const {
     if (!QDir().mkpath(parent)) return false;
     QJsonArray bucket;
     for (auto it = rows_.cbegin(); it != rows_.cend(); ++it) bucket.append(encode(it.key(), it.value()));
-    const auto data = QJsonDocument(QJsonObject{{"version", 1}, {"replica", replica_}, {"rows", bucket}})
+    QJsonObject delivered;
+    for (auto it = alerted_.cbegin(); it != alerted_.cend(); ++it) delivered.insert(it.key(), it.value());
+    const auto data = QJsonDocument(QJsonObject{{"version", 1}, {"replica", replica_}, {"rows", bucket},
+                                                {"reminded", delivered}})
         .toJson(QJsonDocument::Compact);
     QSaveFile file(fileName_);
     file.setDirectWriteFallback(false);
@@ -315,6 +334,10 @@ void TaskStore::load() {
         rows_.insert(taskId, row);
     }
     replica_ = id;
+    const auto delivered = envelope.value("reminded").toObject();
+    for (auto it = delivered.constBegin(); it != delivered.constEnd(); ++it)
+        if (rows_.contains(it.key()) && validValue(Reminder, it.value()) && it.value().toInteger() > 0)
+            alerted_.insert(it.key(), it.value().toInteger());
 }
 
 bool TaskStore::update(const QString &id, const Row &row) {
@@ -359,24 +382,71 @@ bool TaskStore::save(const QString &id, const QString &title, const QString &due
 
 bool TaskStore::saveEdited(const QString &id, const QString &title, const QString &due,
                            const QString &openedTitle, const QString &openedDue) {
-    if (!rows_.contains(id)) return false;
+    const auto reminder = current(rows_.value(id), Reminder).toInteger();
+    return saveWithReminder(id, title, due, reminder, openedTitle, openedDue, reminder);
+}
+
+qint64 TaskStore::parseReminder(const QString &localDateTime) const {
+    if (localDateTime.isEmpty()) return 0;
+    const auto time = QDateTime::fromString(localDateTime, QStringLiteral("yyyy-MM-dd HH:mm"));
+    if (!time.isValid() || time.toString(QStringLiteral("yyyy-MM-dd HH:mm")) != localDateTime) return -1;
+    const auto stamp = time.toMSecsSinceEpoch();
+    return validValue(Reminder, stamp) ? stamp : -1;
+}
+
+bool TaskStore::saveWithReminder(const QString &id, const QString &title, const QString &due,
+                                 qint64 reminder, const QString &openedTitle,
+                                 const QString &openedDue, qint64 openedReminder) {
     const auto name = title.trimmed();
-    if (name.isEmpty() || !validValue(Title, name) || !validValue(Due, due)) return false;
+    if (name.isEmpty() || !validValue(Title, name) || !validValue(Due, due)
+            || !validValue(Reminder, reminder)) return false;
+    if (id.isEmpty()) {
+        Row created;
+        const Clock stamp{{replica_, 1}};
+        created[Title].append({name, replica_, stamp});
+        created[Due].append({due, replica_, stamp});
+        created[Done].append({false, replica_, stamp});
+        created[Deleted].append({false, replica_, stamp});
+        if (reminder) created[Reminder].append({reminder, replica_, stamp});
+        return update(newId(), created);
+    }
+    if (!rows_.contains(id)) return false;
     auto row = rows_.value(id);
     if (conflict(row) != FieldCount || row[Deleted].first().value.toBool()) {
         showError(tr("This task changed while you were editing. Reopen it before saving."));
         return false;
     }
-    const auto currentTitle = row[Title].first().value.toString(), currentDue = row[Due].first().value.toString();
+    const auto currentTitle = current(row, Title).toString(), currentDue = current(row, Due).toString();
+    const auto currentReminder = current(row, Reminder).toInteger();
     const bool titleTouched = name != openedTitle, dueTouched = due != openedDue;
+    const bool reminderTouched = reminder != openedReminder;
     if ((titleTouched && currentTitle != openedTitle && currentTitle != name)
-        || (dueTouched && currentDue != openedDue && currentDue != due)) {
+        || (dueTouched && currentDue != openedDue && currentDue != due)
+        || (reminderTouched && currentReminder != openedReminder && currentReminder != reminder)) {
         showError(tr("This field changed on another device. Close and reopen the editor to review it."));
         return false;
     }
     if (titleTouched && name != currentTitle && !writeField(row, Title, name)) return false;
     if (dueTouched && due != currentDue && !writeField(row, Due, due)) return false;
+    if (reminderTouched && reminder != currentReminder && !writeField(row, Reminder, reminder)) return false;
     return update(id, row);
+}
+
+QStringList TaskStore::takeDueReminders(qint64 now) {
+    QStringList result;
+    const auto previous = alerted_;
+    for (auto it = rows_.cbegin(); it != rows_.cend(); ++it) {
+        const auto &row = it.value();
+        const auto due = current(row, Reminder).toInteger();
+        if (!due || due > now || due < now - reminderGrace || alerted_.value(it.key()) == due
+                || current(row, Done).toBool() || current(row, Deleted).toBool()
+                || conflict(row) != FieldCount) continue;
+        alerted_.insert(it.key(), due);
+        result.append(it.key());
+    }
+    if (result.isEmpty() || persist()) return result;
+    alerted_ = previous;
+    return {};
 }
 
 bool TaskStore::setDone(const QString &id, bool done) {
@@ -433,7 +503,7 @@ void TaskStore::importLegacy(AccountClient *account) {
     uuidBytes[6] = char((quint8(uuidBytes[6]) & 0x0f) | 0x50);
     uuidBytes[8] = char((quint8(uuidBytes[8]) & 0x3f) | 0x80);
     const auto legacyAuthor = QUuid::fromRfc4122(uuidBytes).toString(QUuid::WithoutBraces);
-    using Values = std::array<QJsonValue, FieldCount>;
+    using Values = std::array<QJsonValue, Reminder>;
     const auto read = [](const QJsonObject &obj, const QString &id, qint64 &revision, Values &values) {
         if (obj.value("id").toString() != id) return false;
         revision = obj.value("revision").toInteger(-1);
@@ -445,7 +515,7 @@ void TaskStore::importLegacy(AccountClient *account) {
             due = QDateTime::fromMSecsSinceEpoch(time, QTimeZone::UTC).date().toString(Qt::ISODate);
         }
         values = {obj.value("title"), due, obj.value("done"), obj.value("deleted")};
-        for (int i = 0; i < FieldCount; ++i) if (!validValue(Field(i), values[i])) return false;
+        for (int i = 0; i < Reminder; ++i) if (!validValue(Field(i), values[i])) return false;
         return true;
     };
     QMap<QString, Row> copied;
@@ -464,7 +534,7 @@ void TaskStore::importLegacy(AccountClient *account) {
             return;
         }
         Row row;
-        for (int i = 0; i < FieldCount; ++i) {
+        for (int i = 0; i < Reminder; ++i) {
             if (baseRev > 0) row[i].append({baseFields[i], legacyAuthor, {{legacyAuthor, baseRev}}});
             if (baseRev <= 0 || draftFields[i] != baseFields[i]) {
                 Clock edit{{replica_, 1}};
