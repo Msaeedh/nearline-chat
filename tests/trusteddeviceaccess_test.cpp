@@ -24,6 +24,11 @@ int main(int argc, char **argv)
     const int saved = configured(settings, recorded);
     CHECK(allowed(saved, Policy::Storage) && allowed(saved, Policy::Screen));
     CHECK(allowed(saved, Policy::Screen | Policy::Control | Policy::Clipboard));
+    CHECK(!allowed(saved, Policy::Clipboard));
+    CHECK(allowed(Policy::Clipboard, Policy::Clipboard));
+    CHECK(!allowed(Policy::Clipboard, Policy::Pointer | Policy::Clipboard));
+    CHECK(allowed(Policy::Pointer, Policy::Pointer | Policy::Clipboard));
+    CHECK(!allowed(Policy::Clipboard, Policy::Screen | Policy::Clipboard));
     CHECK(!allowed(saved, Policy::Lock) && !allowed(saved, Policy::WakeSetup));
     CHECK(!allowed(configured(settings, reusedId), Policy::Storage));
     CHECK(!allowed(-1, Policy::Shutdown) && !allowed(0, Policy::Shutdown));

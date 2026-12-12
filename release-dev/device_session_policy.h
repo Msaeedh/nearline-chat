@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <initializer_list>
 #include <string>
 
 namespace NearlineDeviceSession {
@@ -13,6 +14,16 @@ public:
     enum Capability : std::uint32_t { Screen = 1, Control = 2, Clipboard = 4, Audio = 8, Lock = 16, Storage = 32, Pointer = 64, WakeSetup = 128,
                                       ExtendedDisplay = 512, Shutdown = 1024, SystemMic = 2048 };
     static constexpr std::uint32_t All = Screen | Control | Clipboard | Audio | Lock | Storage | Pointer | WakeSetup | ExtendedDisplay | Shutdown | SystemMic;
+    static constexpr bool validCapabilities(std::uint32_t caps) {
+        if (!caps || (caps & ~All)) return false;
+        if (caps & Pointer) return caps == Pointer || caps == (Pointer | Clipboard);
+        for (const auto alone : {Audio, Lock, Storage, WakeSetup, ExtendedDisplay, Shutdown, SystemMic})
+            if (caps & alone) return caps == alone;
+        if (caps == Clipboard) return true;
+        if ((caps & Control) && !(caps & Screen)) return false;
+        if ((caps & Clipboard) && !(caps & Control)) return false;
+        return true;
+    }
     struct Identity {
         std::string account;
         std::string device;
@@ -26,7 +37,7 @@ public:
     bool offer(const Identity &peer, std::uint32_t requested, Clock::time_point now) {
         if (state_ != Idle || account_.empty() || self_.empty() || peer.account != account_
             || peer.device.empty() || peer.device == self_ || peer.transport.empty()
-            || !valid(requested)) return false;
+            || !validCapabilities(requested)) return false;
         peer_ = peer;
         requested_ = requested;
         until_ = now + std::chrono::seconds(60);
@@ -36,7 +47,7 @@ public:
 
     // Only the target app's local approval UI calls this method.
     bool approve(const Identity &peer, std::uint32_t allowed, Clock::time_point now) {
-        if (state_ != Pending || !(peer == peer_) || now >= until_ || !valid(allowed)
+        if (state_ != Pending || !(peer == peer_) || now >= until_ || !validCapabilities(allowed)
             || (allowed & requested_) != allowed) return false;
         allowed_ = allowed;
         until_ = now + std::chrono::hours(2);
@@ -57,13 +68,6 @@ public:
 
 private:
     static bool single(std::uint32_t n) { return n && !(n & (n - 1)); }
-    static bool valid(std::uint32_t caps) {
-        if (!caps || (caps & ~All) || ((caps & Pointer) && caps != Pointer) || ((caps & Lock) && caps != Lock) || ((caps & WakeSetup) && caps != WakeSetup) || ((caps & Audio) && caps != Audio) || ((caps & Storage) && caps != Storage)) return false;
-        if (((caps & ExtendedDisplay) && caps != ExtendedDisplay) || ((caps & Shutdown) && caps != Shutdown) || ((caps & SystemMic) && caps != SystemMic)) return false;
-        if ((caps & Control) && !(caps & Screen)) return false;
-        if ((caps & Clipboard) && !(caps & Control)) return false;
-        return true;
-    }
     enum State { Idle, Pending, Active, Closed };
     const std::string account_, self_;
     Identity peer_{};

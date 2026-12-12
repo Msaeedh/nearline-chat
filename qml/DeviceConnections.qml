@@ -34,7 +34,7 @@ Item {
     readonly property var accessOptions: [
         { bit: 1, title: qsTr("View this screen") },
         { bit: 2, title: qsTr("Control this device"), requires: 1 },
-        { bit: 4, title: qsTr("Sync text clipboard"), shown: pc, requires: 2 },
+        { bit: 4, title: qsTr("Sync text clipboard"), shown: pc },
         { bit: 8, title: qsTr("Listen to playback audio") },
         { bit: 16, title: qsTr("Lock this device") },
         { bit: 32, title: qsTr("Read and change local files") },
@@ -54,6 +54,7 @@ Item {
     readonly property var tools: [
         {id:"view", tag:"VIEW", title:qsTr("Screen viewer"), detail:qsTr("Watch the other device without sending input."), tone:"#6da5cf"},
         {id:"control", tag:"CTRL", title:qsTr("Remote control"), detail:qsTr("Type and interact remotely if the other device has enabled it."), tone:"#8b90d9", shown: targetPc || !!device && device.device_type === "phone"},
+        {id:"clipboard", tag:"CLIP", title:qsTr("Clipboard sync"), detail:qsTr("Share text with your PC without sharing the screen."), tone:"#8b90d9", shown: android && targetPc},
         {id:"pointer", tag:"PAD", title:qsTr("Phone touchpad"), detail:qsTr("Use this phone as a mouse for your PC."), tone:"#b695d8", shown: android && targetPc},
         {id:"display", tag:"EXT", title:qsTr("Extended display"), detail:qsTr("View one approved extra display from your PC."), tone:"#83a8dc", shown: android && targetPc},
         {id:"storage", tag:"FILE", title:qsTr("Device storage"), detail:qsTr("Browse and manage storage the other device allows."), tone:"#68b6a5"},
@@ -116,6 +117,7 @@ Item {
         switch (id) {
         case "view": sent = bridge.startViewing(selectedId, false); break
         case "control": sent = bridge.startViewing(selectedId, true); break
+        case "clipboard": sent = bridge.startClipboard(selectedId); break
         case "pointer": sent = bridge.startTouchpad(selectedId); break
         case "display": sent = bridge.requestExtendedDisplay(selectedId); break
         case "storage": sent = bridge.requestStorage(selectedId); break
@@ -234,7 +236,7 @@ Item {
         Layout.fillWidth: true
         Layout.minimumHeight: 44
         spacing: 9
-        text: qsTr("Sync text clipboard during approved PC control")
+        text: qsTr("Enable shared text clipboard for linked devices")
         checked: devicePanel.bridge.clipboardEnabled
         palette.text: devicePanel.app.ink
         palette.windowText: devicePanel.app.ink
@@ -740,6 +742,24 @@ Item {
                     base: devicePanel.app.raised; ink: devicePanel.app.ink
                     stroke: devicePanel.app.divider; focusColor: devicePanel.app.accent
                     onClicked: { if (devicePanel.bridge.typeText(remoteText.text)) remoteText.clear() }
+                }
+            }
+            Muted {
+                Layout.fillWidth: true
+                visible: devicePanel.android && devicePanel.bridge.state === "touchpad"
+                    && devicePanel.bridge.clipboardActive !== true
+                text: qsTr("Clipboard is off for this session. Check this phone’s clipboard permission in Device Connections on the PC.")
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                visible: devicePanel.bridge.clipboardActive === true
+                Action {
+                    text: qsTr("Send copied text")
+                    onClicked: devicePanel.bridge.sendCopiedText()
+                }
+                Muted {
+                    Layout.fillWidth: true
+                    text: devicePanel.bridge.clipboardStatus || qsTr("Copy text, then tap Send to share what is already copied.")
                 }
             }
             Item {

@@ -16,6 +16,40 @@ NLButton {
     property var positions: new Map()
     property bool initialized: false
     property string unreadBoundary: ""
+    readonly property string highlightedMessageId: conversation === displayedConversation ? replyTarget : ""
+    property string replyTarget: ""
+    property var replyReturnPosition: null
+    Timer {
+        id: replyHighlightTimer
+        interval: 2000
+        repeat: false
+        onTriggered: control.replyTarget = ""
+    }
+    function highlightReply(messageId) {
+        if (!messageId || conversation !== displayedConversation) return
+        replyTarget = messageId
+        replyHighlightTimer.restart()
+    }
+    function jumpToReply(messageId, index) {
+        if (!messageId || index < 0 || conversation !== displayedConversation) return false
+        // Capture an anchored viewport even when we were at the current end:
+        // new arrivals must not move the saved origin of this reply jump.
+        replyReturnPosition = getPosition(true)
+        history.cancelFlick()
+        history.forceLayout()
+        history.positionViewAtIndex(index, ListView.Center)
+        history.forceLayout()
+        lastPosition = getPosition() || lastPosition
+        highlightReply(messageId)
+        return true
+    }
+    function goDown() {
+        const saved = replyReturnPosition
+        replyReturnPosition = null
+        if (!saved) { jumpToLatest(); return }
+        history.cancelFlick()
+        restore(saved)
+    }
     property bool foreground: Qt.application.state === Qt.ApplicationActive
     readonly property bool canTrackRead: foreground && !settlingForeground && !positioning && canShowTimeline
     property bool settlingForeground: false
@@ -38,9 +72,9 @@ NLButton {
     anchors.bottom: history.bottom
     anchors.bottomMargin: 10
     z: 3
-    visible: history.visible && displayedConversation.length > 0 && history.count > 0 && !atLatest
+    visible: history.visible && displayedConversation.length > 0 && history.count > 0 && (!atLatest || !!replyReturnPosition)
     objectName: "jumpToLatestMessage"
-    Accessible.name: qsTr("Jump to latest message")
+    Accessible.name: replyReturnPosition ? qsTr("Return to the reply") : qsTr("Jump to latest message")
     text: "↓"
     font.pixelSize: 17
     width: 44
@@ -57,14 +91,19 @@ NLButton {
             border.width: control.visualFocus ? 2 : 1
         }
     }
-    onClicked: jumpToLatest()
+    onClicked: goDown()
 
     Component.onCompleted: {
         viewportHeight = history.height
         initialized = true
         scheduleUpdate()
     }
-    onConversationChanged: scheduleUpdate()
+    onConversationChanged: {
+        replyHighlightTimer.stop()
+        replyTarget = ""
+        replyReturnPosition = null
+        scheduleUpdate()
+    }
     onRowsChanged: scheduleUpdate()
     onForegroundChanged: {
         if (!initialized) return
@@ -131,11 +170,11 @@ NLButton {
         if (initialized) Qt.callLater(updateRows)
     }
 
-    function getPosition() {
+    function getPosition(preserveBottomAnchor) {
         if (!history.count || !history.height || !history.width) return null
         history.forceLayout()
         const last = history.itemAtIndex(history.count - 1)
-        if (history.atYEnd || (last && nearEnd(last, history.height))) return {bottom: true}
+        if (!preserveBottomAnchor && (history.atYEnd || (last && nearEnd(last, history.height)))) return {bottom: true}
         const top = history.contentY
         const x = history.contentX + 1
         const maxY = top + history.height

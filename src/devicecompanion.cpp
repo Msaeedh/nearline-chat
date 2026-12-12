@@ -107,36 +107,26 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
     storageThread_.start();
     connect(&wire_, &DeviceSessionWire::storageRequestReceived, this, &DeviceCompanion::serveStorage);
     connect(&wire_, &DeviceSessionWire::storageReplyReceived, this, &DeviceCompanion::receiveStorage);
+#ifdef Q_OS_WIN
     clipboardEnabled_ = QSettings().value(QStringLiteral("linkedDevices/syncClipboardText"), true).toBool();
+#endif
     tick_.setInterval(160);
     connect(QGuiApplication::clipboard(), &QClipboard::dataChanged, this, [this] {
-        if (applyingClipboard_ || !clipboardEnabled_ || !(granted_ & Policy::Clipboard)) return;
-#ifdef Q_OS_ANDROID
-        if (QGuiApplication::applicationState() != Qt::ApplicationActive) return;
-#endif
-#ifdef Q_OS_WIN
-        if (Win::lockState() != Win::LockState::Unlocked) { stop(); return; }
-#endif
-        const auto *mime = QGuiApplication::clipboard()->mimeData();
-        if (!mime || mime->hasUrls() || (!mime->hasText() && !mime->formats().isEmpty())) return;
-        const auto text = mime->text();
-        if (text == lastClipboardText_) return;
-        if (wire_.sendClipboardText(text)) lastClipboardText_ = text;
+        if (!applyingClipboard_) (void)sendClipboard(false);
     });
     connect(&wire_, &DeviceSessionWire::clipboardTextReceived, this, [this](const QString &text) {
-        if (!clipboardEnabled_ || !(granted_ & Policy::Clipboard)) return;
-#ifdef Q_OS_ANDROID
-        if (QGuiApplication::applicationState() != Qt::ApplicationActive) return;
-#endif
-#ifdef Q_OS_WIN
-        if (Win::lockState() != Win::LockState::Unlocked) { stop(); return; }
-#endif
-        if (text == lastClipboardText_) return;
-        lastClipboardText_ = text;
-        applyingClipboard_ = true;
-        QGuiApplication::clipboard()->setText(text);
-        applyingClipboard_ = false;
+        if (!clipboardActive() || localLockState() != LockState::Unlocked) return;
+        // Only the latest inbound value is retained in memory until Android
+        // regains focus. It is never kept across a session or written to disk.
+        pendingClipboardText_ = text;
+        clipboardPending_ = true;
+        flushClipboard();
     });
+#ifdef Q_OS_ANDROID
+    connect(qGuiApp, &QGuiApplication::focusWindowChanged, this, [this] {
+        QTimer::singleShot(80, this, [this] { flushClipboard(); });
+    });
+#endif
     audioTimer_.setInterval(15);
     connect(&audioTimer_, &QTimer::timeout, this, &DeviceCompanion::audioTick);
     connect(&wire_, &DeviceSessionWire::playbackReceived, this, &DeviceCompanion::playAudio);
@@ -199,7 +189,7 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
             const auto row = device.toMap();
             if (row.value("device_id").toString() == id) { type = row.value("device_type").toString(); break; }
         }
-        if ((caps == Policy::Pointer || caps == Policy::ExtendedDisplay)
+        if (((caps & Policy::Pointer) || caps == Policy::Clipboard || caps == Policy::ExtendedDisplay)
                 && (!Win::supported() || type != "phone")) {
             wire_.refuse(SessionFailure::CapabilityUnavailable); return;
         }
@@ -213,7 +203,10 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
         // Never emit an interactive Nearline offer: the persisted, explicit
         // owner grant is the approval. OS prompts are still started normally.
         state_ = QStringLiteral("offer");
-        if (caps == Policy::SystemMic) {
+        if (caps == Policy::Clipboard) {
+            if (!clipboardEnabled_ || !wire_.approveLocally(Policy::Clipboard))
+                wire_.refuse(SessionFailure::PermissionDisabled);
+        } else if (caps == Policy::SystemMic) {
             if (!startSystemMicCable(id)) { wire_.refuse(SessionFailure::SystemMicOutputRequired); return; }
             if (!wire_.approveLocally(Policy::SystemMic)) wire_.refuse(SessionFailure::CapabilityUnavailable);
         } else if (caps == Policy::Shutdown) {
@@ -236,7 +229,12 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
     });
     connect(&wire_, &DeviceSessionWire::sessionStarted, this, [this](quint32 caps, bool producing) {
         granted_ = caps;
-        lastClipboardText_ = (caps & Policy::Clipboard) ? QGuiApplication::clipboard()->text() : QString();
+        lastClipboardText_.clear();
+        clipboardStatus_.clear();
+        if (caps == Policy::Clipboard) {
+            setState("clipboardSync", tr("Text clipboard is linked. Send copied text, or copy new text while Nearline can access the clipboard."));
+            return;
+        }
         if (caps == Policy::Storage) {
             storageAge_.start();
             setState(producing ? "storageSharing" : "storageBrowsing",
@@ -274,7 +272,7 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
             setState(producing ? "locking" : "waitingLock", tr("Waiting for the device to confirm it is locked…"));
             return;
         }
-        if (caps == Policy::Pointer) {
+        if (caps & Policy::Pointer) {
             setState(producing ? "pointerSharing" : "touchpad", producing
                      ? tr("The linked phone is controlling the pointer. No screen is shared.")
                      : tr("Slide to move. Tap to click, hold to right-click, or slide with two fingers to scroll."));
@@ -362,6 +360,9 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
         incomingTrustedSession_ = false;
         requestedDevice_.clear();
         lastClipboardText_.clear();
+        pendingClipboardText_.clear();
+        clipboardStatus_.clear();
+        clipboardPending_ = false;
         imageUrl_.clear();
         emit frameChanged();
         setState("idle", !lockMessage.isEmpty() ? lockMessage
@@ -446,6 +447,75 @@ void DeviceCompanion::setClipboardEnabled(bool value) {
     clipboardEnabled_ = value;
     QSettings().setValue(QStringLiteral("linkedDevices/syncClipboardText"), value);
     emit changed();
+}
+
+bool DeviceCompanion::clipboardForeground() const {
+#ifdef Q_OS_ANDROID
+    return QGuiApplication::applicationState() == Qt::ApplicationActive
+        && QJniObject::callStaticMethod<jboolean>(activity, "clipboardWindowFocused", "()Z");
+#else
+    return true;
+#endif
+}
+
+bool DeviceCompanion::sendCopiedText() { return sendClipboard(true); }
+
+bool DeviceCompanion::sendClipboard(bool explicitRequest) {
+    if (!clipboardActive() || !clipboardForeground() || localLockState() != LockState::Unlocked) return false;
+    const auto report = [this](const QString &message) {
+        if (clipboardStatus_ != message) { clipboardStatus_ = message; emit changed(); }
+    };
+#ifdef Q_OS_ANDROID
+    if (!QJniObject::callStaticMethod<jboolean>(activity, "clipboardTextEligible", "()Z")) {
+        if (explicitRequest) report(tr("Copy plain, non-sensitive text first."));
+        return false;
+    }
+#endif
+    const auto *mime = QGuiApplication::clipboard()->mimeData();
+    if (!mime || mime->hasUrls() || !mime->hasText() || mime->text().isEmpty()) {
+        if (explicitRequest) report(tr("Copy plain text first. Files and images are not synced."));
+        return false;
+    }
+    const auto text = mime->text();
+    if (!explicitRequest && text == lastClipboardText_) return false;
+    if (text.toUtf8().size() > 8192) {
+        report(tr("That clipboard text is too long. Copy a shorter selection."));
+        return false;
+    }
+    if (!wire_.sendClipboardText(text)) {
+        if (explicitRequest) report(tr("Could not send clipboard text. Reconnect and try again."));
+        return false;
+    }
+    lastClipboardText_ = text;
+    report(tr("Clipboard text sent."));
+    return true;
+}
+
+void DeviceCompanion::flushClipboard() {
+    if (!clipboardPending_ || !clipboardActive() || !clipboardForeground()
+            || localLockState() != LockState::Unlocked) return;
+    auto text = std::exchange(pendingClipboardText_, QString{});
+    clipboardPending_ = false;
+    lastClipboardText_ = text;
+    applyingClipboard_ = true;
+    QGuiApplication::clipboard()->setText(text);
+    applyingClipboard_ = false;
+    clipboardStatus_ = tr("Received text is on your clipboard. Paste it where you need it.");
+    emit changed();
+}
+
+bool DeviceCompanion::startClipboard(const QString &id) {
+#ifdef Q_OS_ANDROID
+    if (!clipboardForeground()) return false;
+    for (const auto &device : pairing_->devices()) {
+        const auto row = device.toMap();
+        if (row.value("device_id").toString() == id && row.value("device_type") == "pc")
+            return startSession(id, Policy::Clipboard);
+    }
+#else
+    Q_UNUSED(id)
+#endif
+    return false;
 }
 
 bool DeviceCompanion::startViewing(const QString &id, bool control) {
@@ -702,7 +772,7 @@ bool DeviceCompanion::startTouchpad(const QString &id) {
     for (const auto &entry : pairing_->devices()) {
         const auto row = entry.toMap();
         if (row.value("device_id").toString() == id && row.value("device_type") == "pc")
-            return startSession(id, Policy::Pointer);
+            return startSession(id, Policy::Pointer | (clipboardEnabled_ ? quint32(Policy::Clipboard) : 0));
     }
 #endif
     return false;
@@ -791,7 +861,9 @@ void DeviceCompanion::approve(bool control) {
         return;
     }
     if (requestedPointer()) {
-        if (!control || !windows_.start(false, false, false, true) || !wire_.approveLocally(Policy::Pointer))
+        const bool sync = clipboardEnabled_ && requestedClipboard() && (incomingTrustedPermissions_ & Policy::Clipboard);
+        if (!control || !windows_.start(false, false, false, true)
+                || !wire_.approveLocally(Policy::Pointer | (sync ? quint32(Policy::Clipboard) : 0)))
             wire_.refuse(SessionFailure::CapabilityUnavailable);
         return;
     }
@@ -864,6 +936,8 @@ void DeviceCompanion::tick() {
         emit changed();
     }
     if (!peerHub_->active() && state_ != "idle") { stop(); return; }
+    if (clipboardActive() && localLockState() != LockState::Unlocked) { stop(); return; }
+    if (clipboardPending_) flushClipboard();
 #ifdef Q_OS_ANDROID
     if (state_ == "systemMicPermission" && systemMicPermissionGranted_
             && QGuiApplication::applicationState() == Qt::ApplicationActive) {
@@ -1222,7 +1296,7 @@ void DeviceCompanion::resetSystemMic() {
 
 void DeviceCompanion::receive(quint32 cap, const QJsonObject &args) {
 #ifdef Q_OS_WIN
-    const bool pointerSession = state_ == "pointerSharing" && cap == Policy::Pointer && granted_ == Policy::Pointer;
+    const bool pointerSession = state_ == "pointerSharing" && cap == Policy::Pointer && (granted_ & Policy::Pointer);
     const bool screenControl = state_ == "sharing" && cap == Policy::Control && (granted_ & Policy::Control);
     const auto pointerKind = args.value("kind").toString();
     if (pointerSession || (screenControl && (pointerKind == "move" || pointerKind == "click"

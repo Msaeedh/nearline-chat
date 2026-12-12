@@ -1,8 +1,8 @@
-name: "Test-only: Nearline linked-storage transfers"
+name: "Test-only: Nearline clipboard and chat"
 
 on:
   push:
-    branches: [work/linked-storage-unlimited]
+    branches: [work/nearline-clipboard-outbox]
   workflow_dispatch:
 
 permissions:

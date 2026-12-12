@@ -42,6 +42,8 @@ class DeviceCompanion final : public QObject {
     Q_PROPERTY(QString storageComparisonState READ storageComparisonState NOTIFY storageComparisonChanged)
     Q_PROPERTY(bool requestedClipboard READ requestedClipboard NOTIFY changed)
     Q_PROPERTY(bool clipboardEnabled READ clipboardEnabled WRITE setClipboardEnabled NOTIFY changed)
+    Q_PROPERTY(bool clipboardActive READ clipboardActive NOTIFY changed)
+    Q_PROPERTY(QString clipboardStatus READ clipboardStatus NOTIFY changed)
     Q_PROPERTY(bool requestedAudio READ requestedAudio NOTIFY changed)
     Q_PROPERTY(QVariantList systemMicOutputs READ systemMicOutputs NOTIFY systemMicOutputsChanged)
     Q_PROPERTY(bool requestedLock READ requestedLock NOTIFY changed)
@@ -89,9 +91,13 @@ public:
     bool requestedClipboard() const { return (requested_ & Policy::Clipboard) != 0; }
     bool clipboardEnabled() const { return clipboardEnabled_; }
     void setClipboardEnabled(bool value);
+    bool clipboardActive() const { return clipboardEnabled_ && (granted_ & Policy::Clipboard); }
+    QString clipboardStatus() const { return clipboardStatus_; }
+    Q_INVOKABLE bool startClipboard(const QString &id);
+    Q_INVOKABLE bool sendCopiedText();
     bool requestedAudio() const { return requested_ == Policy::Audio; }
     bool requestedLock() const { return requested_ == Policy::Lock; }
-    bool requestedPointer() const { return requested_ == Policy::Pointer; }
+    bool requestedPointer() const { return (requested_ & Policy::Pointer) != 0; }
     bool requestedControl() const { return (requested_ & Policy::Control) != 0; }
     bool androidInputEnabled() const { return androidInputEnabled_; }
     bool androidTarget() const { return androidTarget_; }
@@ -148,6 +154,9 @@ private:
     bool startSession(const QString &id, quint32 caps);
     void receive(quint32 cap, const QJsonObject &args);
     bool sendTouchpad(const QJsonObject &args);
+    bool clipboardForeground() const;
+    bool sendClipboard(bool explicitRequest);
+    void flushClipboard();
     void tick();
     void audioTick();
     void beginStorageHost(qint64 android = 0);
@@ -231,7 +240,8 @@ private:
     bool androidInputEnabled_ = false, androidTarget_ = false, androidWantsControl_ = false;
     bool androidStarted_ = false;
     bool clipboardEnabled_ = true, applyingClipboard_ = false;
-    QString lastClipboardText_;
+    QString lastClipboardText_, pendingClipboardText_, clipboardStatus_;
+    bool clipboardPending_ = false;
     qint64 androidSession_ = 0;
     QString state_ = QStringLiteral("idle");
     QString message_;

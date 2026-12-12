@@ -110,6 +110,7 @@ public:
     Q_INVOKABLE bool hideMessageHere(const QString &id, bool roomWide);
     Q_INVOKABLE bool clearRoomChat();
     Q_INVOKABLE bool cancelQueuedAttachment(const QString &messageId);
+    Q_INVOKABLE bool cancelQueuedMessage(const QString &messageId);
     bool externalSharingSupported() const { return externalSharingSupported_; }
     bool externalShareAutoApprove() const;
     Q_INVOKABLE void setExternalShareAutoApprove(bool enabled);

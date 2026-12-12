@@ -128,6 +128,7 @@ public:
     Q_INVOKABLE bool react(const QString &messageId, const QString &emoji);
     Q_INVOKABLE bool sendPayload(const QVariantMap &payload);
     Q_INVOKABLE bool cancelQueuedAttachment(const QString &messageId);
+    Q_INVOKABLE bool cancelQueuedMessage(const QString &messageId);
     Q_INVOKABLE void refresh();
     Q_INVOKABLE bool deleteSelectedChat();
     Q_INVOKABLE bool clearSelectedChat();

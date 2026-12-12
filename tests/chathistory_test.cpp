@@ -339,6 +339,45 @@ int main(int argc, char **argv) {
         const auto copy = bFiles.copyUrl(bFiles.downloads().first().toMap().value("id").toString());
         CHECK(sha256(copy.toLocalFile()) == expected);
     }
+    // Exceed both the old enqueue (48) and in-memory history (120) limits.
+    app.setApplicationName(appA);
+    b->setActive(false);
+    CHECK(await([&] { return onlinePeer(*a, "Bob").isEmpty(); }));
+    CHECK(a->clearSelectedChat());
+    constexpr int queueCount = 175;
+    for (int i = 0; i < queueCount; ++i) CHECK(a->send(QStringLiteral("Outbox regression %1").arg(i)));
+    const auto firstQueued = a->messages().first().toMap().value("messageId").toString();
+    CHECK(a->messages().size() == queueCount && !firstQueued.isEmpty());
+    a.reset();
+    a = std::make_unique<PeerHub>(aOpts);
+    a->selectPeer(bobId);
+    CHECK(a->messages().size() == queueCount);
+    for (const auto &entry : a->messages()) {
+        const auto row = entry.toMap();
+        CHECK(row.value("delivery") == QStringLiteral("queued") && row.value("canCancel").toBool());
+    }
+    CHECK(a->cancelQueuedMessage(firstQueued) && !a->cancelQueuedMessage(firstQueued));
+    CHECK(a->messages().first().toMap().value("delivery") == QStringLiteral("canceled"));
+    a.reset();
+    a = std::make_unique<PeerHub>(aOpts);
+    a->selectPeer(bobId);
+    CHECK(a->messages().first().toMap().value("delivery") == QStringLiteral("canceled"));
+    CHECK(!a->messages().first().toMap().value("canCancel").toBool());
+
+    // A saved pending queue with real-size text may exceed the old 1 MiB
+    // metadata ceiling. It must remain valid and preserve FIFO order.
+    ChatHistory largeHistory(QStringLiteral("pending-byte-size-regression"));
+    QVariantList savedText;
+    for (int i = 0; i < 430; ++i) {
+        savedText.push_back(QVariantMap{{"messageId", QUuid::createUuid().toString(QUuid::WithoutBraces)},
+            {"kind", "text"}, {"text", QString(2700, u'x')}, {"outgoing", true}, {"delivery", "queued"},
+            {"_nearbyQueued", true}});
+    }
+    CHECK(largeHistory.save(bobId, "Bob", savedText));
+    const auto largeQueue = largeHistory.load(bobId);
+    CHECK(largeQueue.size() == savedText.size() && largeQueue.first().toMap().value("messageId")
+        == savedText.first().toMap().value("messageId"));
+    CHECK(largeHistory.clear(bobId));
     const auto roomScope = QStringLiteral("room-clear-test");
     const auto roomPeer = QStringLiteral("@room");
     const auto firstRoomId = QUuid::createUuid().toString(QUuid::WithoutBraces);

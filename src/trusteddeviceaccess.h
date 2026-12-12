@@ -28,8 +28,9 @@ inline bool allowed(int configured, quint32 requested)
 {
     // Clipboard is an optional dependency of screen control. Disabling it
     // must not prevent a separately authorized screen + input session.
-    const auto required = requested & ~quint32(Policy::Clipboard);
-    return configured >= 0 && required && !(requested & ~Permissions)
+    const auto required = requested == Policy::Clipboard ? requested
+        : requested & ~quint32(Policy::Clipboard);
+    return configured >= 0 && !(requested & ~Permissions) && Policy::validCapabilities(requested)
         && (quint32(configured) & required) == required;
 }
 

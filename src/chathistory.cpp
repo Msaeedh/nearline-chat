@@ -37,10 +37,27 @@ bool isPeer(const QString &value) { return isUuid(value) || value == QStringLite
 QString hash(const QString &value) {
     return QString::fromLatin1(QCryptographicHash::hash(value.toUtf8(), QCryptographicHash::Sha256).toHex());
 }
+bool isChatIndex(const QString &path) { return path.endsWith(QStringLiteral("/chat.json")); }
+bool pendingRow(const QVariantMap &row) {
+    return row.value("_nearbyQueued").toBool() || row.value("_relayQueued").toBool()
+        || row.contains("_nearbyMutationOp") || (row.value("outgoing").toBool()
+            && row.value("delivery").toString() == QStringLiteral("sending"));
+}
+QVariantList retainPendingAndRecent(const QVariantList &rows) {
+    qsizetype settled = 0;
+    for (const auto &entry : rows) if (!pendingRow(entry.toMap())) ++settled;
+    auto omit = qMax(qsizetype(0), settled - maxRows);
+    QVariantList result;
+    for (const auto &entry : rows) {
+        if (omit && !pendingRow(entry.toMap())) { --omit; continue; }
+        result.push_back(entry);
+    }
+    return result;
+}
 QVariantMap readObject(const QString &path) {
     QFile file(path);
-    if (!file.open(QIODevice::ReadOnly) || file.size() > maxMetadata) return {};
-    return QJsonDocument::fromJson(file.read(maxMetadata + 1)).object().toVariantMap();
+    if (!file.open(QIODevice::ReadOnly) || (!isChatIndex(path) && file.size() > maxMetadata)) return {};
+    return QJsonDocument::fromJson(isChatIndex(path) ? file.readAll() : file.read(maxMetadata + 1)).object().toVariantMap();
 }
 bool writeBytes(const QString &path, const QByteArray &bytes) {
     if (!QDir().mkpath(QFileInfo(path).path())) return false;
@@ -51,7 +68,7 @@ bool writeBytes(const QString &path, const QByteArray &bytes) {
 }
 bool writeObject(const QString &path, const QVariantMap &object) {
     const auto bytes = QJsonDocument::fromVariant(object).toJson(QJsonDocument::Compact);
-    return !bytes.isEmpty() && bytes.size() <= maxMetadata && writeBytes(path, bytes);
+    return !bytes.isEmpty() && (isChatIndex(path) || bytes.size() <= maxMetadata) && writeBytes(path, bytes);
 }
 }
 
@@ -163,7 +180,7 @@ QVariantList ChatHistory::load(const QString &peerId) const {
     if (directory.isEmpty()) return {};
     const auto rows = readObject(QDir(directory).filePath(QStringLiteral("chat.json"))).value("rows").toList();
     QVariantList result;
-    for (const auto &entry : rows.mid(qMax(qsizetype(0), rows.size() - maxRows))) {
+    for (const auto &entry : retainPendingAndRecent(rows)) {
         auto row = entry.toMap();
         const auto id = row.value("messageId").toString();
         if (!isUuid(id)) continue;
@@ -188,7 +205,7 @@ QVariantList ChatHistory::load(const QString &peerId) const {
         if (pending)
             row["delivery"] = row.value("outgoing").toBool() && (durableText || durableAttachment)
                 ? QStringLiteral("queued") : QStringLiteral("failed");
-        if (row.value("delivery") == QStringLiteral("queued") && durableAttachment)
+        if (row.value("delivery") == QStringLiteral("queued") && (durableAttachment || durableText))
             row["canCancel"] = true;
         else {
             row.remove("canCancel");
@@ -230,7 +247,7 @@ bool ChatHistory::save(const QString &peerId, const QString &name, const QVarian
     QVariantList records;
     QSet<QString> referenced;
     bool mediaAdded = false;
-    for (const auto &entry : rows.mid(qMax(qsizetype(0), rows.size() - maxRows))) {
+    for (const auto &entry : retainPendingAndRecent(rows)) {
         auto row = entry.toMap();
         if (!isUuid(row.value("messageId").toString())) continue;
         const auto path = archiveFile(directory, row);

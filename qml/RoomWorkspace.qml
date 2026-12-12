@@ -779,6 +779,7 @@ Item {
 
             ListView {
                 id: timeline
+                readonly property var historyNavigation: roomHistoryScroll
                 objectName: "roomChatTimeline"
                 anchors.fill: parent
                 visible: view.inRoom && !view.showingPeople
@@ -813,7 +814,17 @@ Item {
                         anchors.right: message.modelData.outgoing ? parent.right : undefined
                         radius: 12
                         color: message.modelData.outgoing ? view.app.tone : view.app.raised
+                        border.width: 1
                         border.color: view.app.divider
+                        Rectangle {
+                            anchors.fill: parent
+                            visible: roomHistoryScroll.highlightedMessageId === message.modelData.messageId
+                            z: 3
+                            radius: bubble.radius
+                            color: Qt.rgba(view.app.accent.r, view.app.accent.g, view.app.accent.b, 0.18)
+                            border.width: 2
+                            border.color: view.app.accent
+                        }
                         ColumnLayout {
                             id: contents
                             enabled: !roomSelection.active
@@ -843,7 +854,7 @@ Item {
                                 Layout.preferredWidth: visible ? 122 : 0
                                 app: view.app
                                 message: visible ? roomHistoryScroll.displayedRows.find(row => row.messageId === message.modelData.replyTo) || null : null
-                                onNavigate: view.app.jumpConversationMessage(timeline, roomHistoryScroll.displayedRows, message.modelData.replyTo)
+                                onNavigate: view.app.jumpConversationMessage(timeline, roomHistoryScroll.displayedRows, message.modelData.replyTo, true)
                             }
                             Ink {
                                 text: message.modelData.kind === "voice" || message.modelData.kind === "room-voice"
@@ -878,11 +889,11 @@ Item {
                                     text: qsTr("Save as…")
                                     onClicked: view.app.saveAttachment(message.modelData)
                                 }
-                                Pill {
-                                    visible: !!message.modelData.canCancel
-                                    text: qsTr("Cancel")
-                                    onClicked: view.relay.cancelQueuedAttachment(message.modelData.messageId)
-                                }
+                            }
+                            Pill {
+                                visible: !!message.modelData.canCancel
+                                text: qsTr("Cancel send")
+                                onClicked: view.relay.cancelQueuedMessage(message.modelData.messageId)
                             }
                             VoiceNoteControls {
                                 visible: (message.modelData.kind === "voice" || message.modelData.kind === "room-voice")
@@ -1009,7 +1020,7 @@ Item {
                 Layout.fillWidth: true
                 app: view.app
                 message: view.activeReplyDraft
-                onNavigate: view.app.jumpConversationMessage(timeline, roomHistoryScroll.displayedRows, view.activeReplyDraft.messageId)
+                onNavigate: view.app.jumpConversationMessage(timeline, roomHistoryScroll.displayedRows, view.activeReplyDraft.messageId, true)
             }
             RoomIconAction {
                 glyph: "close"

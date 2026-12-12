@@ -87,16 +87,7 @@ void DeviceSessionWire::acceptNearby(const QString &id, QSslSocket *socket, cons
 }
 
 bool DeviceSessionWire::validCaps(quint32 c) {
-    return c && !(c & ~SessionPolicy::All) && (!(c & SessionPolicy::Pointer) || c == SessionPolicy::Pointer)
-        && (!(c & SessionPolicy::Storage) || c == SessionPolicy::Storage)
-        && (!(c & SessionPolicy::Audio) || c == SessionPolicy::Audio)
-        && (!(c & SessionPolicy::WakeSetup) || c == SessionPolicy::WakeSetup)
-        && (!(c & SessionPolicy::Lock) || c == SessionPolicy::Lock)
-        && (!(c & SessionPolicy::ExtendedDisplay) || c == SessionPolicy::ExtendedDisplay)
-        && (!(c & SessionPolicy::Shutdown) || c == SessionPolicy::Shutdown)
-        && (!(c & SessionPolicy::SystemMic) || c == SessionPolicy::SystemMic)
-        && (!(c & SessionPolicy::Control) || (c & SessionPolicy::Screen))
-        && (!(c & SessionPolicy::Clipboard) || (c & SessionPolicy::Control));
+    return SessionPolicy::validCapabilities(c);
 }
 
 bool DeviceSessionWire::connectToDevice(const QString &id, const QByteArray &peerPin, quint32 caps) {

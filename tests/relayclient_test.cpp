@@ -196,6 +196,19 @@ int main(int argc, char **argv) {
             return !findMessage(right.roomMessages(), afterClear).isEmpty();
         }) || right.roomMessages().size() != 1
            || !findMessage(left.roomMessages(), roomClearDraft).isEmpty()) return 48;
+        // A Room may have more than twelve texts waiting while the relay
+        // is catching up. Keep them cancellable until their first attempt.
+        constexpr int queuedTexts = 20;
+        for (int i = 0; i < queuedTexts; ++i) {
+            const auto draft = QStringLiteral("Room queued cancellation regression %1").arg(i);
+            if (!left.sendRoomText(draft)) return 101;
+        }
+        for (int i = 0; i < queuedTexts; ++i) {
+            const auto row = findMessage(left.roomMessages(), QStringLiteral("Room queued cancellation regression %1").arg(i));
+            const auto id = row.value("messageId").toString();
+            if (id.isEmpty() || !row.value("canCancel").toBool() || !left.cancelQueuedMessage(id)
+                || left.cancelQueuedMessage(id)) return 102;
+        }
         const auto roomFilesBefore = left.roomMessages().size();
         const auto roomFile = [&](const QString &name) {
             return QVariantMap{{"kind", "file"}, {"name", name}, {"data", fileData}};

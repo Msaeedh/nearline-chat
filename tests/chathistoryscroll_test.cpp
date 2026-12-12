@@ -12,10 +12,10 @@
 #include <QVariantMap>
 
 namespace {
-bool await(const std::function<bool()> &condition) {
+bool await(const std::function<bool()> &condition, int timeout = 1500) {
     QElapsedTimer clock;
     clock.start();
-    while (clock.elapsed() < 1500) {
+    while (clock.elapsed() < timeout) {
         QCoreApplication::processEvents();
         if (condition()) return true;
         QThread::msleep(8);
@@ -213,5 +213,30 @@ int main(int argc, char **argv) {
     CHECK(await([&] { return count() == 69; }));
     window->setProperty("chatForeground", true);
     CHECK(await([&] { return boundary() == "live68" && anchored("live18", -12); }));
+    const auto jumpToReply = [&](const char *id, int index) {
+        return QMetaObject::invokeMethod(scroll, "jumpToReply", Q_ARG(QVariant, QVariant(id)),
+            Q_ARG(QVariant, QVariant(index)));
+    };
+    CHECK(seek(18, -12) && await([&] { return anchored("live18", -12); }));
+    CHECK(jumpToReply("live5", 5));
+    CHECK(scroll->property("highlightedMessageId").toString() == "live5" && !anchored("live18", -12));
+    CHECK(QMetaObject::invokeMethod(scroll, "goDown") && await([&] { return anchored("live18", -12); }));
+    CHECK(QMetaObject::invokeMethod(scroll, "goDown") && await(bottom));
+    CHECK(jumpToReply("live2", 2));
+    for (int i = 69; i < 80; ++i)
+        live << QVariantMap{{"messageId", "live" + QString::number(i)}, {"height", 52}};
+    window->setProperty("rows", live);
+    CHECK(await([&] { return count() == 80; }));
+    CHECK(QMetaObject::invokeMethod(scroll, "goDown") && await([&] { return !bottom(); }));
+    CHECK(QMetaObject::invokeMethod(scroll, "goDown") && await(bottom));
+    const auto highlight = [&](const char *id) {
+        return QMetaObject::invokeMethod(scroll, "highlightReply", Q_ARG(QVariant, QVariant(id)));
+    };
+    CHECK(highlight("live5") && scroll->property("highlightedMessageId").toString() == "live5");
+    CHECK(highlight("live6") && scroll->property("highlightedMessageId").toString() == "live6");
+    CHECK(await([&] { return scroll->property("highlightedMessageId").toString().isEmpty(); }, 2800));
+    CHECK(highlight("live68"));
+    window->setProperty("conversation", "other-room");
+    CHECK(scroll->property("highlightedMessageId").toString().isEmpty());
     return 0;
 }

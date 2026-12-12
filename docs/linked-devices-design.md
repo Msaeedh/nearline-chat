@@ -42,3 +42,18 @@ Place **My Devices** above chats. Only in this self-transfer surface may the own
 | Text or voice received on one device while another rejoins | Same message appears once per enrolled device; read state converges |
 | Self-transfer to one's own offline PC or phone | Owner can select that device; status shows queued/unavailable, never falls back to another person's device |
 | Mixed legacy and linked clients; LAN partition; relay reconnect | No false merges, false delivery, or plaintext downgrade; document reachability limits |
+
+
+### Linked clipboard on Android and Windows
+
+On Windows, open **Device Connections**, select the phone, and enable its
+**Sync text clipboard** permission and the Windows clipboard switch.
+On Android, select that PC and open **Clipboard sync** without starting a
+screen session, or use **Phone touchpad** or **Remote control** with clipboard
+enabled. Update both devices for the new session modes. **Send copied text**
+sends a current selection explicitly; supported clipboard-change events sync
+new plain text while the session is active. Android must have Nearline in
+the foreground to read or apply its clipboard. Android clips marked sensitive,
+files, and images are not sent. Stop, device lock, unpairing, or permission
+withdrawal ends sync; text received while Android is out of focus stays in
+memory only until Nearline regains focus or the session ends.

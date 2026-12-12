@@ -48,6 +48,8 @@ Window {
         property bool requestedLock: false
         property bool requestedPointer: false
         property bool clipboardEnabled: false
+        property bool clipboardActive: false
+        property string clipboardStatus: ""
         property bool storageBusy: false
         property bool storageComparisonAvailable: false
         property bool storageCanGoBack: false

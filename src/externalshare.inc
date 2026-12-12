@@ -38,7 +38,7 @@ QVariantMap RelayClient::externalShareState(const QString &peer) const {
 
 bool RelayClient::sendExternalControl(const QString &peer, const QString &action, const QString &id,
                                       const QString &filename) {
-    if (!externalPeerReady(peer) || !isId(id) || outbox_.size() >= kMaxOutbox) return false;
+    if (!externalPeerReady(peer) || !isId(id) || nonTextQueued(outbox_) >= kMaxOutbox) return false;
     outbox_.push_back(QJsonObject{{"id", newId()}, {"to", peer}, {"kind", "shared-control"},
                                  {"action", action}, {"share", id}, {"name", filename}});
     expediteSync();

@@ -11,7 +11,16 @@ int main() {
         duplicate{"account", "his-phone", "other-tls-id"};
     P control("account", "this-pc");
     assert(!control.offer(wrong, P::Screen, now));
-    assert(!control.offer(peer, P::Clipboard, now));
+    assert(!control.offer(peer, P::Clipboard | P::Screen, now));
+    P clipboard("account", "this-pc");
+    assert(!clipboard.offer(wrong, P::Clipboard, now));
+    assert(clipboard.offer(peer, P::Clipboard, now));
+    assert(!clipboard.approve(duplicate, P::Clipboard, now));
+    assert(clipboard.approve(peer, P::Clipboard, now));
+    assert(!clipboard.authorize(peer, P::Control, 1, now));
+    assert(clipboard.authorize(peer, P::Clipboard, 1, now));
+    clipboard.stop();
+    assert(!clipboard.authorize(peer, P::Clipboard, 2, now));
     assert(!control.offer(peer, P::Control, now));
     assert(control.offer(peer, P::Screen | P::Control | P::Clipboard, now));
     assert(!control.authorize(peer, P::Control, 1, now));
@@ -56,6 +65,12 @@ int main() {
     assert(!pointer.authorize(peer, P::Pointer, 1, now));
     pointer.stop();
     assert(!pointer.authorize(peer, P::Pointer, 2, now));
+
+    P pointerClipboard("account", "this-pc");
+    assert(pointerClipboard.offer(peer, P::Pointer | P::Clipboard, now));
+    assert(pointerClipboard.approve(peer, P::Pointer, now));
+    assert(!pointerClipboard.authorize(peer, P::Clipboard, 1, now));
+    assert(pointerClipboard.authorize(peer, P::Pointer, 1, now));
 
     P extended("account", "this-pc");
     assert(!extended.offer(wrong, P::ExtendedDisplay, now));

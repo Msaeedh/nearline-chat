@@ -2141,6 +2141,7 @@ ApplicationWindow {
 
                                 ListView {
                                     id: chatList
+                                    readonly property var historyNavigation: directHistoryScroll
                                     objectName: "messageList"
                                     visible: win.selected && count > 0
                                     anchors.fill: parent
@@ -2189,6 +2190,15 @@ ApplicationWindow {
                                                          + (streamed ? ", " + (transfer ? transfer.status : modelData.transferResult || win.formattedDelivery(modelData, true) || qsTr("Transfer interrupted"))
                                                                      : outbound ? ", " + win.formattedDelivery(modelData, true) : "")
 
+                                        Rectangle {
+                                            anchors.fill: messageBody
+                                            visible: directHistoryScroll.highlightedMessageId === messageRow.modelData.messageId
+                                            z: 2
+                                            radius: 11
+                                            color: Qt.rgba(win.accent.r, win.accent.g, win.accent.b, 0.18)
+                                            border.width: 2
+                                            border.color: win.accent
+                                        }
                                         ColumnLayout {
                                             id: messageBody
                                             enabled: !directSelection.active
@@ -2221,7 +2231,7 @@ ApplicationWindow {
                                                         Layout.preferredWidth: visible ? 122 : 0
                                                         app: win
                                                         message: visible ? directHistoryScroll.displayedRows.find(row => row.messageId === messageRow.modelData.replyTo) || null : null
-                                                        onNavigate: win.jumpConversationMessage(chatList, directHistoryScroll.displayedRows, messageRow.modelData.replyTo)
+                                                        onNavigate: win.jumpConversationMessage(chatList, directHistoryScroll.displayedRows, messageRow.modelData.replyTo, true)
                                                     }
                                                     LabelText {
                                                         id: messageLabel
@@ -2333,8 +2343,8 @@ ApplicationWindow {
                                                         Layout.fillWidth: true
                                                         Action {
                                                             text: qsTr("Cancel send")
-                                                            Accessible.name: qsTr("Cancel queued attachment")
-                                                            onClicked: win.mesh.cancelQueuedAttachment(messageRow.modelData.messageId)
+                                                            Accessible.name: qsTr("Cancel queued message")
+                                                            onClicked: win.mesh.cancelQueuedMessage(messageRow.modelData.messageId)
                                                         }
                                                         Item { Layout.fillWidth: true }
                                                     }
@@ -2511,7 +2521,7 @@ ApplicationWindow {
                                             Layout.fillWidth: true
                                             app: win
                                             message: win.activeReplyDraft
-                                            onNavigate: win.jumpConversationMessage(chatList, directHistoryScroll.displayedRows, win.activeReplyDraft.messageId)
+                                            onNavigate: win.jumpConversationMessage(chatList, directHistoryScroll.displayedRows, win.activeReplyDraft.messageId, true)
                                         }
                                         AppIconAction {
                                             glyph: "close"
@@ -3036,9 +3046,11 @@ ApplicationWindow {
             if (!ok && !roomWide) win.composerNotice = qsTr("The Room could not change this message. Older messages may be outside the edit window.")
         }
     }
-    function jumpConversationMessage(view, rows, messageId) {
+    function jumpConversationMessage(view, rows, messageId, highlightReply) {
         const index = (rows || []).findIndex(row => (row.messageId || row.id) === messageId)
         if (index < 0 || !view || !view.visible) return false
+        if (highlightReply && view.historyNavigation)
+            return view.historyNavigation.jumpToReply(messageId, index)
         view.cancelFlick()
         view.forceLayout()
         view.positionViewAtIndex(index, ListView.Center)

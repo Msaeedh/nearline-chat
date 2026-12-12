@@ -1316,6 +1316,7 @@ Popup {
                     }
                     ListView {
                     id: timeline
+                    readonly property var historyNavigation: linkedHistoryScroll
                     objectName: "accountChatMessages"
                     anchors.fill: parent
                     clip: true
@@ -1360,6 +1361,15 @@ Popup {
                             height: rows.implicitHeight + 10
                             color: message.outgoing ? sheet.app.tone : sheet.app.raised
                             radius: 11
+                            Rectangle {
+                                anchors.fill: parent
+                                visible: linkedHistoryScroll.highlightedMessageId === message.modelData.id
+                                z: 3
+                                radius: bubble.radius
+                                color: Qt.rgba(sheet.app.accent.r, sheet.app.accent.g, sheet.app.accent.b, 0.18)
+                                border.width: 2
+                                border.color: sheet.app.accent
+                            }
                             MessageMenuTrigger {
                                 anchors.fill: parent
                                 z: 2
@@ -1379,7 +1389,7 @@ Popup {
                                     visible: !!message.modelData.reply_to
                                     app: sheet.app
                                     message: visible ? (sheet.account.messages || []).find(row => row.id === message.modelData.reply_to) || null : null
-                                    onNavigate: sheet.app.jumpConversationMessage(timeline, sheet.account.messages, message.modelData.reply_to)
+                                    onNavigate: sheet.app.jumpConversationMessage(timeline, sheet.account.messages, message.modelData.reply_to, true)
                                 }
                                 Caption {
                                     Layout.fillWidth: true
@@ -1481,7 +1491,7 @@ Popup {
                         app: sheet.app
                         message: sheet.activeLinkedQuote
                         onNavigate: if (sheet.activeLinkedQuote)
-                            sheet.app.jumpConversationMessage(timeline, sheet.account.messages, sheet.activeLinkedQuote.id)
+                            sheet.app.jumpConversationMessage(timeline, sheet.account.messages, sheet.activeLinkedQuote.id, true)
                     }
                     Icon {
                         glyph: "close"
