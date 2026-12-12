@@ -169,6 +169,18 @@ if [[ "${NEARLINE_TEST_ANDROID_ALARM:-}" == 1 ]]; then
     fi
     "$adb" -s "$device" shell input keyevent KEYCODE_HOME
     "$adb" -s "$device" shell am kill "$package"
+    # Stop waiting only once Qt is gone; an alive process can overwrite the
+    # fixture with its normal task state before Android delivers BOOT_COMPLETED.
+    for attempt in $(seq 1 10); do
+        if ! launched_pid="$(timeout 8 "$adb" -s "$device" shell pidof "$package")" &&
+           [[ -z "$launched_pid" ]]; then break; fi
+        sleep 1
+    done
+    if ! process_list="$(timeout 8 "$adb" -s "$device" shell ps -A -o NAME)" ||
+       grep -Fxq "$package" <<< "$(tr -d '\r' <<< "$process_list")"; then
+        echo 'The Nearline process did not exit before seeding the reboot fixture.' >&2
+        exit 1
+    fi
     assert_alarm_permission
     synthetic_id=bbb27d7d-6605-4429-9366-368d1940d279
     now_s="$(timeout 10 "$adb" -s "$device" shell date +%s | tr -d '\r')"
@@ -182,16 +194,37 @@ if [[ "${NEARLINE_TEST_ANDROID_ALARM:-}" == 1 ]]; then
         python3 -c 'import json,sys; assert json.load(sys.stdin)["pendingSystemReminders"] == {sys.argv[1]:int(sys.argv[2])}' "$synthetic_id" "$due_ms"
     timeout 10 "$adb" -s "$device" shell run-as "$package" cat shared_prefs/nearline-task-alarms.xml |
         python3 -c 'import sys,xml.etree.ElementTree as X; cfg={n.get("name"):n for n in X.parse(sys.stdin).getroot()}; assert cfg["enabled"].get("value")=="true"; assert cfg["path"].text.endswith("/"+sys.argv[1])' "$route"
+    boot_count="$(timeout 8 "$adb" -s "$device" shell settings get global boot_count | tr -d '\r')"
+    [[ "$boot_count" =~ ^[0-9]+$ ]]
     timeout 15 "$adb" -s "$device" reboot
+    new_boot=false
     for attempt in $(seq 1 36); do
-        if [[ "$(timeout 5 "$adb" -s "$device" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" == 1 ]]; then
+        observed_boot="$(timeout 5 "$adb" -s "$device" shell settings get global boot_count 2>/dev/null | tr -d '\r' || true)"
+        if [[ "$observed_boot" =~ ^[0-9]+$ && "$observed_boot" -gt "$boot_count" &&
+              "$(timeout 5 "$adb" -s "$device" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" == 1 ]]; then
+            new_boot=true
             break
         fi
         kill -0 "$emu"
         sleep 3
     done
-    [[ "$(timeout 8 "$adb" -s "$device" shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]
-    timeout 10 "$adb" -s "$device" shell input keyevent 82
+    if [[ "$new_boot" != true ]]; then
+        echo 'The emulator did not complete a new boot.' >&2
+        exit 1
+    fi
+    # This disposable AVD has no PIN. Unlock its user normally without
+    # launching Nearline or injecting a BOOT_COMPLETED broadcast.
+    timeout 10 "$adb" -s "$device" shell wm dismiss-keyguard
+    unlocked=false
+    for attempt in $(seq 1 15); do
+        user_state="$(timeout 8 "$adb" -s "$device" shell am get-started-user-state 0 | tr -d '\r' || true)"
+        if [[ "$user_state" == RUNNING_UNLOCKED ]]; then unlocked=true; break; fi
+        sleep 2
+    done
+    if [[ "$unlocked" != true ]]; then
+        echo "Rebooted emulator user did not unlock (state: $user_state)." >&2
+        exit 1
+    fi
     assert_alarm_permission
     delivered=false
     for attempt in $(seq 1 45); do
@@ -204,7 +237,10 @@ if [[ "${NEARLINE_TEST_ANDROID_ALARM:-}" == 1 ]]; then
     done
     if [[ "$delivered" != true ]]; then
         echo 'No Android-native To-do reminder appeared after reboot with Nearline closed.' >&2
-        timeout 10 "$adb" -s "$device" logcat -d -s 'NearlineTaskAlarm:V' '*:S' >&2 || true
+        timeout 10 "$adb" -s "$device" logcat -b all -d -s 'NearlineTaskAlarm:V' 'AndroidRuntime:E' '*:S' >&2 || true
+        timeout 10 "$adb" -s "$device" shell dumpsys activity broadcasts |
+            grep -iE 'BOOT_COMPLETED|NearlineTaskAlarm' | tail -40 >&2 || true
+        timeout 10 "$adb" -s "$device" shell run-as "$package" cat "$route" >&2 || true
         timeout 10 "$adb" -s "$device" shell dumpsys notification |
             grep -iE 'com\.saeed\.nearlinechat|nearline\.task-reminders' | tail -25 >&2 || true
         timeout 10 "$adb" -s "$device" shell run-as "$package" cat shared_prefs/nearline-task-alarm-delivered.xml >&2 || true
