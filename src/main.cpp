@@ -497,7 +497,8 @@ int main(int argc, char **argv) {
         nativeTaskReminders = ctx.isValid()
             && QJniObject::callStaticMethod<jboolean>(androidTaskAlarm, "configure",
                 "(Landroid/content/Context;Ljava/lang/String;Z)Z", ctx.object<jobject>(),
-                QJniObject::fromString(nativeTaskReminderPath).object<jstring>(), jboolean(notices.enabled()));
+                QJniObject::fromString(nativeTaskReminderPath).object<jstring>(),
+                jboolean(notices.enabled() && notices.systemAlerts()));
     };
     const auto refreshTaskAlarm = [&] {
         const auto ctx = QNativeInterface::QAndroidApplication::context();
@@ -512,21 +513,32 @@ int main(int argc, char **argv) {
         else qWarning("Nearline Android task alarm unavailable");
         QObject::connect(&privateTaskStore, &TaskStore::changed, &notices, refreshTaskAlarm);
         QObject::connect(&notices, &Notices::enabledChanged, &privateTaskStore, configureTaskAlarm);
+        QObject::connect(&notices, &Notices::systemAlertsChanged, &privateTaskStore, configureTaskAlarm);
         QObject::connect(&app, &QGuiApplication::applicationStateChanged, &privateTaskStore,
             [&](Qt::ApplicationState state) { if (state == Qt::ApplicationActive) refreshTaskAlarm(); });
     }
 #endif
     const auto checkTaskReminders = [&] {
+        if (!notices.enabled()) return;
+        const auto now = QDateTime::currentMSecsSinceEpoch();
 #ifdef Q_OS_ANDROID
-        if (nativeTaskReminders) {
-            const auto ctx = QNativeInterface::QAndroidApplication::context();
-            if (ctx.isValid()) QJniObject::callStaticMethod<void>(androidTaskAlarm, "tick",
-                "(Landroid/content/Context;)V", ctx.object<jobject>());
+        const auto ctx = QNativeInterface::QAndroidApplication::context();
+        if (nativeTaskReminders && ctx.isValid() && notices.systemAlerts()) {
+            QJniObject::callStaticMethod<void>(androidTaskAlarm, "tick", "(Landroid/content/Context;)V",
+                ctx.object<jobject>());
             return;
         }
+        // With Android system alerts turned off, retain the in-app reminder.
+        // Consume an already-posted OS occurrence without showing it again.
+        const auto due = privateTaskStore.takeDueReminders(now, [&](const QString &id, qint64 at) {
+            return ctx.isValid() && QJniObject::callStaticMethod<jboolean>(androidTaskAlarm, "wasDelivered",
+                "(Landroid/content/Context;Ljava/lang/String;J)Z", ctx.object<jobject>(),
+                QJniObject::fromString(id).object<jstring>(), jlong(at));
+        });
+#else
+        const auto due = privateTaskStore.takeDueReminders(now);
 #endif
-        if (!notices.enabled()) return;
-        for (const auto &id : privateTaskStore.takeDueReminders(QDateTime::currentMSecsSinceEpoch()))
+        for (const auto &id : due)
             notices.post(QStringLiteral("task"), QObject::tr("Private To-do reminder"),
                          QObject::tr("Open Private To-do to review the task."), {}, true,
                          QStringLiteral("todo:") + id);

@@ -9,6 +9,7 @@
 #include <QStringList>
 #include <QVariantList>
 #include <array>
+#include <functional>
 
 class AccountClient;
 
@@ -32,7 +33,8 @@ public:
     QJsonArray exportNearby(const QString &afterId = {}, int limit = 3, bool reminders = true) const;
     bool importNearby(const QJsonArray &rows, bool reminders = true);
     QByteArray nearbyDigest(bool reminders = true) const;
-    QStringList takeDueReminders(qint64 now);
+    QStringList takeDueReminders(qint64 now,
+        const std::function<bool(const QString &, qint64)> &alreadyDelivered = {});
     QString prepareSystemReminderStore() const;
     Q_INVOKABLE qint64 parseReminder(const QString &localDateTime) const;
     Q_INVOKABLE bool saveWithReminder(const QString &id, const QString &title, const QString &due,

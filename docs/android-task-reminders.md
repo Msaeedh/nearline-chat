@@ -1,8 +1,10 @@
 # Android Private To-do reminder validation
 
-Android can post a generic Private To-do reminder after the app UI closes, once the device has received the To-do and its reminder time. The notification does not contain the task title. Nearline alerts and Android notifications must be enabled.
+Android can post a generic Private To-do reminder after the app UI closes, once the device has received the To-do and its reminder time. The notification does not contain the task title. Nearline alerts, Nearline’s Android system-alert setting, and Android notifications must be enabled for an alert outside the app. Switching off system alerts keeps the in-app reminder when Nearline is running.
 
 When Nearline is running, its timer asks the same Android delivery path to check due reminders. When it is not running, Android's inexact alarm can deliver later than the selected time, particularly in Doze or under manufacturer battery restrictions. A force-stop differs from closing the UI: Android can suppress delivery until you reopen the app. No exact-alarm permission is requested. Windows still needs the Nearline process for this candidate.
+
+The disposable Android CI emulator also checks that the receiver can post a synthetic due reminder after reboot without launching the Nearline window. This does not replace checking the real paired edit and lock-screen flows below.
 
 ## Paired check
 

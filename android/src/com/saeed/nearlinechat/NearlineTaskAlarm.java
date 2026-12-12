@@ -67,6 +67,11 @@ public final class NearlineTaskAlarm extends BroadcastReceiver {
         if (System.currentTimeMillis() >= nextWake) changed(context);
     }
 
+    public static boolean wasDelivered(Context context, String id, long at) {
+        return context != null && id != null && at > 0
+            && context.getSharedPreferences(LEDGER, Context.MODE_PRIVATE).getLong(id, 0) == at;
+    }
+
     @Override public void onReceive(Context context, Intent intent) {
         final String action = intent == null ? null : intent.getAction();
         if (!FIRE.equals(action) && !Intent.ACTION_BOOT_COMPLETED.equals(action)

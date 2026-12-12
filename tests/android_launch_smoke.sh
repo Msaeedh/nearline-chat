@@ -140,3 +140,55 @@ assert_launch online
 "$adb" -s "$device" logcat -c
 assert_launch offline
 echo 'Offline cold launch passed with Wi-Fi and mobile data disabled.'
+
+# Use a synthetic private plan on this disposable debug emulator. Do not start
+# the Nearline Activity after reboot. This proves native delivery can happen
+# without Qt and complements the separate C++ tests of projection mutations.
+if [[ "${NEARLINE_TEST_ANDROID_ALARM:-}" == 1 ]]; then
+    route="$(timeout 10 "$adb" -s "$device" shell run-as "$package" find files -name nearby-v1.json -type f | tr -d '\r')"
+    if ! [[ "$route" =~ ^files/([a-zA-Z0-9._-]+/)*private-tasks/nearby-v1\.json$ ]]; then
+        printf 'Expected one app-private task file, got: %s\n' "$route" >&2
+        exit 1
+    fi
+    "$adb" -s "$device" shell pm grant "$package" android.permission.POST_NOTIFICATIONS
+    "$adb" -s "$device" shell input keyevent KEYCODE_HOME
+    "$adb" -s "$device" shell am kill "$package"
+    synthetic_id=bbb27d7d-6605-4429-9366-368d1940d279
+    now_s="$(timeout 10 "$adb" -s "$device" shell date +%s | tr -d '\r')"
+    [[ "$now_s" =~ ^[0-9]{10}$ ]]
+    due_ms="$(( now_s / 60 * 60000 - 60000 ))"
+    printf '{"version":1,"replica":"04b9f1fc-75db-4fcc-a8bc-bd453b47f901","rows":[],"pendingSystemReminders":{"%s":%s}}\n' \
+        "$synthetic_id" "$due_ms" |
+        timeout 10 "$adb" -s "$device" shell -T "run-as $package sh -c 'cat > $route'"
+    timeout 15 "$adb" -s "$device" reboot
+    for attempt in $(seq 1 36); do
+        if [[ "$(timeout 5 "$adb" -s "$device" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" == 1 ]]; then
+            break
+        fi
+        kill -0 "$emu"
+        sleep 3
+    done
+    [[ "$(timeout 8 "$adb" -s "$device" shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]
+    timeout 10 "$adb" -s "$device" shell input keyevent 82
+    delivered=false
+    for attempt in $(seq 1 25); do
+        records="$(timeout 8 "$adb" -s "$device" shell dumpsys notification 2>/dev/null || true)"
+        if grep -Eq 'NotificationRecord\(.*pkg=com\.saeed\.nearlinechat.*id=7430\b' <<< "$records"; then
+            delivered=true
+            break
+        fi
+        sleep 2
+    done
+    if [[ "$delivered" != true ]]; then
+        echo 'No Android-native To-do reminder appeared after reboot with Nearline closed.' >&2
+        exit 1
+    fi
+    ledger="$(timeout 10 "$adb" -s "$device" shell run-as "$package" cat shared_prefs/nearline-task-alarm-delivered.xml)"
+    grep -Fq "name=\"$synthetic_id\" value=\"$due_ms\"" <<< "$ledger"
+    activities="$(timeout 8 "$adb" -s "$device" shell dumpsys activity activities)"
+    if grep -Eiq '(topResumedActivity|mResumedActivity).*com\.saeed\.nearlinechat' <<< "$activities"; then
+        echo 'Reminder delivery unexpectedly launched the Nearline Activity.' >&2
+        exit 1
+    fi
+    echo 'Android posted and recorded a synthetic To-do reminder after reboot with the Nearline Activity closed.'
+fi

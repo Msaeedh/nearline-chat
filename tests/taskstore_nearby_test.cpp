@@ -179,5 +179,13 @@ int main(int argc, char **argv) {
     CHECK(plan(timedPath).isEmpty());
     CHECK(timed.resolveChoice(conflictId, 0));
     CHECK(plan(timedPath).contains(conflictId));
+    const auto chosenDue = plan(timedPath).value(conflictId).toInteger();
+    int nativeChecks = 0;
+    CHECK(timed.takeDueReminders(chosenDue, [&](const QString &key, qint64 due) {
+        ++nativeChecks;
+        return key == conflictId && due == chosenDue;
+    }).isEmpty());
+    CHECK(nativeChecks == 1 && plan(timedPath).isEmpty());
+    CHECK(timed.takeDueReminders(chosenDue).isEmpty());
     return 0;
 }
