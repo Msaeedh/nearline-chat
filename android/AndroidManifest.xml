@@ -20,6 +20,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <queries>
         <intent>
@@ -87,6 +88,14 @@
             android:authorities="${applicationId}.attachmentpreview"
             android:exported="false"
             android:grantUriPermissions="true" />
+        <receiver android:name="com.saeed.nearlinechat.NearlineTaskAlarm"
+                  android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
         <receiver android:name="com.saeed.nearlinechat.NearlineLockAdmin"
                   android:label="Nearline lock permission"
                   android:exported="true"

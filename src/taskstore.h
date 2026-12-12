@@ -33,6 +33,7 @@ public:
     bool importNearby(const QJsonArray &rows, bool reminders = true);
     QByteArray nearbyDigest(bool reminders = true) const;
     QStringList takeDueReminders(qint64 now);
+    QString prepareSystemReminderStore() const;
     Q_INVOKABLE qint64 parseReminder(const QString &localDateTime) const;
     Q_INVOKABLE bool saveWithReminder(const QString &id, const QString &title, const QString &due,
                                      qint64 reminder, const QString &openedTitle,
@@ -74,6 +75,7 @@ private:
     bool writeField(Row &row, Field field, const QJsonValue &value) const;
     void load();
     void importLegacy(AccountClient *account);
+    QJsonObject pendingSystemReminders() const;
     bool persist() const;
     bool update(const QString &id, const Row &row);
     void showError(const QString &message);

@@ -295,6 +295,24 @@ void TaskStore::showError(const QString &message) {
     emit changed();
 }
 
+// Keep the alarm projection in the same atomic file as the task update.
+// A wake after an edit or deletion always reads the current committed data.
+QJsonObject TaskStore::pendingSystemReminders() const {
+    QJsonObject pending;
+    for (auto it = rows_.cbegin(); it != rows_.cend(); ++it) {
+        const auto &row = it.value();
+        const auto due = current(row, Reminder).toInteger();
+        if (due && alerted_.value(it.key()) != due && !current(row, Done).toBool()
+            && !current(row, Deleted).toBool() && conflict(row) == FieldCount)
+            pending.insert(it.key(), due);
+    }
+    return pending;
+}
+
+QString TaskStore::prepareSystemReminderStore() const {
+    return persist() ? fileName_ : QString();
+}
+
 bool TaskStore::persist() const {
     if (fileName_.isEmpty()) return false;
     const auto parent = QFileInfo(fileName_).absolutePath();
@@ -304,7 +322,7 @@ bool TaskStore::persist() const {
     QJsonObject delivered;
     for (auto it = alerted_.cbegin(); it != alerted_.cend(); ++it) delivered.insert(it.key(), it.value());
     const auto data = QJsonDocument(QJsonObject{{"version", 1}, {"replica", replica_}, {"rows", bucket},
-                                                {"reminded", delivered}})
+                                                {"reminded", delivered}, {"pendingSystemReminders", pendingSystemReminders()}})
         .toJson(QJsonDocument::Compact);
     QSaveFile file(fileName_);
     file.setDirectWriteFallback(false);

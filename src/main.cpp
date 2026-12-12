@@ -486,7 +486,45 @@ int main(int argc, char **argv) {
         : scheduleBase.isEmpty() || capture || smoke ? QString()
         : QDir(scheduleBase).filePath(QStringLiteral("local-device-schedules.json")));
     QTimer privateTaskReminders;
+#ifdef Q_OS_ANDROID
+    // Android owns the delivery ledger when the alarm bridge is available.
+    // The fallback timer is never active at the same time as that ledger.
+    constexpr auto androidTaskAlarm = "com/saeed/nearlinechat/NearlineTaskAlarm";
+    bool nativeTaskReminders = false;
+    QString nativeTaskReminderPath;
+    const auto configureTaskAlarm = [&] {
+        const auto ctx = QNativeInterface::QAndroidApplication::context();
+        nativeTaskReminders = ctx.isValid()
+            && QJniObject::callStaticMethod<jboolean>(androidTaskAlarm, "configure",
+                "(Landroid/content/Context;Ljava/lang/String;Z)Z", ctx.object<jobject>(),
+                QJniObject::fromString(nativeTaskReminderPath).object<jstring>(), jboolean(notices.enabled()));
+    };
+    const auto refreshTaskAlarm = [&] {
+        const auto ctx = QNativeInterface::QAndroidApplication::context();
+        if (nativeTaskReminders && ctx.isValid())
+            QJniObject::callStaticMethod<void>(androidTaskAlarm, "changed", "(Landroid/content/Context;)V",
+                ctx.object<jobject>());
+    };
+    if (!(capture || smoke)) {
+        nativeTaskReminderPath = privateTaskStore.prepareSystemReminderStore();
+        configureTaskAlarm();
+        if (nativeTaskReminders) qInfo("Nearline Android task alarm ready");
+        else qWarning("Nearline Android task alarm unavailable");
+        QObject::connect(&privateTaskStore, &TaskStore::changed, &notices, refreshTaskAlarm);
+        QObject::connect(&notices, &Notices::enabledChanged, &privateTaskStore, configureTaskAlarm);
+        QObject::connect(&app, &QGuiApplication::applicationStateChanged, &privateTaskStore,
+            [&](Qt::ApplicationState state) { if (state == Qt::ApplicationActive) refreshTaskAlarm(); });
+    }
+#endif
     const auto checkTaskReminders = [&] {
+#ifdef Q_OS_ANDROID
+        if (nativeTaskReminders) {
+            const auto ctx = QNativeInterface::QAndroidApplication::context();
+            if (ctx.isValid()) QJniObject::callStaticMethod<void>(androidTaskAlarm, "tick",
+                "(Landroid/content/Context;)V", ctx.object<jobject>());
+            return;
+        }
+#endif
         if (!notices.enabled()) return;
         for (const auto &id : privateTaskStore.takeDueReminders(QDateTime::currentMSecsSinceEpoch()))
             notices.post(QStringLiteral("task"), QObject::tr("Private To-do reminder"),

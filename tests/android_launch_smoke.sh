@@ -82,7 +82,7 @@ assert_launch() {
     echo "Starting Android launch check: $scenario"
     timeout 35 "$adb" -s "$device" shell am start -W -n "$package/$package.NearlineActivity"
     local ready=false crashes runtime_log activities pid
-    local tls_ready=false main_window=false live_pid=false foreground=false observation='not yet available'
+    local tls_ready=false main_window=false task_alarm=false live_pid=false foreground=false observation='not yet available'
     # ARM translation and first-run initialization can be slow on a busy runner.
     # Require the exact TLS marker, a live process, resumed Activity, and no crash;
     # wait for readiness rather than assuming an eight-second disk/CPU budget.
@@ -105,15 +105,20 @@ assert_launch() {
             echo 'The installed app reported an unusable TLS backend or identity.' >&2
             exit 1
         fi
-        tls_ready=false; main_window=false; live_pid=false; foreground=false
+        tls_ready=false; main_window=false; task_alarm=false; live_pid=false; foreground=false
         if grep -Fq 'Nearline secure transport ready' <<< "$runtime_log"; then tls_ready=true; fi
         if grep -Fq 'Nearline main window created' <<< "$runtime_log"; then main_window=true; fi
+        if grep -Fq 'Nearline Android task alarm unavailable' <<< "$runtime_log"; then
+            echo 'The installed app could not initialize its Private To-do alarm bridge.' >&2
+            exit 1
+        fi
+        if grep -Fq 'Nearline Android task alarm ready' <<< "$runtime_log"; then task_alarm=true; fi
         if pid="$(timeout 8 "$adb" -s "$device" shell pidof "$package")" &&
            grep -Eq '[0-9]+' <<< "$pid"; then live_pid=true; fi
         if activities="$(timeout 8 "$adb" -s "$device" shell dumpsys activity activities)" &&
            grep -Ei '(topResumedActivity|mResumedActivity).*com\.saeed\.nearlinechat' <<< "$activities"; then foreground=true; fi
-        observation="attempt=$attempt TLS=$tls_ready window=$main_window PID=$live_pid foreground=$foreground"
-        if [[ "$tls_ready $main_window $live_pid $foreground" == "true true true true" ]]; then
+        observation="attempt=$attempt TLS=$tls_ready window=$main_window alarm=$task_alarm PID=$live_pid foreground=$foreground"
+        if [[ "$tls_ready $main_window $task_alarm $live_pid $foreground" == "true true true true true" ]]; then
             ready=true
             break
         fi
@@ -123,7 +128,7 @@ assert_launch() {
         echo "The installed app did not remain resumed with a ready TLS backend in $scenario ($observation)." >&2
         exit 1
     fi
-    echo 'The installed ARM64 APK opened and initialized secure transport on Android API 35.'
+    echo 'The installed ARM64 APK opened and initialized secure transport and the To-do alarm bridge on Android API 35.'
 }
 
 assert_launch online

@@ -1,6 +1,8 @@
 #include "taskstore.h"
 
 #include <QCoreApplication>
+#include <QFile>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QTemporaryDir>
 #include <QtGlobal>
@@ -124,6 +126,17 @@ int main(int argc, char **argv) {
     CHECK(timed.parseReminder(QString{}) == 0);
     CHECK(timed.saveWithReminder({}, "A timed task", {}, at, {}, {}, 0));
     const auto timedId = timed.tasks().first().toMap().value("id").toString();
+    const auto plan = [](const QString &fileName) -> QJsonObject {
+        QFile file(fileName);
+        CHECK(file.open(QIODevice::ReadOnly));
+        return QJsonDocument::fromJson(file.readAll()).object().value("pendingSystemReminders").toObject();
+    };
+    const auto timedPath = timed.prepareSystemReminderStore();
+    const auto phonePath = phone.prepareSystemReminderStore();
+    CHECK(timedPath == tmp.filePath("timed-pc.json"));
+    CHECK(plan(timedPath).keys() == QStringList{timedId});
+    CHECK(plan(timedPath).value(timedId).toInteger() == at);
+    CHECK(plan(phonePath).isEmpty());
     const auto v1 = timed.exportNearby({}, 3, false);
     CHECK(v1.first().toObject().value("fields").toArray().size() == 4);
     CHECK(!phone.importNearby(timed.exportNearby(), false));
@@ -131,20 +144,40 @@ int main(int argc, char **argv) {
     CHECK(task(phone, timedId).value("reminder").toLongLong() == 0);
     exchange(timed, phone);
     CHECK(task(phone, timedId).value("reminder").toLongLong() == at);
+    CHECK(plan(phonePath).value(timedId).toInteger() == at);
     CHECK(timed.takeDueReminders(at - 1).isEmpty());
     CHECK(timed.takeDueReminders(at) == QStringList{timedId});
     CHECK(phone.takeDueReminders(at) == QStringList{timedId});
+    CHECK(plan(timedPath).isEmpty() && plan(phonePath).isEmpty());
     CHECK(timed.takeDueReminders(at + 2000).isEmpty());
     TaskStore afterRestart(tmp.filePath("timed-pc.json"));
     CHECK(afterRestart.takeDueReminders(at + 2000).isEmpty());
     CHECK(afterRestart.nearbyDigest() == phone.nearbyDigest());
     CHECK(timed.saveWithReminder(timedId, "A timed task", {}, at + 60000, "A timed task", {}, at));
     exchange(timed, phone);
+    CHECK(plan(phonePath).value(timedId).toInteger() == at + 60000);
     CHECK(phone.takeDueReminders(at + 59000).isEmpty());
     CHECK(phone.takeDueReminders(at + 60000) == QStringList{timedId});
     CHECK(timed.setDone(timedId, true));
     exchange(timed, phone);
+    CHECK(plan(timedPath).isEmpty() && plan(phonePath).isEmpty());
     CHECK(timed.takeDueReminders(at + 60000).isEmpty());
     CHECK(phone.takeDueReminders(at + 60000).isEmpty());
+    CHECK(timed.setDone(timedId, false));
+    CHECK(plan(timedPath).contains(timedId));
+    CHECK(timed.erase(timedId));
+    CHECK(plan(timedPath).isEmpty());
+
+    // Native alarms should stop while competing reminder times await a choice.
+    CHECK(timed.saveWithReminder({}, "Conflicting alarm", {}, at, {}, {}, 0));
+    const auto conflictId = timed.tasks().first().toMap().value("id").toString();
+    exchange(timed, phone);
+    CHECK(timed.saveWithReminder(conflictId, "Conflicting alarm", {}, at + 120000, "Conflicting alarm", {}, at));
+    CHECK(phone.saveWithReminder(conflictId, "Conflicting alarm", {}, at + 180000, "Conflicting alarm", {}, at));
+    exchange(phone, timed);
+    CHECK(task(timed, conflictId).value("draftConflict").toBool());
+    CHECK(plan(timedPath).isEmpty());
+    CHECK(timed.resolveChoice(conflictId, 0));
+    CHECK(plan(timedPath).contains(conflictId));
     return 0;
 }
