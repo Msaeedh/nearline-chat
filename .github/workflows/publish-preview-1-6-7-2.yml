@@ -38,9 +38,8 @@ jobs:
             [.jobs[] | select(.conclusion == "success") | .name] |
             (index("windows") != null) and (index("android") != null)' >/dev/null
           gh api "repos/$GH_REPO/actions/runs/$SOURCE_RUN/artifacts" | jq -e '
-            [.artifacts[] | select(.expired == false) | [.id, .name]] |
-            (index([16637654963, "nearline-windows"]) != null) and
-            (index([16639125757, "nearline-android-candidate"]) != null)' >/dev/null
+            any(.artifacts[]; (.expired == false and .id == 16637654963 and .name == "nearline-windows")) and
+            any(.artifacts[]; (.expired == false and .id == 16639125757 and .name == "nearline-android-candidate"))'
           gh run download "$SOURCE_RUN" -n nearline-windows -n nearline-android-candidate --dir candidate
           mkdir bundles
           for pair in nearline-windows:windows-x64.zip nearline-android-candidate:android-arm64-preview.apk; do
