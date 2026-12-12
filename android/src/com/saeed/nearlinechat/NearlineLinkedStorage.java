@@ -11,6 +11,7 @@ import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.ParcelFileDescriptor;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.os.storage.StorageManager;
@@ -580,10 +581,36 @@ public final class NearlineLinkedStorage {
         finally { done(scope); }
     }
 
-    public static String rename(long session, String handle, String name) {
-        // Not exposed by the linked-storage protocol. Never overwrite an existing
-        // file as a side effect of a remote command.
-        return null;
+    private static native int renameNoReplace(int parent, byte[] from, byte[] to, long dev, long ino);
+
+    public static int rename(long session, String handle, String name) {
+        Scope scope = acquire(session, false);
+        if (scope == null) return 0;
+        FileDescriptor fd = null;
+        try {
+            final Node item = resolve(scope, handle);
+            final StructStat info = lstat(item);
+            if (info == null || item.volume || !nameAllowed(name)) return 0;
+            final Node parent = new Node(item.root, item.file.getParentFile(), false);
+            final Node target = child(parent, name);
+            // Never rename the parent of Android/data and Android/obb.
+            if (parent.file.equals(item.root) && ("Android".equalsIgnoreCase(item.file.getName())
+                    || "Android".equalsIgnoreCase(name))) return 0;
+            final StructStat parentInfo = lstat(parent);
+            if (parentInfo == null || !OsConstants.S_ISDIR(parentInfo.st_mode) || !safePath(target)) return 0;
+            fd = Os.open(parent.file.getPath(), OsConstants.O_RDONLY | OsConstants.O_DIRECTORY
+                         | OsConstants.O_NOFOLLOW | OsConstants.O_CLOEXEC, 0);
+            if (!sameFile(parentInfo, Os.fstat(fd)) || !safePath(item)) return 0;
+            try (ParcelFileDescriptor held = ParcelFileDescriptor.dup(fd)) {
+                synchronized (LOCK) {
+                    if (state(session) != 2 || active != scope) return 0;
+                    return renameNoReplace(held.getFd(), item.file.getName().getBytes(StandardCharsets.UTF_8),
+                        name.getBytes(StandardCharsets.UTF_8), info.st_dev, info.st_ino);
+                }
+            }
+        } catch (Exception unavailable) { return 0; }
+        catch (UnsatisfiedLinkError unavailable) { return 3; }
+        finally { close(fd); done(scope); }
     }
 
     public static boolean openTransfer(long session, String handle, boolean write) {

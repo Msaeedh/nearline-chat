@@ -84,6 +84,10 @@ This catalog is incremental; an error without a code may still occur. Success, o
 | NL-1347 | The download could not be written locally; check free space and folder access. |
 | NL-1348 | The linked device stopped responding during the storage operation. |
 | NL-1349 | The drop was not copied: choose at most 32 regular local files with distinct names. |
+| NL-1354 | The requested rename name is invalid or the source is no longer listed. |
+| NL-1355 | The rename target already exists; it was not replaced. |
+| NL-1356 | This filesystem does not support a no-overwrite rename. |
+| NL-1357 | The linked filesystem could not rename the source. |
 
 ## Rooms
 

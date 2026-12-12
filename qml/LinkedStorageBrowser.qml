@@ -108,6 +108,20 @@ ColumnLayout {
         return bridge.storageUploadBatch(Array.from(urls)) === true
     }
 
+    function canRenameTo(value) {
+        return value.length > 0 && value.length <= 180 && value === value.trim() && value !== "." && value !== ".."
+            && !value.endsWith(".") && !/[/\\:<>|?*"\x00-\x1f]/.test(value)
+    }
+
+    function beginRename(name, directory) {
+        if (busy || volumeList || !bridge.storageRenameAvailable || !existing(name, directory)) return
+        dialogLocation = location
+        renameDialog.sourceName = name
+        renameDialog.directory = directory
+        newName.text = name
+        renameDialog.open()
+    }
+
     function stillHere() {
         return visible && !busy && !volumeList && dialogLocation === location
     }
@@ -122,6 +136,8 @@ ColumnLayout {
         compareDialog.close()
         createDialog.close()
         removeDialog.close()
+        renameDialog.close()
+        newName.clear()
         folderName.clear()
         pendingRemoval = ""
         dialogLocation = ""
@@ -573,6 +589,12 @@ ColumnLayout {
                 onTriggered: primary.clicked()
             }
             MenuItem {
+                text: qsTr("Rename…")
+                visible: Boolean(browser.bridge.storageRenameAvailable)
+                enabled: primary.enabled && visible && !browser.volumeList
+                onTriggered: browser.beginRename(item.name, item.directory)
+            }
+            MenuItem {
                 text: qsTr("Delete…")
                 enabled: primary.enabled && !browser.volumeList
                 onTriggered: browser.confirmRemoval(item.name, item.directory)
@@ -702,6 +724,69 @@ ColumnLayout {
                         browser.bridge.storageCreateFolder(folderName.text.trim())
                         createDialog.close()
                     }
+                }
+            }
+        }
+    }
+
+    Dialog {
+        id: renameDialog
+        objectName: "linkedStorageRenameDialog"
+        property string sourceName: ""
+        property bool directory: false
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(parent.width - 24, 440)
+        modal: true
+        title: qsTr("Rename on linked device")
+        palette.window: browser.app.sidebar
+        palette.windowText: browser.app.ink
+        palette.base: browser.app.raised
+        palette.text: browser.app.ink
+        palette.button: browser.app.raised
+        palette.buttonText: browser.app.ink
+        palette.highlight: browser.app.accent
+        onOpened: { newName.forceActiveFocus(); newName.selectAll() }
+
+        contentItem: ColumnLayout {
+            spacing: 8
+            Label {
+                Layout.fillWidth: true
+                color: browser.app.hint
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                text: browser.peerLabel.length ? qsTr("Rename “%1” on %2.").arg(renameDialog.sourceName).arg(browser.peerLabel)
+                    : qsTr("Rename “%1” on the linked device.").arg(renameDialog.sourceName)
+            }
+            TextField {
+                id: newName
+                objectName: "linkedStorageNewName"
+                Layout.fillWidth: true
+                placeholderText: qsTr("New name")
+                Accessible.name: placeholderText
+                maximumLength: 180
+                onAccepted: if (confirmRename.enabled) confirmRename.clicked()
+            }
+            Label {
+                Layout.fillWidth: true
+                color: browser.app.hint
+                wrapMode: Text.Wrap
+                text: !browser.canRenameTo(newName.text) ? qsTr("Enter a name without slashes or reserved characters.")
+                    : qsTr("Existing files and folders are never replaced.")
+            }
+            RowLayout {
+                StorageButton {
+                    text: qsTr("Cancel")
+                    onClicked: renameDialog.close()
+                }
+                StorageButton {
+                    id: confirmRename
+                    objectName: "linkedStorageConfirmRename"
+                    text: qsTr("Rename")
+                    enabled: browser.stillHere() && browser.bridge.storageRenameAvailable
+                        && browser.canRenameTo(newName.text) && newName.text !== renameDialog.sourceName
+                        && browser.existing(renameDialog.sourceName, renameDialog.directory)
+                    onClicked: if (browser.bridge.storageRename(renameDialog.sourceName, newName.text)) renameDialog.close()
                 }
             }
         }

@@ -39,6 +39,7 @@ class DeviceCompanion final : public QObject {
     Q_PROPERTY(QVariantMap storageTransfer READ storageTransfer NOTIFY changed)
     Q_PROPERTY(bool storageCanGoBack READ storageCanGoBack NOTIFY changed)
     Q_PROPERTY(bool storageVolumeList READ storageVolumeList NOTIFY changed)
+    Q_PROPERTY(bool storageRenameAvailable READ storageRenameAvailable NOTIFY changed)
     Q_PROPERTY(bool storageComparisonAvailable READ storageComparisonAvailable NOTIFY changed)
     Q_PROPERTY(QVariantList storageComparisonRows READ storageComparisonRows NOTIFY storageComparisonChanged)
     Q_PROPERTY(QString storageComparisonState READ storageComparisonState NOTIFY storageComparisonChanged)
@@ -82,6 +83,8 @@ public:
     Q_INVOKABLE void retryStorageTransfer();
     Q_INVOKABLE void storageCreateFolder(const QString &name);
     Q_INVOKABLE void storageRemove(const QString &name);
+    bool storageRenameAvailable() const { return storageListingReady_ && storageRenameAvailable_; }
+    Q_INVOKABLE bool storageRename(const QString &name, const QString &target);
     bool storageComparisonAvailable() const {
         return state_ == "storageBrowsing" && !storageBusy() && storageListingReady_ && !storageVolumeList_;
     }
@@ -241,6 +244,7 @@ private:
         bool retry = false;
     } storageTransfer_;
     bool storageServing_ = false, storageCanGoBack_ = false, storageVolumeList_ = true;
+    bool storageRenameAvailable_ = false;
     QString storageLocation_, storageAction_, storageDestination_, storageCompletion_;
     QVariantList storageRows_;
     bool storageListingPartial_ = false, storageListingReady_ = false, storageCompareAndroidPending_ = false;

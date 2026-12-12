@@ -35,6 +35,8 @@ ApplicationWindow {
         if (!browser.copyDroppedFiles(["file:///a.txt"])) return false
         return win.dropCount === 1
     }
+    property string renamed: ""
+    function showRename() { browser.beginRename("Photo.png", false) }
     property alias rows: session.storageRows
     function addSampleRows() {
         session.storageRows = [{name:"memo.txt", size:5, directory:false},
@@ -57,6 +59,11 @@ ApplicationWindow {
         id: session
         property string storageLocation: "/project"
         property bool storageBusy: false
+        property bool storageRenameAvailable: true
+        function storageRename(source, target) {
+            win.renamed = source + " → " + target
+            return true
+        }
         property var storageTransfer: ({})
         function retryStorageTransfer() { win.retries++ }
         function stop() { win.stops++ }

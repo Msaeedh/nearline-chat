@@ -95,7 +95,18 @@ int main(int argc, char **argv) {
     CHECK(!storage.finishWrite());
     CHECK(storage.read(leaf + "/inner/readme.txt", 0, payload.size(), data));
     CHECK(std::string(data.begin(), data.end()) == "hello");
-    CHECK(storage.remove(leaf + "/inner/new.txt", false));
+    using Rename = WindowsLinkedStorage::RenameResult;
+    CHECK(storage.renameInFolder(leaf + "/inner/new.txt", leaf + "/inner/readme.txt", false) == Rename::Exists);
+    CHECK(storage.read(leaf + "/inner/readme.txt", 0, payload.size(), data));
+    CHECK(std::string(data.begin(), data.end()) == "hello");
+    CHECK(storage.renameInFolder(leaf + "/inner/new.txt", leaf + "/empty/cross.txt", false) == Rename::Failed);
+    CHECK(storage.renameInFolder(leaf + "/inner/new.txt", leaf + "/inner/renamed.txt", false) == Rename::Renamed);
+    CHECK(storage.read(leaf + "/inner/renamed.txt", 0, payload.size(), data));
+    CHECK(std::string(data.begin(), data.end()) == "world");
+    CHECK(storage.renameInFolder(leaf + "/empty", leaf + "/renamed-folder", true) == Rename::Renamed);
+    CHECK(storage.makeDirectory(leaf + "/empty"));
+    CHECK(storage.remove(leaf + "/inner/renamed.txt", false));
+    CHECK(storage.remove(leaf + "/renamed-folder", true));
     CHECK(storage.remove(leaf + "/empty", true));
     CHECK(!storage.remove(leaf + "/inner", true)); // no recursive delete
     CHECK(storage.beginWrite(leaf + "/inner/partial.txt", payload.size()));

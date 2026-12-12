@@ -53,6 +53,9 @@ qt_add_executable(NearlineChat MANUAL_FINALIZATION src/main.cpp src/preferences.
 target_link_libraries(NearlineChat PRIVATE nearline-network nearline-quirc Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2
     Qt6::Multimedia Qt6::QuickDialogs2)
 target_compile_definitions(NearlineChat PRIVATE NEARLINE_APP_VERSION="${PROJECT_VERSION}")
+if(ANDROID)
+    target_link_libraries(NearlineChat PRIVATE ${CMAKE_DL_LIBS})
+endif()
 option(NEARLINE_EXPLORER_EXPERIMENT "Enable the test-only phone storage protocol" OFF)
 if((ANDROID OR WIN32) AND NEARLINE_EXPLORER_EXPERIMENT)
     target_compile_definitions(NearlineChat PRIVATE NEARLINE_EXPLORER_EXPERIMENT)

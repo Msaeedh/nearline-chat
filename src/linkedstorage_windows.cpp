@@ -4,6 +4,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include <algorithm>
 #include <windows.h>
 #include <winternl.h>
 #include <objbase.h>
@@ -258,6 +259,18 @@ struct Rename {
     ULONG nameBytes;
     WCHAR name[1];
 };
+NTSTATUS renameNoReplace(HANDLE file, HANDLE parent, const std::wstring &name)
+{
+    alignas(Rename) unsigned char buffer[sizeof(Rename) + 255 * sizeof(wchar_t)]{};
+    auto *info = new (buffer) Rename{};
+    info->root = parent;
+    info->nameBytes = static_cast<ULONG>(name.size() * sizeof(wchar_t));
+    std::memcpy(buffer + offsetof(Rename, name), name.data(), info->nameBytes);
+    IO_STATUS_BLOCK status{};
+    constexpr auto fileRename = static_cast<FILE_INFORMATION_CLASS>(10);
+    return native().set(file, &status, info,
+        static_cast<ULONG>(offsetof(Rename, name) + info->nameBytes), fileRename);
+}
 } // namespace
 
 struct WindowsLinkedStorage::Impl {
@@ -440,6 +453,28 @@ bool WindowsLinkedStorage::remove(const std::string &path, bool directory)
     return file && markDelete(file.get());
 }
 
+WindowsLinkedStorage::RenameResult WindowsLinkedStorage::renameInFolder(
+        const std::string &path, const std::string &target, bool directory)
+{
+    std::vector<std::wstring> parts, newParts;
+    std::vector<Handle> chain;
+    if (d->stage || !d->root() || !storagePath(path, parts) || !storagePath(target, newParts)
+            || parts.size() != newParts.size() || parts.empty()
+            || !std::equal(parts.begin(), parts.end() - 1, newParts.begin()))
+        return RenameResult::Failed;
+    const auto rights = FILE_TRAVERSE | (directory ? FILE_ADD_SUBDIRECTORY : FILE_ADD_FILE);
+    auto parent = descend(d->root(), parts, parts.size() - 1, chain, rights);
+    if (parent && parts.size() == 1) {
+        chain.emplace_back(ReOpenFile(parent, rights, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_FLAG_BACKUP_SEMANTICS));
+        parent = chain.back().get();
+    }
+    auto file = child(parent, parts.back(), DELETE, directory, openExisting, 0);
+    if (!file) return RenameResult::Failed;
+    const auto code = renameNoReplace(file.get(), parent, newParts.back());
+    if (code >= 0) return RenameResult::Renamed;
+    return static_cast<unsigned long>(code) == 0xC0000035UL ? RenameResult::Exists : RenameResult::Failed;
+}
+
 bool WindowsLinkedStorage::beginWrite(const std::string &path, std::uint64_t size)
 {
     if (d->stage || !d->root() || size > static_cast<std::uint64_t>(LLONG_MAX)) return false;
@@ -490,15 +525,8 @@ bool WindowsLinkedStorage::finishWrite()
         cancelWrite();
         return false;
     }
-    alignas(Rename) unsigned char buffer[sizeof(Rename) + 255 * sizeof(wchar_t)]{};
-    auto *info = new (buffer) Rename{};
-    info->root = d->stageChain.empty() ? d->root() : d->stageChain.back().get();
-    info->nameBytes = static_cast<ULONG>(d->targetName.size() * sizeof(wchar_t));
-    std::memcpy(buffer + offsetof(Rename, name), d->targetName.data(), info->nameBytes);
-    IO_STATUS_BLOCK status{};
-    const auto bytes = static_cast<ULONG>(offsetof(Rename, name) + info->nameBytes);
-    constexpr auto fileRename = static_cast<FILE_INFORMATION_CLASS>(10);
-    if (native().set(d->stage.get(), &status, info, bytes, fileRename) < 0) {
+    if (renameNoReplace(d->stage.get(), d->stageChain.empty() ? d->root() : d->stageChain.back().get(),
+                        d->targetName) < 0) {
         cancelWrite();
         return false;
     }

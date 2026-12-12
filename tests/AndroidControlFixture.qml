@@ -57,6 +57,7 @@ Window {
         property bool storageCanGoBack: false
         property string storageLocation: ""
         property var storageRows: []
+        property bool storageRenameAvailable: false
         property var storageTransfer: ({})
         property int androidLockAllowed: 0
         property var devices: [

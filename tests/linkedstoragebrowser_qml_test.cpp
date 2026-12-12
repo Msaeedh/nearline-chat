@@ -53,6 +53,16 @@ int main(int argc, char **argv)
     REQUIRE(search->setProperty("text", QStringLiteral("missing")) && namesAre(""));
     REQUIRE(search->setProperty("text", QString{}));
 
+    REQUIRE(QMetaObject::invokeMethod(win, "showRename"));
+    auto *rename = win->findChild<QObject *>("linkedStorageConfirmRename");
+    auto *newName = win->findChild<QObject *>("linkedStorageNewName");
+    REQUIRE(rename && newName && !rename->property("enabled").toBool());
+    REQUIRE(newName->setProperty("text", QStringLiteral("../escape.png")));
+    REQUIRE(!rename->property("enabled").toBool());
+    REQUIRE(newName->setProperty("text", QStringLiteral("Trip.png")) && rename->property("enabled").toBool());
+    REQUIRE(QMetaObject::invokeMethod(rename, "clicked"));
+    REQUIRE(win->property("renamed").toString() == QStringLiteral("Photo.png → Trip.png"));
+
     auto *viewMode = win->findChild<QObject *>("linkedStorageViewMode");
     auto *browser = win->findChild<QObject *>("linkedStorageBrowser");
     REQUIRE(viewMode && browser && browser->property("viewMode").toInt() == 1);

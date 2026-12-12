@@ -1588,6 +1588,11 @@ void DeviceCompanion::storageBack() { sendStorage("back"); }
 void DeviceCompanion::storageCreateFolder(const QString &name) { sendStorage("mkdir", {{"name", name}}); }
 void DeviceCompanion::storageRemove(const QString &name) { sendStorage("remove", {{"name", name}}); }
 
+bool DeviceCompanion::storageRename(const QString &name, const QString &target) {
+    if (!storageRenameAvailable() || storageBusy() || storageVolumeList_ || name == target) return false;
+    return sendStorage("rename", {{"name", name}, {"target", target}});
+}
+
 void DeviceCompanion::clearStorageComparison()
 {
 #ifdef Q_OS_ANDROID
@@ -1860,7 +1865,19 @@ void DeviceCompanion::receiveStorage(const QJsonObject &response) {
             if ((action == "read-open" || action == "write-open") && !storageTransfer_.name.isEmpty())
                 storageTransfer_.retry = true;
             const auto reason = response.value("error").toString();
-            if ((action == "read-open" || action == "write-open") && reason == "invalid-file-length")
+            if (action == "rename") {
+                if (reason == "rename-invalid")
+                    setState("storageBrowsing", withCode(DiagnosticCode::StorageRenameInvalid,
+                        tr("The item is no longer listed or the new name is invalid. Refresh and try again.")));
+                else if (reason == "rename-exists")
+                    setState("storageBrowsing", withCode(DiagnosticCode::StorageRenameExists,
+                        tr("That name is already in use. Nothing was replaced.")));
+                else if (reason == "rename-unsupported")
+                    setState("storageBrowsing", withCode(DiagnosticCode::StorageRenameUnsupported,
+                        tr("This storage cannot rename without replacing files. Nothing was changed.")));
+                else setState("storageBrowsing", withCode(DiagnosticCode::StorageRenameFailed,
+                    tr("Could not rename this item. Check that it is still available and writable on the linked device.")));
+            } else if ((action == "read-open" || action == "write-open") && reason == "invalid-file-length")
                 setState("storageBrowsing", withCode(DiagnosticCode::LinkedTransferInvalidLength,
                     stopped + tr("The linked device could not determine the file size.")));
             else if (browsing && reason == "windows-volume-unavailable")
@@ -1892,6 +1909,7 @@ void DeviceCompanion::receiveStorage(const QJsonObject &response) {
         storageLocation_ = response.value("location").toString().left(2300);
         storageCanGoBack_ = response.value("back").toBool();
         storageVolumeList_ = response.value("volumes").toBool(false);
+        storageRenameAvailable_ = response.value("rename").toBool(false) && !storageVolumeList_;
         storageListingReady_ = !storageLocation_.isEmpty();
         storageListingPartial_ = response.value("truncated").toBool();
         // A successful retry must clear the prior drive/list error.
@@ -1937,7 +1955,8 @@ void DeviceCompanion::receiveStorage(const QJsonObject &response) {
     } else if (action == "write-open" || action == "write") {
         storageTransfer_.bytes = storageTransfer_.total - storageRemaining_;
         nextUpload();
-    } else if (action == "write-close" || action == "mkdir" || action == "remove") {
+    } else if (action == "write-close" || action == "mkdir" || action == "remove" || action == "rename") {
+        if (action == "rename") storageCompletion_ = tr("Item renamed on the linked device.");
         storageUpload_.reset();
         if (action == "write-close" && storageBatch_.count > 1) {
             ++storageBatch_.copied;
@@ -1972,6 +1991,7 @@ void DeviceCompanion::resetStorage() {
 #endif
     storageServing_ = storageCanGoBack_ = false;
     storageVolumeList_ = true;
+    storageRenameAvailable_ = false;
     storageRows_.clear(); storageAction_.clear(); storageLocation_.clear(); storageDestination_.clear();
     storageRemaining_ = 0;
     storageBatch_ = {};

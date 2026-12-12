@@ -33,3 +33,6 @@ The Device Storage browser shows the file name, direction and byte counts while 
 
 
 On desktop, drag and drop up to 32 regular files onto the current linked folder. Nearline checks the entire selection first, then copies files in order to that same folder, never moving or replacing files. The progress card identifies the current file's position in the batch. If a copy fails, pending files are not started; completed files stay where they were copied.
+
+
+Use **Rename** from an item's More menu in a linked folder. Rename stays within that folder, never replaces an existing item, and does not apply to a drive or protected location. Windows uses a same-directory handle-based operation. Android uses the no-replace capability provided by the platform and refuses when the filesystem does not support it. Update both devices to use rename; previous versions do not advertise the action. Physical-filesystem support must still be verified.

@@ -30,6 +30,9 @@ public:
               std::size_t limit, std::vector<unsigned char> &chunk);
     bool makeDirectory(const std::string &relativeDirectory);
     bool remove(const std::string &relativePath, bool directory);
+    enum class RenameResult { Failed, Renamed, Exists };
+    RenameResult renameInFolder(const std::string &relativePath,
+                                 const std::string &newRelativePath, bool directory);
     bool beginWrite(const std::string &relativeFile, std::uint64_t size);
     bool append(const unsigned char *data, std::size_t size);
     bool finishWrite();
