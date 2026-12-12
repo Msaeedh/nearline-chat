@@ -464,6 +464,7 @@ ApplicationWindow {
             return false
         if (mainNavigation.visible) mainNavigation.close()
         if (deviceSchedules.opened) deviceSchedules.close()
+        if (linkedScheduleSheet.opened) linkedScheduleSheet.close()
         if (action === "todo") { privateTasks.open(); return true }
         if (action === "rooms") return openRooms()
         if (action !== "nearby" || !chooseNetwork(false)) return false
@@ -3379,7 +3380,14 @@ ApplicationWindow {
         }
     }
     PrivateTasks { id: privateTasks; appWindow: win; taskStore: privateTaskStore }
-    DeviceSchedules { id: deviceSchedules; app: win; store: deviceSchedule; timeParser: privateTaskStore }
+    DeviceSchedules {
+        id: deviceSchedules
+        app: win
+        store: deviceSchedule
+        timeParser: privateTaskStore
+        onOpenLinked: { deviceSchedules.close(); linkedScheduleSheet.open() }
+    }
+    LinkedSchedules { id: linkedScheduleSheet; app: win; store: linkedSchedules; timeParser: privateTaskStore }
     DeviceConnections {
         id: deviceConnections
         anchors.fill: parent

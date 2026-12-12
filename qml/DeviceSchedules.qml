@@ -9,6 +9,7 @@ Popup {
     required property var app
     required property var store
     required property var timeParser
+    signal openLinked()
     property string editing: ""
     property string error: ""
     readonly property var kinds: ["nearby", "rooms", "todo", "lock"]
@@ -82,6 +83,7 @@ Popup {
             Button { text: qsTr("Add"); onClicked: sheet.edit(null) }
             ToolButton { text: "×"; Accessible.name: qsTr("Close schedules"); onClicked: sheet.close() }
         }
+        Button { objectName: "openLinkedSchedules"; text: qsTr("Linked devices"); onClicked: sheet.openLinked() }
         Label {
             Layout.fillWidth: true
             text: qsTr("This device only · Nearline must be running. Missed locks never run later.")

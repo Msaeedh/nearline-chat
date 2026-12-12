@@ -107,4 +107,26 @@ int main(int argc, char **argv) {
     rolledBack.start(now + 400000);
     CHECK(recorded(rolledBack.receive(pc, make(a, "lock", now + 120000, 1), now),
         "expired", a, 1));
+
+    LinkedScheduleInbox pages(directory.filePath("pages.json"));
+    pages.setPermission([](const QByteArray &, const QString &) { return true; });
+    int opens = 0;
+    pages.setExecutor([&](const QString &) -> QString { return ++opens == 1 ? "deferred" : "completed"; });
+    pages.start(now);
+    const auto page = id();
+    CHECK(recorded(pages.receive(pc, make(page, "todo", now + 80000, 1), now), "recorded", page, 1));
+    pages.tick(now + 80000);
+    CHECK(status(pages, 0) == "deferred");
+    CHECK(recorded(pages.receive(pc, make(page, "todo", now + 80000, 2, true), now + 80001), "recorded", page, 2));
+    CHECK(!pages.openDeferred(pc, page, now + 80002) && opens == 1);
+
+    LinkedScheduleInbox obsolete(directory.filePath("obsolete.json"));
+    obsolete.setPermission([](const QByteArray &, const QString &) { return true; });
+    obsolete.setVerifyRevision([](const QByteArray &, const QJsonObject &) { return false; });
+    obsolete.setExecutor([&](const QString &) -> QString { ++opens; return "requested"; });
+    obsolete.start(now);
+    const auto old = id();
+    CHECK(recorded(obsolete.receive(pc, make(old, "lock", now + 90000, 1), now), "recorded", old, 1));
+    obsolete.tick(now + 90000);
+    CHECK(status(obsolete, 0) == "blocked" && opens == 1);
 }

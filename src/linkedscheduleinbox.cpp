@@ -148,7 +148,7 @@ QJsonObject LinkedScheduleInbox::receive(const QByteArray &verifiedSource, const
             return ack("recorded");
         }
         if (prior.value("action") != plan.value("action")) return ack("conflict");
-        if (priorState != "scheduled" && !(priorState == "canceled" && withdrawn))
+        if (priorState != "scheduled" && !(withdrawn && (priorState == "canceled" || priorState == "deferred")))
             return ack("finished");
     }
     if (!withdrawn && at <= current) return ack("expired");
@@ -203,7 +203,10 @@ void LinkedScheduleInbox::tick(qint64 now) {
             setState(i, "missed", now);
             continue;
         }
-        if (!permission_ || !permission_(source, action)) { setState(i, "blocked", now); continue; }
+        if (!permission_ || !permission_(source, action) || (verifyRevision_ && !verifyRevision_(source, row))) {
+            setState(i, "blocked", now);
+            continue;
+        }
         if (!setState(i, "running", now)) continue;
         const auto result = execute_(action);
         if (result == "completed" || (result == "requested" && action == "lock")
@@ -212,6 +215,25 @@ void LinkedScheduleInbox::tick(qint64 now) {
     }
 }
 
+
+bool LinkedScheduleInbox::openDeferred(const QByteArray &source, const QString &id, qint64 now) {
+    if (!started_ || inTick_ || !execute_ || source.size() != 32) return false;
+    const auto index = locate(QString::fromLatin1(source.toHex()), id);
+    if (index < 0) return false;
+    const auto row = rows_.at(index).toObject();
+    const auto action = row.value("action").toString();
+    if (row.value("state") != QJsonValue("deferred") || action == "lock") return false;
+    if (!permission_ || !permission_(source, action) || (verifyRevision_ && !verifyRevision_(source, row))) {
+        setState(index, "blocked", now);
+        return false;
+    }
+    const QScopedValueRollback guard(inTick_, true);
+    if (!setState(index, "running", now)) return false;
+    const auto result = execute_(action);
+    const auto state = result == "completed" ? QStringLiteral("completed") :
+        result == "deferred" ? QStringLiteral("deferred") : QStringLiteral("blocked");
+    return setState(index, state, now) && state == "completed";
+}
 
 bool LinkedScheduleInbox::revoke(const QByteArray &verifiedSource, qint64 now) {
     if (!started_ || inTick_ || verifiedSource.size() != 32) return false;

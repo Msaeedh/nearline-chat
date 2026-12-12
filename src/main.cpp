@@ -1,5 +1,6 @@
 #include "taskstore.h"
 #include "deviceschedule.h"
+#include "linkedschedules.h"
 #include "devicecompanion.h"
 #include "presenterhost.h"
 #include "windowsdriversetup.h"
@@ -216,6 +217,7 @@ int main(int argc, char **argv) {
     const bool capture = captureArg >= 0;
     const bool smoke = args.contains(QStringLiteral("--smoke"));
     const bool schedulePreview = smoke && args.contains(QStringLiteral("--device-schedule-preview"));
+    const bool linkedSchedulePreview = smoke && args.contains(QStringLiteral("--linked-schedule-preview"));
     const bool appearancePreview = smoke && args.contains(QStringLiteral("--appearance-preview"));
     const bool accountUiPreview = smoke && args.contains(QStringLiteral("--account-ui-preview"));
     const bool profilePreview = capture && args.contains(QStringLiteral("--profile-preview"));
@@ -480,7 +482,7 @@ int main(int argc, char **argv) {
     PreferencesTranslator translator;
     TaskStore privateTaskStore(&accountClient);
     const auto scheduleBase = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-    const auto scheduleFixture = schedulePreview ? std::make_unique<QTemporaryDir>() : nullptr;
+    const auto scheduleFixture = schedulePreview || linkedSchedulePreview ? std::make_unique<QTemporaryDir>() : nullptr;
     DeviceSchedule deviceSchedule(scheduleFixture && scheduleFixture->isValid()
         ? scheduleFixture->filePath(QStringLiteral("device-schedules-fixture.json"))
         : scheduleBase.isEmpty() || capture || smoke ? QString()
@@ -550,6 +552,9 @@ int main(int argc, char **argv) {
     localPairing.useNearby(&mesh);
     LocalTaskSync nearbyTasks(&privateTaskStore, &localPairing);
     DeviceCompanion companion(&localPairing, &mesh);
+    LinkedSchedules linkedSchedules(&localPairing, &mesh, &companion,
+        linkedSchedulePreview && scheduleFixture && scheduleFixture->isValid() ? scheduleFixture->path()
+        : capture || smoke ? QString() : scheduleBase);
     const auto setPairingIdentity = [&] {
         localPairing.setSelf(mesh.localTransferIdentity(), mesh.savedDisplayName(),
 #if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
@@ -637,6 +642,7 @@ int main(int argc, char **argv) {
     applyLanguage();
     engine.rootContext()->setContextProperty(QStringLiteral("privateTaskStore"), &privateTaskStore);
     engine.rootContext()->setContextProperty(QStringLiteral("deviceSchedule"), &deviceSchedule);
+    engine.rootContext()->setContextProperty(QStringLiteral("linkedSchedules"), &linkedSchedules);
     engine.rootContext()->setContextProperty(QStringLiteral("localPairing"), &localPairing);
     engine.rootContext()->setContextProperty(QStringLiteral("deviceCompanion"), &companion);
     engine.rootContext()->setContextProperty(QStringLiteral("localPresenter"), &localPresenter);
@@ -675,7 +681,7 @@ int main(int argc, char **argv) {
 #endif
     QTimer deviceScheduleTimer;
     deviceScheduleTimer.setTimerType(Qt::PreciseTimer);
-    deviceSchedule.setExecutor([&](const QString &action) -> QString {
+    const auto executeSchedule = [&](const QString &action) -> QString {
         if (quitting) return QStringLiteral("blocked");
         if (action == "lock") {
 #ifdef Q_OS_WIN
@@ -709,12 +715,15 @@ int main(int argc, char **argv) {
         const bool called = QMetaObject::invokeMethod(window, "openScheduledPage",
             Q_RETURN_ARG(QVariant, opened), Q_ARG(QVariant, QVariant(action)));
         return called && opened.toBool() ? QStringLiteral("completed") : QStringLiteral("blocked");
-    });
+    };
+    deviceSchedule.setExecutor(executeSchedule);
     QObject::connect(&deviceScheduleTimer, &QTimer::timeout, &deviceSchedule, [&] {
         deviceSchedule.tick(QDateTime::currentMSecsSinceEpoch());
+        linkedSchedules.tick();
     });
     if (!(capture || smoke)) {
         deviceSchedule.start(QDateTime::currentMSecsSinceEpoch());
+        if (!schedulePreview && !scheduleBase.isEmpty()) linkedSchedules.start(executeSchedule);
         deviceScheduleTimer.start(1000);
     }
     // Network workers and their timers remain live after hiding the UI.
@@ -836,6 +845,37 @@ int main(int argc, char **argv) {
     preferences.setPaletteName(args.contains(QStringLiteral("--ember-preview")) ? QStringLiteral("ember")
         : (args.contains(QStringLiteral("--iris-preview")) || (smoke && !hackerPreview)
             ? QStringLiteral("iris") : QStringLiteral("aurora")));
+    if (linkedSchedulePreview) {
+        QTimer::singleShot(200, &app, [&] {
+            auto *sheet = window->findChild<QObject *>(QStringLiteral("deviceSchedulesSheet"));
+            auto *linked = window->findChild<QObject *>(QStringLiteral("linkedSchedulesSheet"));
+            auto *open = window->findChild<QObject *>(QStringLiteral("openLinkedSchedules"));
+            auto *add = window->findChild<QObject *>(QStringLiteral("addLinkedSchedule"));
+            auto *when = window->findChild<QObject *>(QStringLiteral("linkedScheduleTime"));
+            auto *save = window->findChild<QObject *>(QStringLiteral("saveLinkedSchedule"));
+            if (!sheet || !linked || !open || !add || !when || !save) { app.exit(85); return; }
+            linkedSchedules.start([](const QString &) { return QStringLiteral("completed"); });
+            if (!QMetaObject::invokeMethod(sheet, "open") || !QMetaObject::invokeMethod(open, "clicked")
+                || !QMetaObject::invokeMethod(add, "clicked")) { app.exit(86); return; }
+            when->setProperty("text", QDateTime::currentDateTime().addSecs(3600).toString("yyyy-MM-dd HH:mm"));
+            QTimer::singleShot(100, &app, [&, linked, save] {
+                if (!linked->property("opened").toBool() || !save->property("enabled").toBool() ||
+                    !QMetaObject::invokeMethod(save, "clicked")) { app.exit(87); return; }
+                const auto row = linkedSchedules.outgoing().value(0).toMap();
+                const auto recipients = row.value("targets").toList();
+                const auto incoming = linkedSchedules.incoming().value(0).toMap();
+                if (recipients.size() != 1 || recipients.first().toMap().value("status") != QStringLiteral("recorded") ||
+                    incoming.value("state") != QStringLiteral("scheduled") ||
+                    incoming.value("id") != row.value("id")) { app.exit(88); return; }
+                if (!linkedSchedules.cancel(row.value("id").toString()) ||
+                    linkedSchedules.incoming().value(0).toMap().value("state") != QStringLiteral("canceled")) {
+                    app.exit(89); return;
+                }
+                app.exit(0);
+            });
+        });
+        return app.exec();
+    }
     if (schedulePreview) {
         QTimer::singleShot(200, &app, [&] {
             auto *sheet = window->findChild<QObject *>(QStringLiteral("deviceSchedulesSheet"));

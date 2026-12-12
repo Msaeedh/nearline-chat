@@ -65,6 +65,7 @@ public:
     DeviceCompanion(LocalPairing *, PeerHub *, QObject * = nullptr);
     ~DeviceCompanion() override;
     bool supported() const;
+    void setScheduleReceiver(DeviceSessionWire::ScheduleReceiver receiver) { wire_.setScheduleReceiver(std::move(receiver)); }
     bool requestedStorage() const { return requested_ == Policy::Storage; }
     QVariantList storageRows() const { return storageRows_; }
     bool storageListingPartial() const { return storageListingPartial_; }

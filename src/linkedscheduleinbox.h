@@ -13,9 +13,11 @@
 class LinkedScheduleInbox final {
 public:
     using Permission = std::function<bool(const QByteArray &, const QString &)>;
+    using VerifyRevision = std::function<bool(const QByteArray &, const QJsonObject &)>;
     using Execute = std::function<QString(const QString &)>;
     explicit LinkedScheduleInbox(QString filePath);
     void setPermission(Permission permission) { permission_ = std::move(permission); }
+    void setVerifyRevision(VerifyRevision verify) { verifyRevision_ = std::move(verify); }
     void setExecutor(Execute execute) { execute_ = std::move(execute); }
 
     // Ack describes what was durably recorded, not what the OS executed.
@@ -23,6 +25,7 @@ public:
     QJsonObject receive(const QByteArray &verifiedSource, const QJsonObject &plan, qint64 now);
     void start(qint64 now);
     void tick(qint64 now);
+    bool openDeferred(const QByteArray &verifiedSource, const QString &id, qint64 now);
     bool revoke(const QByteArray &verifiedSource, qint64 now);
     QJsonArray rows() const { return rows_; }
 
@@ -35,5 +38,6 @@ private:
     qint64 seenTime_ = 0;
     Permission permission_;
     Execute execute_;
+    VerifyRevision verifyRevision_;
     bool started_ = false, inTick_ = false;
 };
