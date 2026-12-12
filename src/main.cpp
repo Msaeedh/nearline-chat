@@ -629,7 +629,7 @@ int main(int argc, char **argv) {
         if (action == "lock") {
 #ifdef Q_OS_WIN
             using namespace NearlineDeviceSession;
-            if (WindowsDeviceControl::lockState() == NearlineDeviceLock::State::Locked) return QStringLiteral("completed");
+            if (WindowsDeviceControl::lockState() == WindowsDeviceControl::LockState::Locked) return QStringLiteral("completed");
             WindowsDeviceControl approvedLocalLock;
             if (approvedLocalLock.start(false, false, true) && approvedLocalLock.lock()) return QStringLiteral("requested");
 #elif defined(Q_OS_ANDROID)
