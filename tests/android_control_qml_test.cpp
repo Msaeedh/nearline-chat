@@ -114,13 +114,22 @@ int main(int argc, char **argv)
     CHECK(tap(back) && !page->isVisible());
     CHECK(QMetaObject::invokeMethod(window, "openMyDevices"));
     wait(220);
-    auto *offlineEntry = item("pairedDeviceTools_fixture-phone");
-    CHECK(offlineEntry && offlineEntry->isEnabled() && tap(offlineEntry));
+    // My Devices is now live-only. The same saved pair reappears when reachable.
+    CHECK(!item("pairedDeviceTools_fixture-phone"));
+    window->setProperty("deviceRows", QVariantList{QVariantMap{{"device_id", "fixture-phone"},
+        {"device_name", "Studio phone"}, {"device_type", "phone"}, {"localSessionAvailable", true}}});
+    wait(80);
+    CHECK(tap(item("pairedDeviceTools_fixture-phone")));
     wait(220);
     CHECK(page->isVisible() && page->property("selectedId").toString() == "fixture-phone");
-    CHECK(item("deviceDisconnectedBanner") && !item("deviceTool_control")->isEnabled());
+    if (page->property("editingAccess").toBool()) CHECK(tap(back) && page->isVisible());
+    CHECK(!item("deviceDisconnectedBanner") && item("deviceTool_control")->isEnabled());
     CHECK(tap(back) && !page->isVisible());
+    window->setProperty("deviceRows", QVariantList{QVariantMap{{"device_id", "fixture-phone"},
+        {"device_name", "Studio phone"}, {"device_type", "phone"}, {"localSessionAvailable", false}}});
+    wait(60);
     CHECK(QMetaObject::invokeMethod(window, "openFromSettings") && page->isVisible());
+    CHECK(item("deviceDisconnectedBanner") && !item("deviceTool_control")->isEnabled());
     window->resize(900, 850);
     wait(120);
     const auto *screenTool = item("deviceTool_view");
