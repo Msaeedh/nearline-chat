@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(NearlineChat VERSION 1.6.8 LANGUAGES CXX)
+project(NearlineChat VERSION 1.6.9 LANGUAGES CXX)
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network Multimedia QuickDialogs2)
 qt_standard_project_setup(REQUIRES 6.8)
@@ -364,6 +364,7 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
                 src/taskstore.cpp src/taskstore.h src/accountclient.cpp src/accountclient.h)
             target_compile_definitions(NearlineLocalPairingSmoke PRIVATE NEARLINE_PAIRING_LOOPBACK_FIXTURE)
             target_link_libraries(NearlineLocalPairingSmoke PRIVATE nearline-network)
+            target_compile_definitions(NearlineLocalPairingSmoke PRIVATE NEARLINE_PAIRING_SMOKE)
             add_test(NAME nearline-local-pairing-two-process COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/localpairing_smoke.py" "$<TARGET_FILE:NearlineLocalPairingSmoke>")
             set_tests_properties(nearline-local-pairing-two-process PROPERTIES TIMEOUT 40)

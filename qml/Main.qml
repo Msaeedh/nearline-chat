@@ -154,15 +154,15 @@ ApplicationWindow {
     property var forwardLocations: []
     property bool replayingNavigation: false
     readonly property bool pairedConversation: !internetMode && pairedNearbyIds.includes(activePeerId)
-    readonly property bool navigationAvailable: !nameSheet.opened && !settings.opened && !inviteSheet.opened
+    readonly property bool navigationAvailable: !nameSheet.opened && !inviteSheet.opened
         && !noticeSheet.opened && !leaveRoomSheet.opened && !deleteChatSheet.opened
         && !peerProfileSheet.opened && !roomQrScanner.opened && !helpAbout.opened && !messageReaction.opened
     readonly property bool canGoBack: navigationAvailable
-        && (mainNavigation.visible || deviceConnections.opened || roomWorkspace.mentionsOpen
+        && (settings.opened || mainNavigation.visible || deviceConnections.opened || roomWorkspace.mentionsOpen
             || privateTasks.opened || deviceSchedules.opened || linkedScheduleSheet.opened
             || localPairingSheet.opened || internetMode || mobileConversation || selected)
     readonly property bool canGoForward: !handheld && navigationAvailable && !mainNavigation.visible
-        && !deviceConnections.opened && forwardLocations.length > 0
+        && !settings.opened && !deviceConnections.opened && forwardLocations.length > 0
     onOpenRoomIdChanged: rooms.setViewedRoom(internetMode ? openRoomId : "")
     onActiveRoomChanged: {
         if (openRoomId.length && (!activeRoom || activeRoom.id !== openRoomId))
@@ -316,7 +316,7 @@ ApplicationWindow {
             hide()
             return
         }
-        if (Qt.platform.os === "android" && (compact || deviceConnections.opened) && canGoBack) {
+        if (Qt.platform.os === "android" && (compact || settings.opened || deviceConnections.opened) && canGoBack) {
             event.accepted = false
             goBack()
         } else if (Qt.platform.os === "android" && notices.backgroundDelivery && !win.needsProfile
@@ -490,6 +490,7 @@ ApplicationWindow {
     }
     function goBack() {
         if (!canGoBack) return false
+        if (settings.opened) { settings.navigateBack(); return true }
         if (mainNavigation.visible) {
             mainNavigation.close()
             return true
@@ -3922,12 +3923,17 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Esc"
-        enabled: (win.compact || deviceConnections.opened) && win.canGoBack
+        enabled: !settings.opened && (win.compact || deviceConnections.opened) && win.canGoBack
+        onActivated: win.goBack()
+    }
+    Shortcut {
+        sequence: "Back"
+        enabled: !settings.opened && win.handheld && win.canGoBack
         onActivated: win.goBack()
     }
     Shortcut {
         sequence: "Alt+Left"
-        enabled: !win.handheld && win.canGoBack
+        enabled: !settings.opened && !win.handheld && win.canGoBack
         onActivated: win.goBack()
     }
     Shortcut {
@@ -3937,7 +3943,7 @@ ApplicationWindow {
     }
     TapHandler {
         parent: win.contentItem
-        enabled: !win.handheld && (win.canGoBack || win.canGoForward)
+        enabled: !settings.opened && !win.handheld && (win.canGoBack || win.canGoForward)
         acceptedDevices: PointerDevice.Mouse
         acceptedButtons: Qt.BackButton | Qt.ForwardButton
         onTapped: (point, button) => {

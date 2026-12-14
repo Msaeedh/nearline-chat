@@ -67,7 +67,7 @@ Popup {
     y: Math.max(8, Math.round((appWindow.height - appWindow.keyboardLift - height) / 2))
     modal: true
     focus: true
-    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+    closePolicy: Popup.CloseOnPressOutside
     background: Rectangle { radius: 21; color: sheet.surface; border.color: sheet.line }
     Overlay.modal: Rectangle { color: sheet.light ? "#66334036" : "#aa060b08" }
     onClosed: {
@@ -307,8 +307,9 @@ Popup {
         }
     }
     function navigateBack() {
-        if (category === 1 && connectionPage !== "main") openConnectionPage("main")
-        else if (roomEntry) close()
+        if (quitPrompt.opened) quitPrompt.close()
+        else if (category === 1 && connectionPage !== "main") openConnectionPage("main")
+        else if (roomEntry || wide || category < 0) close()
         else { category = -1; clearValidation(); resetScroll() }
     }
 
@@ -524,6 +525,17 @@ Popup {
         LayoutMirroring.enabled: !!sheet.appWindow.rtl
         LayoutMirroring.childrenInherit: true
         spacing: 12
+        Shortcut {
+            sequences: sheet.appWindow.handheld ? ["Esc", "Back"] : ["Esc", "Alt+Left"]
+            enabled: sheet.opened && !quitPrompt.opened
+            onActivated: sheet.navigateBack()
+        }
+        TapHandler {
+            acceptedDevices: PointerDevice.Mouse
+            acceptedButtons: Qt.BackButton
+            enabled: sheet.opened && !quitPrompt.opened
+            onTapped: sheet.navigateBack()
+        }
         RowLayout {
             Layout.fillWidth: true
             spacing: 9
@@ -531,7 +543,6 @@ Popup {
                 text: sheet.category === 1 && sheet.connectionPage !== "main" && sheet.wide ? qsTr("Back") : sheet.appWindow.rtl ? "›" : "‹"
                 objectName: "settingsBackButton"
                 Accessible.name: qsTr("Back")
-                visible: sheet.category >= 0 && (!sheet.wide || (sheet.category === 1 && sheet.connectionPage !== "main"))
                 onClicked: sheet.navigateBack()
             }
             ColumnLayout {

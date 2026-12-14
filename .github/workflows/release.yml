@@ -1,8 +1,8 @@
-name: "Test-only: Nearline 1.6.8"
+name: "Test-only: Nearline 1.6.9"
 
 on:
   push:
-    branches: [work/nearline-1.6.8]
+    branches: [work/nearline-1.6.9]
   workflow_dispatch:
 
 permissions:
@@ -23,7 +23,7 @@ jobs:
     steps:
       - id: version
         shell: bash
-        run: echo "label=v1.6.8" >> "$GITHUB_OUTPUT"
+        run: echo "label=v1.6.9" >> "$GITHUB_OUTPUT"
 
   windows:
     needs: version
@@ -92,6 +92,14 @@ jobs:
         with:
           java-version: '17'
           distribution: temurin
+      - name: Test Android linked-storage display-state policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          javac -d "$RUNNER_TEMP/storage-policy" \
+            android/src/com/saeed/nearlinechat/NearlineStorageAvailability.java \
+            tests/NearlineStorageAvailabilityTest.java
+          java -cp "$RUNNER_TEMP/storage-policy" com.saeed.nearlinechat.NearlineStorageAvailabilityTest
       - name: Install Android SDK and NDK components
         shell: bash
         run: |

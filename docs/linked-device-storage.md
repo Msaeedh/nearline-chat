@@ -43,3 +43,30 @@ Use **Rename** from an item's More menu in a linked folder. Rename stays within 
 In the in-app browser, choose **Prepare Explorer drag…** from a file's More menu. Nearline reads that one file into a temporary copy only after this explicit request. When ready, drag the preparation handle into a Windows Explorer folder or onto the desktop. Nearline offers a native copy drop only using [Qt drag-and-drop](https://doc.qt.io/qt-6/qdrag.html); it never moves or deletes the remote original. Explorer owns destination selection and conflict prompts.
 
 Discarding an unused preparation, changing the listed folder, closing the storage session, or canceling the drag clears the pending copy. An unused preparation expires after two minutes. After Windows accepts a drop, Nearline keeps the source briefly (up to five minutes while the app runs) to let Explorer read it; the final move/copy result belongs to Explorer. Check the destination. This is a two-step prototype, not a one-gesture virtual file. It is not a substitute for testing large files, cancel, and actual Explorer drop on Windows 11. If the Nearline process is unexpectedly killed, its temporary directory may remain in the current user's temp folder.
+
+### Android: opt in to keeping an open session when the display turns off
+
+For an already paired device, open **Device Tools → Edit access to this device** on
+the Android host. Grant **Read and change local files**, then explicitly opt in to
+**Keep this device’s file access when the phone screen is off** and save. Enable
+**Background delivery** and allow its Nearline notification. Start a storage session
+while the phone is awake and unlocked. The option is off by default and applies
+only to the selected paired peer.
+
+The active session can continue with the display off, including when Android shows
+keyguard on wake. It can only read and change shared files Android makes available
+to Nearline under the existing all-files permission, and only after the current
+Android user has unlocked since boot. It cannot reach protected OS or other apps'
+private files, unlock the phone, or start a fresh session when the phone is dark
+or locked. Waking to the lock screen ends access. Revoking the grant, unpairing,
+stopping the session, losing the required background notification while dark,
+force-stop, or lost network can also end access. Nearline does not override
+Android's encryption, Doze, or file access policy. Windows already permits a dark
+display as long as it stays awake and the Windows session stays unlocked.
+
+To verify on a phone and PC, start with a disposable file and leave the phone's
+existing lock policy unchanged. With the opt-in off, screen-off should end access.
+With it on, verify a folder listing and transfer while the screen is dark, including
+with immediate ordinary keyguard enabled. Wake to the lock screen and verify the
+session ends and a fresh request is refused until the phone is unlocked. Repeat
+with the background notification stopped and with the paired grant revoked.

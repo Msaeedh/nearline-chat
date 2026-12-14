@@ -32,9 +32,13 @@ def fixture(exe, work, mode):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as pair, tempfile.TemporaryDirectory() as cancel:
+    with tempfile.TemporaryDirectory() as pair:
         fixture(sys.argv[1], pathlib.Path(pair), "pair")
         fixture(sys.argv[1], pathlib.Path(pair), "tasks")
+        fixture(sys.argv[1], pathlib.Path(pair), "tasks-reconnect")
         fixture(sys.argv[1], pathlib.Path(pair), "reload")
-        fixture(sys.argv[1], pathlib.Path(cancel), "cancel")
+    for mode in ("cancel", "cancel-pc", "expire"):
+        with tempfile.TemporaryDirectory() as cancelled:
+            fixture(sys.argv[1], pathlib.Path(cancelled), mode)
+            fixture(sys.argv[1], pathlib.Path(cancelled), "unpaired-reload")
     print("Paired, rejected wrong code, automatically reconnected and synced tasks after relaunch, approved storage over the Nearby listener, probed lock status while approval waited, honored decline, denied default shutdown and accepted one explicitly authorized paired request via an OS mock, forgot local pins, and rejected canceled authorization.")

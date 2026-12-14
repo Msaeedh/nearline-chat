@@ -419,8 +419,12 @@ Popup {
                             Layout.minimumWidth: 0
                             Accessible.name: qsTr("Year")
                             editable: true
-                            from: 1970
-                            to: 9999
+                            // The store accepts 2000–2099 UTC. Preserve an
+                            // existing local boundary year after a zone change.
+                            from: Math.min(2000, sheet.openedReminder > 0
+                                ? new Date(sheet.openedReminder).getFullYear() : 2000)
+                            to: Math.max(2099, sheet.openedReminder > 0
+                                ? new Date(sheet.openedReminder).getFullYear() : 2099)
                         }
                     }
                     ColumnLayout {

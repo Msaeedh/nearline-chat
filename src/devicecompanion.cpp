@@ -564,7 +564,7 @@ QString DeviceCompanion::accessKey(const QString &id) const {
         const auto row = entry.toMap();
         const auto pin = row.value("fingerprint").toByteArray();
         if (row.value("device_id").toString() == id && pairing_->verifiedPeer(pin) == id)
-            return NearlineDeviceAccess::key(NearlineSecurity::deviceFingerprint(), pin, id);
+            return NearlineDeviceAccess::key(NearlineSecurity::deviceFingerprint(), pin, id, pairing_->pairingScope(id));
     }
     return {};
 }
@@ -820,7 +820,9 @@ void DeviceCompanion::approve(bool control) {
             return;
         }
         ++storageAndroidSession_;
-        if (!QJniObject::callStaticMethod<jboolean>(activity, "requestDeviceStorage", "(J)Z", jlong(storageAndroidSession_))) {
+        const auto keepDim = NearlineDeviceAccess::keepsStorageOnDarkDisplay(accessPermissions(requestedDevice_));
+        if (!QJniObject::callStaticMethod<jboolean>(activity, "requestDeviceStorage", "(JZ)Z",
+                                                   jlong(storageAndroidSession_), jboolean(keepDim))) {
             wire_.refuse(SessionFailure::PlatformPermission);
             return;
         }

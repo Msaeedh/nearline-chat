@@ -1467,6 +1467,32 @@ int main(int argc, char **argv) {
                     qCritical("The private-network selector has a missing or misaligned chevron");
                     app.exit(12); return;
                 }
+                ++step;
+                if (desktopRoomPreview) {
+                    QKeyEvent press(QEvent::KeyPress, Qt::Key_Left, Qt::AltModifier);
+                    QKeyEvent release(QEvent::KeyRelease, Qt::Key_Left, Qt::AltModifier);
+                    QCoreApplication::sendEvent(window, &press);
+                    QCoreApplication::sendEvent(window, &release);
+                } else if (!QMetaObject::invokeMethod(window, "goBack")) {
+                    app.exit(12); return;
+                }
+            } else if (step == 9) {
+                const auto *host = control(QStringLiteral("settingsHostLocalRoom"));
+                if (!host || !host->isVisible()) {
+                    qCritical("Back from the room hosting form must show the connection choices.");
+                    app.exit(12); return;
+                }
+                if (!click(QStringLiteral("settingsBackButton"))) {
+                    qCritical("Room setup has no usable Back action.");
+                    app.exit(12); return;
+                }
+                ++step;
+            } else if (step == 10) {
+                const auto *sheet = control(QStringLiteral("settingsHostLocalRoom"));
+                if ((sheet && sheet->isVisible()) || !window->property("internetMode").toBool()) {
+                    qCritical("Back from room setup must return to Rooms, not Nearby.");
+                    app.exit(12); return;
+                }
                 app.exit(window->grabWindow().isNull() ? 12 : 0);
             }
         });

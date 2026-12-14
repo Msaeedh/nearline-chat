@@ -52,7 +52,11 @@ LocalPairing::LocalPairing(QObject *parent) : QObject(parent) {
         if (phase_ == Phase::Idle) return;
         const bool waitUser = phase_ == Phase::Ready || phase_ == Phase::Show
             || phase_ == Phase::Enter || phase_ == Phase::PhoneApprove || phase_ == Phase::Done;
-        if (!age_.isValid() || age_.elapsed() >= (phase_ == Phase::Ready ? 120000 : waitUser ? 90000 : 10000))
+        auto limit = phase_ == Phase::Ready ? 120000 : waitUser ? 90000 : 10000;
+#ifdef NEARLINE_PAIRING_SMOKE
+        if (phase_ == Phase::PhoneApprove && testShortApprovalTimeout_) limit = 300;
+#endif
+        if (!age_.isValid() || age_.elapsed() >= limit)
             clear(error(1104, tr("Pairing expired. Start a new request.")));
     });
 }
@@ -464,7 +468,7 @@ bool LocalPairing::remember() {
     if (pendingPermissions_ < 0 || !validId(peerId_) || peerId_ == selfId_ || peerPin_.size() != 32
             || pairs_.contains(peerId_) || !verifiedPeer(peerPin_).isEmpty() || pairs_.size() >= pairLimit) return false;
     auto next = pairs_;
-    next.insert(peerId_, {peerName_, incoming_ ? QStringLiteral("pc") : QStringLiteral("phone"), peerPin_, freeSuffix(peerId_, pairs_), pendingPermissions_, true});
+    next.insert(peerId_, {peerName_, incoming_ ? QStringLiteral("pc") : QStringLiteral("phone"), peerPin_, freeSuffix(peerId_, pairs_), pendingPermissions_, true, randomNonce()});
     if (!persist(next)) return false;
     pairs_ = next;
     savedDuringHandshake_ = true;
@@ -474,6 +478,11 @@ bool LocalPairing::remember() {
 int LocalPairing::pairingPermissions(const QString &id) const {
     const auto it = pairs_.constFind(id);
     return it == pairs_.cend() || it->pending ? -1 : it->permissions;
+}
+
+QByteArray LocalPairing::pairingScope(const QString &id) const {
+    const auto it = pairs_.constFind(id);
+    return it == pairs_.cend() || it->pending ? QByteArray{} : it->scope;
 }
 
 bool LocalPairing::forget(const QString &id) {
@@ -503,7 +512,7 @@ bool LocalPairing::persist(const QHash<QString, Pair> &rows) const {
     QJsonArray list;
     for (auto it = rows.cbegin(); it != rows.cend(); ++it)
         list.append(QJsonObject{{"id", it.key()}, {"name", it->name}, {"type", it->type},
-                                 {"pin", QString::fromLatin1(it->pin.toHex())}, {"suffix", it->suffix}, {"permissions", it->permissions}, {"pending", it->pending}});
+                                 {"pin", QString::fromLatin1(it->pin.toHex())}, {"suffix", it->suffix}, {"permissions", it->permissions}, {"pending", it->pending}, {"scope", QString::fromLatin1(it->scope.toHex())}});
     const auto bytes = QJsonDocument(QJsonObject{{"self", selfId_}, {"pin", QString::fromLatin1(pin.toHex())},
                                                    {"devices", list}}).toJson(QJsonDocument::Compact);
     QSaveFile file(path);
@@ -534,7 +543,13 @@ void LocalPairing::load() {
         if (duplicate || !digits.match(suffix).hasMatch()) suffix = freeSuffix(id, pairs_);
         auto permissions = o.value("permissions").toInt(-1);
         if (permissions < 0 || (quint32(permissions) & ~NearlineDeviceAccess::Permissions)) permissions = -1;
-        pairs_.insert(id, {name, type, peerPin, suffix, permissions});
+        const auto scopeField = o.value("scope");
+        const auto scope = decode32(scopeField);
+        // Missing scope denotes a legacy pairing. Reject corrupt scoped rows
+        // rather than falling back to an older permission namespace.
+        if (!scopeField.isUndefined() && (!scopeField.isString()
+                || (scope.isEmpty() && !scopeField.toString().isEmpty()))) continue;
+        pairs_.insert(id, {name, type, peerPin, suffix, permissions, false, scope});
         if (pairs_.size() >= pairLimit) break;
     }
 }

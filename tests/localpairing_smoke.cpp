@@ -24,8 +24,10 @@ int main(int argc, char **argv) {
     const bool phone = role == "phone";
     const auto own = phone ? QStringLiteral("fixture-phone") : QStringLiteral("fixture-pc");
     const auto other = phone ? QStringLiteral("fixture-pc") : QStringLiteral("fixture-phone");
-    const bool handshake = args[3] == "pair" || args[3] == "cancel";
-    const bool cancel = args[3] == "cancel";
+    const bool phoneCancel = args[3] == "cancel", pcCancel = args[3] == "cancel-pc";
+    const bool expire = args[3] == "expire", unpairedReload = args[3] == "unpaired-reload";
+    const bool cancel = phoneCancel || pcCancel || expire;
+    const bool handshake = args[3] == "pair" || cancel;
     auto fileRead = [&](const QString &name) {
         QFile f(coordination.filePath(name));
         return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray{};
@@ -46,6 +48,7 @@ int main(int argc, char **argv) {
     const auto selfId = QString::fromLatin1(fileRead(own + ".id"));
     LocalPairing pairing;
     pairing.useNearby(&hub);
+    if (phone && expire) pairing.shortenPhoneApprovalTimeoutForTest();
     const auto selfName = phone ? QStringLiteral("Phone owner profile") : QStringLiteral("Windows requester");
     const auto peerName = phone ? QStringLiteral("Windows requester") : QStringLiteral("Phone owner profile");
     pairing.setSelf(selfId, selfName, phone ? QStringLiteral("phone") : QStringLiteral("pc"));
@@ -54,41 +57,64 @@ int main(int argc, char **argv) {
     // fixture instead of truncating the pin while the other process reads it.
     if (selfPin.size() != 32 || (handshake ? !fileWrite(own + ".pin", selfPin.toHex())
                                          : fileRead(own + ".pin") != selfPin.toHex())) return 3;
-    if (args[3] == "tasks") {
+    if (unpairedReload) {
+        const auto peerPin = QByteArray::fromHex(fileRead(other + ".pin"));
+        const auto peerId = QString::fromLatin1(fileRead(other + ".id"));
+        return pairing.devices().isEmpty() && pairing.verifiedPeer(peerPin).isEmpty()
+            && pairing.pairingPermissions(peerId) == -1 ? 0 : 90;
+    }
+    if (args[3] == "tasks" || args[3] == "tasks-reconnect") {
         const auto peerPin = QByteArray::fromHex(fileRead(other + ".pin"));
         if (pairing.verifiedPeer(peerPin) != QString::fromLatin1(fileRead(other + ".id"))) return 16;
         TaskStore tasks(coordination.filePath(own + ".tasks.json"));
         const auto due = qint64(1797163200000LL);
-        if (!tasks.saveWithReminder({}, own, {}, due, {}, {}, 0)) return 17;
+        const bool reconnect = args[3] == "tasks-reconnect";
+        const auto secondDue = due + 120000;
+        if (reconnect) {
+            // Previous processes exited. The same saved pairing and tasks
+            // must survive while these two devices independently add work.
+            if (tasks.tasks().size() != 2 || !tasks.takeDueReminders(due).isEmpty()
+                || !tasks.saveWithReminder({}, own + "-timed", {}, secondDue, {}, {}, 0)
+                || !tasks.saveWithReminder({}, own + "-no-alert", {}, 0, {}, {}, 0)) return 17;
+        } else if (!tasks.saveWithReminder({}, own, {}, due, {}, {}, 0)) return 17;
+        const auto round = reconnect ? ".reconnect" : ".first";
         LocalTaskSync sync(&tasks, &pairing);
         sync.setNotificationState(phone ? 1 : 2);
         sync.setEnabled(true);
-        if (!sync.port() || !fileWrite(own + ".task-port", QByteArray::number(sync.port()))) return 18;
+        if (!sync.port() || !fileWrite(own + ".task-port" + round, QByteArray::number(sync.port()))) return 18;
         QTimer poll;
         poll.setInterval(50);
         bool configured = false, finished = false;
         QObject::connect(&poll, &QTimer::timeout, &app, [&] {
             if (!configured) {
-                const auto port = fileRead(other + ".task-port").toInt();
+                const auto port = fileRead(other + ".task-port" + round).toInt();
                 if (port <= 0) return;
                 sync.setRoutes({QVariantMap{{"address", QStringLiteral("127.0.0.1")},
                                             {"port", port}, {"fingerprint", peerPin}, {"reminders", true}, {"taskStatus", true}}});
                 configured = true;
             }
-            if (!finished && tasks.tasks().size() == 2) {
-                for (const auto &row : tasks.tasks())
-                    if (row.toMap().value("reminder").toLongLong() != due) { app.exit(21); return; }
-                if (tasks.takeDueReminders(due - 1).size() != 0 || tasks.takeDueReminders(due).size() != 2
-                    || tasks.takeDueReminders(due).size() != 0) { app.exit(22); return; }
+            const int expectedRows = reconnect ? 6 : 2;
+            if (!finished && tasks.tasks().size() == expectedRows) {
+                for (const auto &row : tasks.tasks()) {
+                    const auto entry = row.toMap();
+                    const auto title = entry.value("title").toString();
+                    const auto expectedDue = title.endsWith("-no-alert") ? 0
+                        : (title.endsWith("-timed") ? secondDue : due);
+                    if (entry.value("reminder").toLongLong() != expectedDue) { app.exit(21); return; }
+                }
+                const auto expectedDue = reconnect ? secondDue : due;
+                if (tasks.takeDueReminders(expectedDue - 1).size() != 0
+                    || tasks.takeDueReminders(expectedDue).size() != 2
+                    || !tasks.takeDueReminders(expectedDue).isEmpty()) { app.exit(22); return; }
                 finished = true;
-                if (!fileWrite(own + ".tasks-ready", "ok")) { app.exit(19); return; }
+                if (!fileWrite(own + ".tasks-ready" + round, "ok")) { app.exit(19); return; }
             }
             const auto observed = sync.deviceStatuses().value(0).toMap().value("status").toString();
             const auto expected = phone ? QStringLiteral("ready") : QStringLiteral("off");
             // Another digest exchange after replay must confirm the same snapshot
             // and must not duplicate tasks or fire an already delivered reminder.
-            if (finished && observed == expected && fileRead(other + ".tasks-ready") == "ok") {
-                if (tasks.tasks().size() != 2 || !tasks.takeDueReminders(due).isEmpty()) { app.exit(23); return; }
+            if (finished && observed == expected && fileRead(other + ".tasks-ready" + round) == "ok") {
+                if (tasks.tasks().size() != expectedRows || !tasks.takeDueReminders(secondDue).isEmpty()) { app.exit(23); return; }
                 poll.stop();
                 QTimer::singleShot(800, &app, [&] { app.exit(0); });
             }
@@ -103,6 +129,8 @@ int main(int argc, char **argv) {
         pairing.setSelf(selfId, QStringLiteral("Renamed after restart"), phone ? QStringLiteral("phone") : QStringLiteral("pc"));
         const auto row = pairing.devices().value(0).toMap();
         return pairing.verifiedPeer(pin) == otherId && pairing.pairingPermissions(otherId) == (phone ? 0 : 32)
+            && pairing.pairingScope(otherId).size() == 32
+            && pairing.pairingScope(otherId).toHex() == fileRead(own + ".pair-scope")
             && row.value("device_name") == peerName
             && row.value("device_suffix").toString().size() == 4
             && row.value("device_suffix").toString().toLatin1() == fileRead(own + ".suffix")
@@ -380,7 +408,8 @@ int main(int argc, char **argv) {
             app.exit(7); return;
         }
         if (phone && pairing.state() == "confirmPhone") {
-            if (cancel) { didCancel = true; pairing.cancel(); app.exit(pairing.devices().isEmpty() ? 0 : 8); return; }
+            if (phoneCancel) { didCancel = true; pairing.cancel(); }
+            if (phoneCancel || expire) return;
             if (pairing.approvePhone(-1) || !pairing.devices().isEmpty() || !pairing.approvePhone(0)) { app.exit(9); return; }
         }
         if (!phone && pairing.state() == "enterCode" && !didType) {
@@ -391,12 +420,15 @@ int main(int argc, char **argv) {
                     || !pairing.devices().isEmpty()) { app.exit(10); return; }
             didType = true;
             if (pairing.confirm(code, -1) || !pairing.devices().isEmpty()) { app.exit(11); return; }
+            if (pcCancel) { didCancel = true; pairing.cancel(); return; }
             if (!pairing.confirm(code, 32)) { app.exit(11); return; }
         }
         if (pairing.state() == "paired" && !sessionTest) {
             const auto suffix = pairing.devices().value(0).toMap().value("device_suffix").toString();
             if (cancel || completedId != otherId || pairing.verifiedPeer(otherPin) != otherId || pairing.devices().size() != 1
                     || pairing.pairingPermissions(otherId) != (phone ? 0 : 32)
+                    || pairing.pairingScope(otherId).size() != 32
+                    || !fileWrite(own + ".pair-scope", pairing.pairingScope(otherId).toHex())
                     || suffix.size() != 4 || !fileWrite(own + ".suffix", suffix.toLatin1()) || !session.listenForOffers()) { app.exit(12); return; }
             sessionTest = true;
             return;
@@ -460,8 +492,13 @@ int main(int argc, char **argv) {
             }
             return;
         }
-        if (!phone && cancel && didType && pairing.state() == "idle") {
-            app.exit(pairing.devices().isEmpty() ? 0 : 13); return;
+        if (began && cancel && pairing.state() == "idle") {
+            const bool sawExpected = phone && expire ? pairing.message().contains("NL-1104")
+                : didCancel || pairing.message().contains("NL-1117")
+                    || pairing.message().contains("NL-1112");
+            app.exit(sawExpected && pairing.devices().isEmpty() && pairing.verifiedPeer(otherPin).isEmpty()
+                     && pairing.pairingPermissions(otherId) == -1 ? 0 : 13);
+            return;
         }
         if (began && !didCancel && pairing.state() == "idle") {
             std::fprintf(stderr, "%s: %s\n", qPrintable(role), qPrintable(pairing.message()));

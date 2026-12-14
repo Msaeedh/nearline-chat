@@ -7,13 +7,24 @@
 namespace NearlineDeviceAccess {
 
 using Policy = NearlineDeviceSession::Policy;
-constexpr quint32 Permissions = Policy::All & ~quint32(Policy::WakeSetup);
+// This flag is a local storage-owner setting, never a requestable wire capability.
+constexpr quint32 KeepStorageOnDarkDisplay = 4096;
+constexpr quint32 Permissions = (Policy::All & ~quint32(Policy::WakeSetup)) | KeepStorageOnDarkDisplay;
 
-inline QString key(const QByteArray &self, const QByteArray &peer, const QString &id)
+inline bool keepsStorageOnDarkDisplay(int grants) {
+    constexpr auto mask = quint32(Policy::Storage) | KeepStorageOnDarkDisplay;
+    return grants >= 0 && (quint32(grants) & mask) == mask;
+}
+
+
+inline QString key(const QByteArray &self, const QByteArray &peer, const QString &id, const QByteArray &pairScope = {})
 {
     if (self.size() != 32 || peer.size() != 32 || self == peer || id.isEmpty()) return {};
-    return QStringLiteral("trustedDeviceAccess/v1/") + QString::fromLatin1(
+    if (pairScope.isEmpty()) return QStringLiteral("trustedDeviceAccess/v1/") + QString::fromLatin1(
         QCryptographicHash::hash(self + peer + id.toUtf8(), QCryptographicHash::Sha256).toHex());
+    if (pairScope.size() != 32) return {};
+    return QStringLiteral("trustedDeviceAccess/v2/") + QString::fromLatin1(
+        QCryptographicHash::hash(self + peer + pairScope + id.toUtf8(), QCryptographicHash::Sha256).toHex());
 }
 
 inline int configured(QSettings &settings, const QString &key)

@@ -7,8 +7,7 @@
 Nearline’s own code is licensed under [GNU GPL version 3](LICENSE). Third-party
 dependencies keep their original licenses; see [third-party notices](packaging/ThirdPartyNotices.txt).
 
-**Explorer preview:** [v1.6.7 Preview 1](docs/releases/v1.6.7-preview.1.md) is
-an experimental Windows and Android build, not a replacement for the stable release.
+**Windows Explorer integration is experimental.** See the [linked-storage guide](docs/linked-device-storage.md) for setup and limits.
 
 On the same Wi-Fi, Nearline finds other people automatically. Nobody has to host, sign in, or look up an IP address. Host a room from your PC or phone on trusted Wi-Fi or a private VPN. For people on unrelated networks, use an HTTPS relay room. Nearline is a separate project inspired by [ChatRoom](https://github.com/Msaeedh/Sample-projects/tree/master/ChatRoom), which stays separate and unchanged.
 
@@ -40,8 +39,8 @@ The 1.0 release candidate adds a room Invite layout that keeps the complete QR c
 
 ## Downloads and release history
 
-**Preview: [v1.6.8](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.6.8).**
-It updates Device Storage, connected-device management, Room mentions and Private To-do reminders. This preview does not replace stable.
+**Preview: [v1.6.9](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.6.9).**
+Adds optional Android screen-off access for active linked-storage sessions, fixes Back navigation in Settings, and improves pairing and reminder coverage. This preview does not replace stable.
 
 **Latest stable release: v1.5.1.** The Windows ZIP is portable. The Android APK uses debug signing, so a differently signed version may need to be uninstalled before upgrading.
 
@@ -314,8 +313,8 @@ If CMake can’t locate Qt, set `CMAKE_PREFIX_PATH` to the Qt installation for y
 
 ### دانلود و تاریخچهٔ نسخه‌ها
 
-**پیش‌نمایش: [v1.6.8](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.6.8).**
-این نسخه رابط حافظهٔ دستگاه، مدیریت دستگاه‌های متصل، اشاره‌های Room و یادآوری‌های Private To-do را بهبود می‌دهد و جایگزین نسخهٔ پایدار نیست.
+**پیش‌نمایش: [v1.6.9](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.6.9).**
+این نسخه ادامهٔ اختیاری دسترسی به حافظهٔ اندروید با صفحهٔ خاموش را برای اتصال فعال اضافه می‌کند، عملکرد دکمهٔ بازگشت در تنظیمات را اصلاح می‌کند و پوشش تست جفت‌سازی و یادآوری را گسترش می‌دهد. این نسخه جایگزین نسخهٔ پایدار نیست.
 
 **آخرین انتشار پایدار گیت‌هاب: v1.5.1**
 

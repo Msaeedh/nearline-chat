@@ -323,7 +323,7 @@ public final class NearlineActivity extends QtActivity {
     private long ownedLinkedStorage;
 
     /** Only after local consent for this authenticated session; true means queued, not granted. */
-    public static boolean requestDeviceStorage(long id) {
+    public static boolean requestDeviceStorage(long id, boolean keepDarkDisplay) {
         final NearlineActivity foreground = resumed.get();
         final Context context = application;
         if (id <= 0 || context == null) return false;
@@ -338,9 +338,9 @@ public final class NearlineActivity extends QtActivity {
                 if (queuedLinkedStorage != id) return;
                 queuedLinkedStorage = 0;
                 if (granted) {
-                    NearlineLinkedStorage.activateExisting(context, id);
+                    NearlineLinkedStorage.activateExisting(context, id, keepDarkDisplay);
                 } else if (foreground != null && resumed.get() == foreground && !foreground.isDestroyed()
-                        && NearlineLinkedStorage.request(foreground, id)) foreground.ownedLinkedStorage = id;
+                        && NearlineLinkedStorage.request(foreground, id, keepDarkDisplay)) foreground.ownedLinkedStorage = id;
             }
         });
         return true;

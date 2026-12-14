@@ -14,6 +14,7 @@ import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.os.UserManager;
 import android.os.storage.StorageManager;
 import android.os.storage.StorageVolume;
 import android.provider.Settings;
@@ -45,6 +46,7 @@ public final class NearlineLinkedStorage {
     private static int nextCode = FIRST;
     private static long highest, pending, pendingUntil;
     private static int pendingCode;
+    private static boolean pendingKeepDarkDisplay;
     private static Scope active;
 
     private static final class Node {
@@ -66,18 +68,28 @@ public final class NearlineLinkedStorage {
     private static final class Scope {
         final long id;
         final Context context;
+        final boolean keepDarkDisplay;
         volatile long expiry = now() + ACCESS_MS;
         final HashMap<String, Node> handles = new HashMap<>();
-        final BroadcastReceiver screenOff = new BroadcastReceiver() {
+        final BroadcastReceiver displayChange = new BroadcastReceiver() {
             @Override public void onReceive(Context ignored, Intent intent) {
-                if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) revoke(id);
+                final String action = intent.getAction();
+                if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+                    if (!keepDarkDisplay || !stillAvailable(Scope.this)) revoke(id);
+                } else if (Intent.ACTION_SCREEN_ON.equals(action) && !unlocked(context)) {
+                    revoke(id);
+                }
             }
         };
         boolean busy;
         Stream transfer, explorerWrite;
         String explorerWritePath;
         boolean explorerWriteFailed;
-        Scope(long id, Context context) { this.id = id; this.context = context.getApplicationContext(); }
+        Scope(long id, Context context, boolean keepDarkDisplay) {
+            this.id = id;
+            this.context = context.getApplicationContext();
+            this.keepDarkDisplay = keepDarkDisplay;
+        }
     }
 
     private NearlineLinkedStorage() {}
@@ -92,30 +104,45 @@ public final class NearlineLinkedStorage {
     public static boolean systemAllowed() { return granted(); }
 
     /** Starts a previously authorized session using already-granted OS access. */
-    public static boolean activateExisting(Context context, long session) {
+    public static boolean activateExisting(Context context, long session, boolean keepDarkDisplay) {
         if (context == null || Looper.myLooper() != Looper.getMainLooper()) return false;
         synchronized (LOCK) {
             if (active != null || pending != 0 || session <= highest) return false;
             highest = session;
-            return activateLocked(session, context);
+            return activateLocked(session, context, keepDarkDisplay);
         }
     }
 
     private static boolean unlocked(Context context) {
         KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);
         PowerManager power = context.getSystemService(PowerManager.class);
-        return keyguard != null && power != null && power.isInteractive()
-            && !keyguard.isKeyguardLocked() && !keyguard.isDeviceLocked();
+        UserManager user = context.getSystemService(UserManager.class);
+        return keyguard != null && power != null && user != null
+            && NearlineStorageAvailability.mayStart(user.isUserUnlocked(), power.isInteractive(),
+                keyguard.isKeyguardLocked() || keyguard.isDeviceLocked());
     }
 
-    private static boolean activateLocked(long session, Context context) {
+    private static boolean stillAvailable(Scope scope) {
+        KeyguardManager keyguard = scope.context.getSystemService(KeyguardManager.class);
+        PowerManager power = scope.context.getSystemService(PowerManager.class);
+        UserManager user = scope.context.getSystemService(UserManager.class);
+        if (keyguard == null || power == null || user == null) return false;
+        final boolean interactive = power.isInteractive();
+        return NearlineStorageAvailability.mayContinue(user.isUserUnlocked(), interactive,
+            interactive && (keyguard.isKeyguardLocked() || keyguard.isDeviceLocked()),
+            scope.keepDarkDisplay, !interactive && scope.keepDarkDisplay
+                && NearlineDeliveryService.hasVisibleForegroundNotice(scope.context));
+    }
+
+    private static boolean activateLocked(long session, Context context, boolean keepDarkDisplay) {
         if (active != null || !granted() || !unlocked(context)) return false;
         try {
-            Scope scope = new Scope(session, context);
+            Scope scope = new Scope(session, context, keepDarkDisplay);
             IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+            filter.addAction(Intent.ACTION_SCREEN_ON);
             if (Build.VERSION.SDK_INT >= 33)
-                scope.context.registerReceiver(scope.screenOff, filter, Context.RECEIVER_NOT_EXPORTED);
-            else scope.context.registerReceiver(scope.screenOff, filter);
+                scope.context.registerReceiver(scope.displayChange, filter, Context.RECEIVER_NOT_EXPORTED);
+            else scope.context.registerReceiver(scope.displayChange, filter);
             active = scope;
             Handler main = new Handler(Looper.getMainLooper());
             main.postDelayed(new Runnable() {
@@ -136,7 +163,7 @@ public final class NearlineLinkedStorage {
     }
 
     /** Called on the Android UI thread only after the owner has approved the peer's request. */
-    public static boolean request(Activity activity, long session) {
+    public static boolean request(Activity activity, long session, boolean keepDarkDisplay) {
         if (!supported() || Looper.myLooper() != Looper.getMainLooper() || !activity.hasWindowFocus()
                 || activity.isFinishing() || !unlocked(activity)) return false;
         final int code;
@@ -144,10 +171,11 @@ public final class NearlineLinkedStorage {
             if (pending != 0 && now() >= pendingUntil) pending = 0;
             if (active != null || pending != 0 || session <= highest) return false;
             highest = session;
-            if (granted()) return activateLocked(session, activity);
+            if (granted()) return activateLocked(session, activity, keepDarkDisplay);
             if (nextCode > LAST) return false;
             pending = session;
             pendingUntil = now() + APPROVAL_MS;
+            pendingKeepDarkDisplay = keepDarkDisplay;
             pendingCode = code = nextCode++;
         }
         try {
@@ -174,7 +202,9 @@ public final class NearlineLinkedStorage {
             if (pending == 0 || pendingCode != code) return true;
             final long session = pending;
             pending = 0;
-            if (now() < pendingUntil) activateLocked(session, activity);
+            final boolean keepDarkDisplay = pendingKeepDarkDisplay;
+            pendingKeepDarkDisplay = false;
+            if (now() < pendingUntil) activateLocked(session, activity, keepDarkDisplay);
         }
         return true;
     }
@@ -190,7 +220,7 @@ public final class NearlineLinkedStorage {
             scope = active;
         }
         if (scope == null || scope.id != session) return 0;
-        if (!granted() || !unlocked(scope.context) || now() >= scope.expiry) { revoke(session); return 0; }
+        if (!granted() || !stillAvailable(scope) || now() >= scope.expiry) { revoke(session); return 0; }
         synchronized (LOCK) { return active == scope ? 2 : 0; }
     }
 
@@ -209,7 +239,7 @@ public final class NearlineLinkedStorage {
             scope.explorerWrite = null;
             scope.explorerWritePath = null;
         }
-        try { scope.context.unregisterReceiver(scope.screenOff); } catch (RuntimeException ignored) {}
+        try { scope.context.unregisterReceiver(scope.displayChange); } catch (RuntimeException ignored) {}
         if (stream != null || explorerWrite != null) new Thread(() -> {
             if (stream != null) abortStream(stream);
             if (explorerWrite != null) abortStream(explorerWrite);

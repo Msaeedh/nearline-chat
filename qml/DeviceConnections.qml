@@ -59,6 +59,7 @@ Item {
         { bit: 8, title: qsTr("Listen to playback audio") },
         { bit: 16, title: qsTr("Lock this device") },
         { bit: 32, title: qsTr("Read and change local files") },
+        { bit: 4096, title: qsTr("Keep this device’s file access when the phone screen is off"), shown: android, requires: 32 },
         { bit: 64, title: qsTr("Use this PC with a phone touchpad and keyboard"), shown: pc },
         { bit: 512, title: qsTr("View an existing extended display"), shown: pc },
         // Unlike the legacy default grants, remote shutdown is always opt-in.
@@ -647,6 +648,7 @@ Item {
                                     else {
                                         devicePanel.accessDraft &= ~modelData.bit
                                         if (modelData.bit === 1) devicePanel.accessDraft &= ~2
+                                        if (modelData.bit === 32) devicePanel.accessDraft &= ~4096
                                     }
                                 }
                             }
@@ -703,6 +705,11 @@ Item {
                             visible: devicePanel.android
                             text: devicePanel.bridge.androidLockAllowed ? qsTr("Disable Android lock permission") : qsTr("Enable Android lock permission")
                             onClicked: devicePanel.bridge.setAndroidLockPermission(!devicePanel.bridge.androidLockAllowed)
+                        }
+                        Muted {
+                            Layout.fillWidth: true
+                            visible: devicePanel.android && !!(devicePanel.accessDraft & 4096)
+                            text: qsTr("An already-open session can still read and change shared files while the screen is off, even if Android locks. Start while unlocked. Requires Background delivery and its notification. To end access, stop the session or turn the screen on to the lock screen.")
                         }
                         Muted { Layout.fillWidth: true; visible: text.length > 0; text: devicePanel.accessError }
                         Primary {

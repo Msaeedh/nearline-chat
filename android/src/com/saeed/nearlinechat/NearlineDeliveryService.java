@@ -50,6 +50,13 @@ public final class NearlineDeliveryService extends Service {
         }
     }
 
+    static boolean hasVisibleForegroundNotice(Context context) {
+        if (state() != 2 || !NearlineNotifications.canNotify(context)) return false;
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        NotificationChannel channel = manager == null ? null : manager.getNotificationChannel(CHANNEL);
+        return channel != null && channel.getImportance() != NotificationManager.IMPORTANCE_NONE;
+    }
+
     static boolean start(Context activity) {
         synchronized (LOCK) {
             if (requested != 0) return true;
@@ -146,7 +153,7 @@ public final class NearlineDeliveryService extends Service {
         Notification.Builder builder = new Notification.Builder(this, CHANNEL)
             .setSmallIcon(icon)
             .setContentTitle("Nearline background delivery is on")
-            .setContentText("Listening for messages and room calls.")
+            .setContentText("Messages, calls and allowed linked-device activity.")
             .setContentIntent(open)
             .addAction(new Notification.Action.Builder(null, "Stop delivery", stopAction).build())
             .setCategory(Notification.CATEGORY_SERVICE)
