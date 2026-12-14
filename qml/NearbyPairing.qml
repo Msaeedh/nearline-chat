@@ -15,14 +15,29 @@ Item {
     signal chatRequested(string peerId)
     property var candidates: bridge.candidates || []
     property var devices: bridge.devices || []
-    property var chatPeerIds: []
+    readonly property var activeDevices: devices.filter(rowOnline)
+    readonly property var inactiveDevices: devices.filter(row => !rowOnline(row))
     readonly property string phase: bridge.state || "idle"
     readonly property var challengePhases: ["connecting", "enterCode", "showCode", "confirmPhone",
         "waitingForPhone", "waitingForPc"]
     readonly property bool busy: challengePhases.indexOf(phase) !== -1
     readonly property bool ready: phase === "ready"
     property bool phone: Qt.platform.os === "android"
+    readonly property bool opened: panel.visible || history.visible || forgetConfirm.visible
+                                    || unpair.visible || deviceConfirm.visible || challenge.visible
+    function back() {
+        if (challenge.visible) bridge.cancel()
+        else if (forgetConfirm.visible) forgetConfirm.close()
+        else if (unpair.visible) unpair.close()
+        else if (deviceConfirm.visible) deviceConfirm.close()
+        else if (history.visible) history.close()
+        else panel.close()
+    }
     function open() { panel.open() }
+    function openHistory() { history.open() }
+    function forgetInactive(id) {
+        if (inactiveDevices.some(row => rowId(row) === id)) bridge.forget(id)
+    }
     function close() { panel.close() }
     function rowId(row) { return String(row.id || row.peerId || row.device_id || "") }
     function rowName(row) { return row.device_label || row.name || row.device_name || qsTr("Nearby device") }
@@ -41,9 +56,10 @@ Item {
             return String(point >= 0x06f0 ? point - 0x06f0 : point - 0x0660)
         })
     }
+    property int permissionDraft: 0
     function submit(code) {
         const digits = asciiCode(code)
-        if (/^[0-9]{6}$/.test(digits)) bridge.confirm(digits)
+        if (/^[0-9]{6}$/.test(digits)) bridge.confirm(digits, permissionDraft)
     }
 
     component Copy: Label {
@@ -122,12 +138,12 @@ Item {
                     Heading { Layout.fillWidth: true; text: qsTr("Me") }
                     Muted {
                         Layout.fillWidth: true
-                        visible: !root.devices.length
-                        text: qsTr("No paired devices yet.")
+                        visible: !root.activeDevices.length
+                        text: qsTr("No paired devices nearby.")
                     }
 
                     Repeater {
-                        model: root.devices
+                        model: root.activeDevices
                         delegate: Rectangle {
                             id: own
                             required property var modelData
@@ -140,46 +156,27 @@ Item {
                                 id: ownContent
                                 anchors.fill: parent
                                 anchors.margins: 10
-                                Copy {
+                                Action {
+                                    objectName: "pairedDeviceTools_" + root.rowId(own.modelData)
                                     Layout.fillWidth: true
                                     text: root.rowName(own.modelData)
-                                    font.bold: true
-                                }
-                                Muted {
-                                    Layout.fillWidth: true
-                                    text: root.rowOnline(own.modelData)
-                                        ? qsTr("Paired · Nearby")
-                                        : qsTr("Paired · Not nearby")
-                                }
-                                Flow {
-                                    Layout.fillWidth: true
-                                    spacing: 5
-                                    Action {
-                                        objectName: "pairedDeviceTools_" + root.rowId(own.modelData)
-                                        text: qsTr("Device Tools")
-                                        enabled: !root.busy && root.rowId(own.modelData).length > 0
-                                        onClicked: {
-                                            panel.close()
-                                            root.controlsRequested(root.rowId(own.modelData))
-                                        }
+                                    Accessible.description: qsTr("Open Device Tools")
+                                    enabled: !root.busy
+                                    onClicked: {
+                                        panel.close()
+                                        root.controlsRequested(root.rowId(own.modelData))
                                     }
-                                    Action {
-                                        text: qsTr("Chat or send files")
-                                        enabled: !root.busy && (root.rowOnline(own.modelData)
-                                                                 || root.chatPeerIds.includes(root.rowId(own.modelData)))
-                                        onClicked: {
-                                            panel.close()
-                                            root.chatRequested(root.rowId(own.modelData))
-                                        }
-                                    }
-                                    Action {
-                                        text: qsTr("Unpair")
-                                        enabled: !root.busy
-                                        onClicked: {
-                                            unpair.peerId = root.rowId(own.modelData)
-                                            unpair.peerName = root.rowName(own.modelData)
-                                            unpair.open()
-                                        }
+                                }
+                                Action {
+                                    Layout.alignment: Qt.AlignRight
+                                    text: qsTr("Unpair")
+                                    ink: root.app.ink.hslLightness > 0.5 ? "#ffaaa5" : "#953835"
+                                    stroke: ink
+                                    enabled: !root.busy
+                                    onClicked: {
+                                        unpair.peerId = root.rowId(own.modelData)
+                                        unpair.peerName = root.rowName(own.modelData)
+                                        unpair.open()
                                     }
                                 }
                             }
@@ -285,6 +282,88 @@ Item {
     }
 
     Popup {
+        id: history
+        objectName: "connectedDeviceHistory"
+        parent: Overlay.overlay
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(500, root.app.width - 18)
+        height: Math.min(500, root.app.height - 18)
+        modal: true
+        focus: true
+        padding: 12
+        background: Rectangle { radius: 12; color: root.app.sidebar; border.color: root.app.divider }
+        contentItem: ColumnLayout {
+            RowLayout {
+                Layout.fillWidth: true
+                Heading { Layout.fillWidth: true; text: qsTr("Connected Devices") }
+                Action { text: qsTr("Back"); onClicked: history.close() }
+            }
+            Muted { Layout.fillWidth: true; text: qsTr("Saved pairings. Only devices that are not nearby can be forgotten here.") }
+            ListView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                model: root.devices
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                delegate: RowLayout {
+                    id: saved
+                    required property var modelData
+                    width: ListView.view.width
+                    Copy {
+                        Layout.fillWidth: true
+                        text: root.rowName(saved.modelData) + " · " +
+                              (root.rowOnline(saved.modelData) ? qsTr("Nearby") : qsTr("Not nearby"))
+                    }
+                    Action {
+                        text: qsTr("Forget")
+                        enabled: !root.rowOnline(saved.modelData)
+                        onClicked: {
+                            forgetConfirm.ids = [root.rowId(saved.modelData)]
+                            forgetConfirm.open()
+                        }
+                    }
+                }
+            }
+            Action {
+                Layout.alignment: Qt.AlignRight
+                text: qsTr("Forget all inactive devices")
+                enabled: root.inactiveDevices.length > 0
+                onClicked: {
+                    forgetConfirm.ids = root.inactiveDevices.map(root.rowId)
+                    forgetConfirm.open()
+                }
+            }
+        }
+    }
+
+    Popup {
+        id: forgetConfirm
+        property var ids: []
+        parent: Overlay.overlay
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(420, root.app.width - 18)
+        modal: true
+        focus: true
+        padding: 12
+        background: Rectangle { radius: 12; color: root.app.sidebar; border.color: root.app.divider }
+        contentItem: ColumnLayout {
+            Heading { Layout.fillWidth: true; text: qsTr("Forget saved pairings?") }
+            Muted { Layout.fillWidth: true; text: qsTr("Any device that becomes nearby again before confirmation will be kept.") }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Action { text: qsTr("Cancel"); onClicked: forgetConfirm.close() }
+                Action {
+                    text: qsTr("Forget")
+                    onClicked: {
+                        for (const id of forgetConfirm.ids) root.forgetInactive(id)
+                        forgetConfirm.close()
+                    }
+                }
+            }
+        }
+    }
+
+    Popup {
         id: unpair
         property string peerId: ""
         property string peerName: ""
@@ -336,7 +415,7 @@ Item {
         onOpened: {
             if (root.phase === "enterCode") enteredCode.forceActiveFocus()
         }
-        onClosed: enteredCode.clear()
+        onClosed: { enteredCode.clear(); root.permissionDraft = 0 }
         background: Rectangle {
             radius: 12
             color: root.app.sidebar
@@ -383,11 +462,43 @@ Item {
                 color: root.app.ink
                 placeholderTextColor: root.app.hint
                 Accessible.name: placeholderText
-                onAccepted: root.submit(text)
                 background: Rectangle {
                     radius: 8
                     color: root.app.raised
                     border.color: enteredCode.activeFocus ? root.app.accent : root.app.divider
+                }
+            }
+            Muted {
+                Layout.fillWidth: true
+                visible: root.phase === "enterCode" || root.phase === "confirmPhone"
+                text: qsTr("Choose what the other device can do on this device. Leaving every option off still allows chat. Other tools can be configured later.")
+            }
+            Flow {
+                Layout.fillWidth: true
+                visible: root.phase === "enterCode" || root.phase === "confirmPhone"
+                spacing: 4
+                Repeater {
+                    model: [
+                        { bit: 1, title: qsTr("View screen") },
+                        { bit: 2, title: qsTr("Control device") },
+                        { bit: 16, title: qsTr("Lock device") },
+                        { bit: 32, title: qsTr("Read and change files") }
+                    ].concat(root.phone ? [] : [
+                        { bit: 4, title: qsTr("Sync text clipboard") },
+                        { bit: 64, title: qsTr("Phone touchpad and keyboard") }
+                    ])
+                    delegate: CheckBox {
+                        required property var modelData
+                        text: modelData.title
+                        palette.windowText: root.app.ink
+                        palette.highlight: root.app.accent
+                        enabled: modelData.bit !== 2 || !!(root.permissionDraft & 1)
+                        checked: !!(root.permissionDraft & modelData.bit)
+                        onToggled: {
+                            if (checked) root.permissionDraft |= modelData.bit
+                            else root.permissionDraft &= ~(modelData.bit === 1 ? 3 : modelData.bit)
+                        }
+                    }
                 }
             }
             RowLayout {
@@ -401,15 +512,15 @@ Item {
                 Action {
                     objectName: "confirmNearbyPairing"
                     visible: root.phase === "enterCode"
-                    text: qsTr("Pair")
+                    text: qsTr("Save permissions and pair")
                     enabled: enteredCode.text.length === 6 && enteredCode.acceptableInput
                     onClicked: root.submit(enteredCode.text)
                 }
                 Action {
                     objectName: "approveNearbyPairingOnPhone"
                     visible: root.phase === "confirmPhone"
-                    text: qsTr("Approve")
-                    onClicked: root.bridge.approvePhone()
+                    text: qsTr("Save permissions and approve")
+                    onClicked: root.bridge.approvePhone(root.permissionDraft)
                 }
             }
         }

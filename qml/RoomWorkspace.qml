@@ -24,6 +24,8 @@ Item {
     property bool sidebarRoomDirectory: false
     readonly property alias directoryHeader: workspaceHeader
     function openMentions() { roomMentions.open() }
+    function closeMentions() { roomMentions.close() }
+    readonly property bool mentionsOpen: roomMentions.opened
     property bool showingPeople: false
     property bool selectingPeopleChats: false
     property var selectedPeopleChats: []
@@ -164,7 +166,11 @@ Item {
         app: view.app
         mode: "mentions"
         rows: view.hub.mentions
-        onChosen: row => view.showMention(row)
+        onMentionsSeen: (roomId, ids) => view.hub.markMentionsSeen(roomId, ids)
+        onChosen: row => {
+            view.hub.markMentionsSeen(row.roomId, [row.messageId])
+            view.showMention(row)
+        }
     }
     function discardRoomFiles() {
         fileDraftRoom = ""
@@ -483,10 +489,14 @@ Item {
             }
         }
 
-        Pill {
+        Button {
+            id: compactMentionsLink
             visible: !view.inRoom && !view.sidebarRoomDirectory
             objectName: "roomDirectoryMentionsButton"
-            text: view.hub.mentions.length ? qsTr("Mentions (%1)").arg(view.hub.mentions.length) : qsTr("Mentions")
+            text: view.hub.unreadMentions === 1 ? qsTr("1 mention") : qsTr("%1 mentions").arg(view.hub.unreadMentions)
+            implicitHeight: 40
+            background: Rectangle { radius: 5; color: "transparent"; border.color: compactMentionsLink.visualFocus ? view.app.accent : "transparent" }
+            contentItem: Label { text: compactMentionsLink.text; color: view.app.accent; font.underline: true; verticalAlignment: Text.AlignVCenter }
             onClicked: roomMentions.open()
         }
 
@@ -1335,11 +1345,6 @@ Item {
                     text: qsTr("Search chat")
                     Layout.fillWidth: true
                     onClicked: { options.close(); view.showingPeople = false; roomSearch.open() }
-                }
-                Pill {
-                    text: qsTr("Mentions")
-                    Layout.fillWidth: true
-                    onClicked: { options.close(); roomMentions.open() }
                 }
                 Pill {
                     text: qsTr("Pinned messages")

@@ -1,3 +1,4 @@
+#include "trusteddeviceaccess.h"
 #include "localpairing.h"
 #include "peerhub.h"
 
@@ -134,7 +135,7 @@ void LocalPairing::setRoutes(const QVariantList &routes) {
 QString LocalPairing::verifiedPeer(const QByteArray &pin) const {
     if (pin.size() != 32) return {};
     for (auto it = pairs_.cbegin(); it != pairs_.cend(); ++it)
-        if (it->pin == pin) return it.key();
+        if (!it->pending && it->pin == pin) return it.key();
     return {};
 }
 
@@ -160,6 +161,7 @@ QVariantList LocalPairing::devices() const {
     ids.sort();
     for (const auto &id : ids) {
         const auto &pair = pairs_[id];
+        if (pair.pending) continue;
         rows.push_back(QVariantMap{{"device_id", id}, {"device_name", pair.name},
             {"device_type", pair.type}, {"fingerprint", pair.pin}, {"device_suffix", pair.suffix},
             {"device_label", label(pair.name, pair.type, pair.suffix)}});
@@ -348,12 +350,12 @@ bool LocalPairing::consume(const QJsonObject &msg) {
         } else transition(Phase::Enter, "enterCode", tr("Enter the six-digit code shown on the phone."));
         return true;
     }
-    if (phase_ == Phase::Show && op == "pc-confirmed" && msg.size() == 1) {
+    if (phase_ == Phase::Show && op == "pc-permissions-saved" && msg.size() == 1) {
         transition(Phase::PhoneApprove, "confirmPhone",
                    tr("Approve only if you entered this code yourself and the PC says it matched."));
         return true;
     }
-    if (phase_ == Phase::Done && !incoming_ && op == "phone-approved" && msg.size() == 1) {
+    if (phase_ == Phase::Done && !incoming_ && op == "phone-permissions-saved" && msg.size() == 1) {
         if (!remember()) { clear(error(1127, tr("Could not save this device on the PC."))); return true; }
         if (!send({{"op", "pc-saved"}})) { clear(error(1128, tr("Could not confirm the save to the phone."))); return true; }
         transition(Phase::Receipt, "waitingForPhone", tr("Waiting for the phone to save the pairing…"));
@@ -372,22 +374,25 @@ bool LocalPairing::consume(const QJsonObject &msg) {
     return false;
 }
 
-bool LocalPairing::confirm(const QString &input) {
-    if (phase_ != Phase::Enter) return false;
+bool LocalPairing::confirm(const QString &input, int permissions) {
+    if (phase_ != Phase::Enter || permissions < 0 || (quint32(permissions) & ~NearlineDeviceAccess::Permissions)) return false;
     if (input != expectedCode_) {
         if (++attempts_ >= 3) clear(error(1122, tr("Too many incorrect codes. Start a new request.")));
         else { message_ = error(1123, tr("That code did not match. Check the phone.")); emit changed(); }
         return false;
     }
+    pendingPermissions_ = permissions;
     expectedCode_.clear();
-    if (!send({{"op", "pc-confirmed"}})) { clear(error(1124, tr("Could not confirm pairing on the phone."))); return false; }
+    if (!send({{"op", "pc-permissions-saved"}})) { clear(error(1124, tr("Could not confirm pairing on the phone."))); return false; }
     transition(Phase::Done, "waitingForPhone", tr("The code matched. Approve on the phone to finish."));
     return true;
 }
 
-bool LocalPairing::approvePhone() {
-    if (phase_ != Phase::PhoneApprove || !incoming_) return false;
-    if (!send({{"op", "phone-approved"}})) { clear(error(1125, tr("Could not confirm pairing on the PC."))); return false; }
+bool LocalPairing::approvePhone(int permissions) {
+    if (phase_ != Phase::PhoneApprove || !incoming_ || permissions < 0
+            || (quint32(permissions) & ~NearlineDeviceAccess::Permissions)) return false;
+    pendingPermissions_ = permissions;
+    if (!send({{"op", "phone-permissions-saved"}})) { clear(error(1125, tr("Could not confirm pairing on the PC."))); return false; }
     visibleCode_.clear();
     transition(Phase::Done, "waitingForPc", tr("Finishing pairing…"));
     return true;
@@ -405,6 +410,18 @@ void LocalPairing::transition(Phase phase, const QString &state, const QString &
 }
 
 void LocalPairing::clear(const QString &message, bool paired, bool graceful) {
+    auto resultMessage = message;
+    if (paired && savedDuringHandshake_) {
+        auto next = pairs_;
+        next[peerId_].pending = false;
+        if (persist(next)) {
+            pairs_ = next;
+            emit candidatesChanged();
+        } else {
+            paired = false;
+            resultMessage = error(incoming_ ? 1129 : 1127, tr("Could not finalize the saved pairing."));
+        }
+    }
     if (socket_) {
         auto *socket = socket_.data();
         socket_.clear();
@@ -419,10 +436,20 @@ void LocalPairing::clear(const QString &message, bool paired, bool graceful) {
             }
         } else { socket->abort(); socket->deleteLater(); }
     }
+    if (!paired && savedDuringHandshake_) {
+        pairs_.remove(peerId_);
+        if (!persist(pairs_)) {
+            // Do not continue granting access in this process after failed rollback.
+            qWarning("Could not roll back an interrupted local pairing on disk");
+        }
+        emit candidatesChanged();
+    }
+    savedDuringHandshake_ = false;
+    pendingPermissions_ = -1;
     const auto completedId = paired ? peerId_ : QString{};
     phase_ = Phase::Idle;
     state_ = paired ? QStringLiteral("paired") : QStringLiteral("idle");
-    message_ = message;
+    message_ = resultMessage;
     visibleCode_.clear();
     expectedCode_.clear();
     peerName_.clear(); peerId_.clear(); peerPin_.clear(); ownPin_.clear();
@@ -434,14 +461,19 @@ void LocalPairing::clear(const QString &message, bool paired, bool graceful) {
 }
 
 bool LocalPairing::remember() {
-    if (!validId(peerId_) || peerId_ == selfId_ || peerPin_.size() != 32
+    if (pendingPermissions_ < 0 || !validId(peerId_) || peerId_ == selfId_ || peerPin_.size() != 32
             || pairs_.contains(peerId_) || !verifiedPeer(peerPin_).isEmpty() || pairs_.size() >= pairLimit) return false;
     auto next = pairs_;
-    next.insert(peerId_, {peerName_, incoming_ ? QStringLiteral("pc") : QStringLiteral("phone"), peerPin_, freeSuffix(peerId_, pairs_)});
+    next.insert(peerId_, {peerName_, incoming_ ? QStringLiteral("pc") : QStringLiteral("phone"), peerPin_, freeSuffix(peerId_, pairs_), pendingPermissions_, true});
     if (!persist(next)) return false;
     pairs_ = next;
-    emit candidatesChanged();
+    savedDuringHandshake_ = true;
     return true;
+}
+
+int LocalPairing::pairingPermissions(const QString &id) const {
+    const auto it = pairs_.constFind(id);
+    return it == pairs_.cend() || it->pending ? -1 : it->permissions;
 }
 
 bool LocalPairing::forget(const QString &id) {
@@ -471,7 +503,7 @@ bool LocalPairing::persist(const QHash<QString, Pair> &rows) const {
     QJsonArray list;
     for (auto it = rows.cbegin(); it != rows.cend(); ++it)
         list.append(QJsonObject{{"id", it.key()}, {"name", it->name}, {"type", it->type},
-                                 {"pin", QString::fromLatin1(it->pin.toHex())}, {"suffix", it->suffix}});
+                                 {"pin", QString::fromLatin1(it->pin.toHex())}, {"suffix", it->suffix}, {"permissions", it->permissions}, {"pending", it->pending}});
     const auto bytes = QJsonDocument(QJsonObject{{"self", selfId_}, {"pin", QString::fromLatin1(pin.toHex())},
                                                    {"devices", list}}).toJson(QJsonDocument::Compact);
     QSaveFile file(path);
@@ -488,6 +520,7 @@ void LocalPairing::load() {
     if (root.value("self").toString() != selfId_ || pin.isEmpty() || pin != NearlineSecurity::deviceFingerprint()) return;
     for (const auto &v : root.value("devices").toArray()) {
         const auto o = v.toObject();
+        if (o.value("pending").toBool()) continue;
         const auto id = o.value("id").toString();
         const auto name = o.value("name").toString();
         const auto type = normalizedType(o.value("type").toString());
@@ -499,7 +532,9 @@ void LocalPairing::load() {
         bool duplicate = false;
         for (const auto &row : pairs_) if (row.suffix == suffix) { duplicate = true; break; }
         if (duplicate || !digits.match(suffix).hasMatch()) suffix = freeSuffix(id, pairs_);
-        pairs_.insert(id, {name, type, peerPin, suffix});
+        auto permissions = o.value("permissions").toInt(-1);
+        if (permissions < 0 || (quint32(permissions) & ~NearlineDeviceAccess::Permissions)) permissions = -1;
+        pairs_.insert(id, {name, type, peerPin, suffix, permissions});
         if (pairs_.size() >= pairLimit) break;
     }
 }

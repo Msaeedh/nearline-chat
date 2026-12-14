@@ -75,7 +75,7 @@ Popup {
             Layout.fillWidth: true
             Label {
                 Layout.fillWidth: true
-                text: qsTr("Device Schedules")
+                text: qsTr("Scheduled device actions")
                 color: sheet.app.ink
                 font.pixelSize: 20
                 font.bold: true

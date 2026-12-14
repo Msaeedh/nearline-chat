@@ -5,10 +5,12 @@
 #include "taskstore.h"
 
 #include <QHostAddress>
+#include <QDateTime>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkInterface>
 #include <QSslSocket>
+#include <algorithm>
 
 namespace {
 constexpr int frameLimit = 64 * 1024;
@@ -74,8 +76,20 @@ LocalTaskSync::LocalTaskSync(TaskStore *store, LocalPairing *pairing, QObject *p
         }
     });
     connect(pairing_, &LocalPairing::changed, this, [this] {
+        for (auto it = acks_.begin(); it != acks_.end();) {
+            const auto devices = pairing_->devices();
+            const bool paired = std::any_of(devices.cbegin(), devices.cend(), [&](const auto &row) {
+                return row.toMap().value("device_id").toString() == it.key();
+            });
+            if (!paired) it = acks_.erase(it);
+            else ++it;
+        }
+        emit deviceStatusesChanged();
         if (socket_ && phase_ != Phase::Tls && !authorized()) stop();
         if (enabled_ && (pairing_->devices().isEmpty() || !server_.isListening())) tick();
+    });
+    connect(store_, &TaskStore::changed, this, [this] {
+        emit deviceStatusesChanged();
     });
     tick_.setInterval(2600);
     connect(&tick_, &QTimer::timeout, this, &LocalTaskSync::tick);
@@ -89,6 +103,7 @@ LocalTaskSync::~LocalTaskSync() {
 void LocalTaskSync::setEnabled(bool enabled) {
     if (enabled_ == enabled) return;
     enabled_ = enabled;
+    emit deviceStatusesChanged();
     if (!enabled) {
         tick_.stop();
         stop();
@@ -103,11 +118,40 @@ void LocalTaskSync::setEnabled(bool enabled) {
 }
 
 void LocalTaskSync::setRoutes(const QVariantList &routes) {
-    routes_ = routes.mid(0, 256);
+    const auto next = routes.mid(0, 256);
+    if (routes_ == next) return;
+    routes_ = next;
+    emit deviceStatusesChanged();
+    if (enabled_ && !socket_) QTimer::singleShot(0, this, &LocalTaskSync::tick);
+}
+
+QVariantList LocalTaskSync::deviceStatuses() const {
+    QVariantList rows;
+    const auto now = QDateTime::currentMSecsSinceEpoch();
+    const auto localDigest = store_->nearbyDigest(true);
+    for (const auto &device : pairing_->devices()) {
+        const auto row = device.toMap();
+        const auto id = row.value("device_id").toString();
+        const auto ack = acks_.value(id);
+        const auto pin = row.value("fingerprint").toByteArray();
+        const bool current = ack.at && now >= ack.at && now - ack.at <= 20000;
+        const bool reachable = enabled_ && std::any_of(routes_.cbegin(), routes_.cend(), [&](const auto &route) {
+            return route.toMap().value("fingerprint").toByteArray() == pin;
+        });
+        QString status = QStringLiteral("unknown");
+        if (!reachable || (current && ack.reminders && ack.digest != localDigest))
+            status = QStringLiteral("pending");
+        else if (current && ack.notifications == 1) status = QStringLiteral("off");
+        else if (current && ack.reminders && ack.digest == localDigest && ack.notifications == 2)
+            status = QStringLiteral("ready");
+        rows.append(QVariantMap{{"name", row.value("device_label")}, {"status", status}});
+    }
+    return rows;
 }
 
 void LocalTaskSync::tick() {
     if (!enabled_) return;
+    emit deviceStatusesChanged();
     if (pairing_->devices().isEmpty()) {
         stop();
         if (server_.isListening()) {
@@ -139,6 +183,7 @@ void LocalTaskSync::tick() {
         routeIndex_ = (index + 1) % count;
         expectedPin_ = pin;
         reminders_ = route.value("reminders").toBool();
+        notificationProtocol_ = reminders_ && route.value("taskStatus").toBool();
         attach(socket, true);
         socket->connectToHostEncrypted(address.toString(), quint16(port));
         return;
@@ -177,6 +222,7 @@ void LocalTaskSync::encrypted() {
     if (outgoing_) {
         QJsonObject greeting{{"op", "hello"}, {"digest", QString::fromLatin1(store_->nearbyDigest(reminders_).toHex())}};
         if (reminders_) greeting.insert("reminders", true);
+        if (notificationProtocol_) greeting.insert("notifications", notificationState_);
         if (!write(greeting)) { stop(); return; }
     }
     read();
@@ -216,21 +262,28 @@ void LocalTaskSync::record(const QJsonObject &object) {
     if (phase_ == Phase::Hello) {
         const auto peerDigest = digest(object.value("digest"));
         const bool remoteReminder = object.value("reminders") == QJsonValue(true);
-        if (object.size() != (remoteReminder ? 3 : 2) || (!remoteReminder && object.contains("reminders"))
+        const bool hasStatus = object.contains("notifications");
+        const int remoteNotifications = object.value("notifications").toInt(-1);
+        if ((hasStatus && (!remoteReminder || remoteNotifications < 0 || remoteNotifications > 2))
+            || object.size() != (remoteReminder ? 3 : 2) + int(hasStatus) || (!remoteReminder && object.contains("reminders"))
             || op != (outgoing_ ? "hello-reply" : "hello") || peerDigest.size() != 32
-            || (outgoing_ && remoteReminder != reminders_)) { stop(); return; }
+            || (outgoing_ && (remoteReminder != reminders_ || hasStatus != notificationProtocol_))) { stop(); return; }
         reminders_ = remoteReminder;
         const auto localDigest = store_->nearbyDigest(reminders_);
         const bool same = peerDigest == localDigest;
+        acks_[peerId_] = {peerDigest, QDateTime::currentMSecsSinceEpoch(),
+                         hasStatus ? remoteNotifications : 0, remoteReminder};
+        emit deviceStatusesChanged();
         if (!outgoing_) {
             QJsonObject greeting{{"op", "hello-reply"}, {"digest", QString::fromLatin1(localDigest.toHex())}};
             if (reminders_) greeting.insert("reminders", true);
+            if (hasStatus) greeting.insert("notifications", notificationState_);
             if (!write(greeting)) { stop(); return; }
         }
         phase_ = same ? Phase::Finished : Phase::Push;
-        if (same) {
+        if (same && outgoing_) {
             socket_->disconnectFromHost();
-        } else if (outgoing_) sendPush();
+        } else if (!same && outgoing_) sendPush();
         return;
     }
     if (phase_ == Phase::Push) {
@@ -297,7 +350,7 @@ void LocalTaskSync::stop() {
         socket->deleteLater();
     }
     phase_ = Phase::Idle;
-    outgoing_ = pushEnded_ = reminders_ = false;
+    outgoing_ = pushEnded_ = reminders_ = notificationProtocol_ = false;
     pages_ = 0;
     expectedPin_.clear();
     ownPin_.clear();

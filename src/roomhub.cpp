@@ -82,18 +82,44 @@ QVariantList RoomHub::mentions() const {
         if (!room.verified || room.client->state() == QStringLiteral("rejected")) continue;
         for (const auto &entry : room.client->roomMessages()) {
             const auto row = entry.toMap();
-            if (row.value("outgoing").toBool() || row.value("kind").toString() != QStringLiteral("room-text")
+            if (MessageViewFlags::hidden(row) || row.value("outgoing").toBool()
+                || row.value("kind").toString() != QStringLiteral("room-text")
                 || !mentionsName(row.value("text").toString(), room.client->displayName())) continue;
             result.append(QVariantMap{{"roomId", room.id}, {"messageId", row.value("messageId")},
                 {"roomName", room.lastTitle.isEmpty() ? room.name : room.lastTitle},
                 {"sender", row.value("senderName")}, {"text", row.value("text")},
-                {"receivedAt", row.value("receivedAt")}});
+                {"receivedAt", row.value("receivedAt")}, {"unread", row.value("homeUnread")}});
         }
     }
     std::stable_sort(result.begin(), result.end(), [](const auto &a, const auto &b) {
         return a.toMap().value("receivedAt").toLongLong() > b.toMap().value("receivedAt").toLongLong();
     });
     return result;
+}
+
+int RoomHub::unreadMentions() const {
+    int count = 0;
+    for (const auto &entry : mentions()) if (entry.toMap().value("unread").toBool()) ++count;
+    return count;
+}
+
+bool RoomHub::markMentionsSeen(const QString &roomId, const QStringList &messageIds) {
+    if (messageIds.isEmpty()) return true;
+    const QSet<QString> selected(messageIds.cbegin(), messageIds.cend());
+    for (const auto &room : rooms_) {
+        if (!room.verified || room.id != roomId || room.client->state() == QStringLiteral("rejected")) continue;
+        QStringList matched;
+        for (const auto &entry : room.client->roomMessages()) {
+            const auto row = entry.toMap();
+            const auto id = row.value("messageId").toString();
+            if (selected.contains(id) && row.value("homeUnread").toBool() && !MessageViewFlags::hidden(row)
+                && !row.value("outgoing").toBool() && row.value("kind").toString() == QStringLiteral("room-text")
+                && mentionsName(row.value("text").toString(), room.client->displayName()))
+                matched.append(id);
+        }
+        return room.client->markVisibleRead(QStringLiteral("@room"), matched);
+    }
+    return false;
 }
 
 QString RoomHub::notificationMode(const QString &roomId) const {

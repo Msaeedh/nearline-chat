@@ -1,8 +1,8 @@
-name: "Test-only: Nearline clipboard and chat"
+name: "Test-only: Nearline 1.6.8"
 
 on:
   push:
-    branches: [work/nearline-clipboard-outbox]
+    branches: [work/nearline-1.6.8]
   workflow_dispatch:
 
 permissions:
@@ -23,7 +23,7 @@ jobs:
     steps:
       - id: version
         shell: bash
-        run: echo "label=preview-${GITHUB_SHA:0:12}" >> "$GITHUB_OUTPUT"
+        run: echo "label=v1.6.8" >> "$GITHUB_OUTPUT"
 
   windows:
     needs: version

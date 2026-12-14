@@ -171,6 +171,12 @@ public final class NearlineTaskAlarm extends BroadcastReceiver {
         else alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, wake);
     }
 
+    // Exposed only to the local UI/paired status protocol. Check the To-do
+    // channel as well as the app's Android notification grant.
+    public static boolean notificationsAllowed(Context context) {
+        return context != null && canNotify(context);
+    }
+
     private static boolean canNotify(Context context) {
         if (!NearlineNotifications.canNotify(context)) return false;
         NotificationManager manager = context.getSystemService(NotificationManager.class);

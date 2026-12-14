@@ -507,11 +507,15 @@ QVariantList PeerHub::nearbyTaskRoutes() const {
     QVariantList result;
     if (!active_) return result;
     for (const auto &peer : peers_) {
-        if (!peer.online || peer.securityConflict || !peer.nearbyTaskPort
+        const auto verified = peer.authenticatedTaskPort >= 0 && routeReady(peer);
+        const auto port = verified ? peer.authenticatedTaskPort : int(peer.nearbyTaskPort);
+        if (!peer.online || peer.securityConflict || !port
             || peer.advertisedCertificate.size() != 32 || !localAddress(peer.address)
             || !PrivateHost::allowed(peer.address) || PrivateHost::vpn(peer.address)) continue;
-        result.append(QVariantMap{{"address", peer.address.toString()}, {"port", peer.nearbyTaskPort},
-                                   {"fingerprint", peer.advertisedCertificate}, {"reminders", peer.nearbyTaskReminders}});
+        result.append(QVariantMap{{"address", peer.address.toString()}, {"port", port},
+                                   {"fingerprint", peer.advertisedCertificate},
+                                   {"reminders", verified || peer.nearbyTaskReminders},
+                                   {"taskStatus", verified || peer.nearbyTaskStatus}});
     }
     return result;
 }
@@ -925,6 +929,7 @@ QJsonObject PeerHub::discoveryAnnouncement() const {
     fitPort("lp", offlinePairingReady_ ? server_.serverPort() : 0);
     fitPort("tp", nearbyTaskPort_);
     if (announcement.contains("tp")) fitPort("tr", 1);
+    if (announcement.contains("tr")) fitPort("tn", 1);
     return announcement;
 }
 QByteArray PeerHub::discoveryStamp() const {
@@ -1070,6 +1075,7 @@ bool PeerHub::observePeer(const QJsonObject &json, const QHostAddress &sender,
         found->verifiedAddress.clear();
     }
     if (sessionChanged) {
+        found->authenticatedTaskPort = -1;
         // A newly running process is a new observed online session.
         found->onlineSince = clock_.elapsed();
         found->waitingReplacementToken.clear();
@@ -1099,6 +1105,7 @@ bool PeerHub::observePeer(const QJsonObject &json, const QHostAddress &sender,
     };
     const auto offlinePairPort = readPort("lp"), nearbyTaskPort = readPort("tp");
     const bool nearbyTaskReminders = nearbyTaskPort && readPort("tr") == 1;
+    const bool nearbyTaskStatus = nearbyTaskReminders && readPort("tn") == 1;
     const auto announcedPhoto = validAvatarDigest(json.value("avatarVersion"));
     const bool interactions = json.value("interactions").toInt() == kInteractionProtocolVersion;
     const bool mutation = json.value("messageMutation").toBool() && interactions;
@@ -1107,7 +1114,7 @@ bool PeerHub::observePeer(const QJsonObject &json, const QHostAddress &sender,
         || found->avatarHash != announcedPhoto || becameOnline || found->name != name
         || found->transferPort != transferPort || found->deviceSessionReady != deviceSessionReady || found->deviceSessionSupported != deviceSessionSupported
         || found->interactions != interactions || found->offlinePairPort != offlinePairPort || found->nearbyTaskPort != nearbyTaskPort
-        || found->nearbyTaskReminders != nearbyTaskReminders || found->messageMutation != mutation || endpointChanged;
+        || found->nearbyTaskReminders != nearbyTaskReminders || found->nearbyTaskStatus != nearbyTaskStatus || found->messageMutation != mutation || endpointChanged;
     found->name = name;
     found->deviceType = type;
     found->advertisedCertificate = advertisedCertificate;
@@ -1127,6 +1134,7 @@ bool PeerHub::observePeer(const QJsonObject &json, const QHostAddress &sender,
     found->offlinePairPort = offlinePairPort;
     found->nearbyTaskPort = nearbyTaskPort;
     found->nearbyTaskReminders = nearbyTaskReminders;
+    found->nearbyTaskStatus = nearbyTaskStatus;
     found->avatarHash = announcedPhoto;
     if (trustedRoute) {
         found->online = true;
@@ -1207,6 +1215,7 @@ void PeerHub::probePeer(const QString &peerId, const QHostAddress &address, quin
     const auto challenge = newId();
     auto request = discoveryAnnouncement();
     request["type"] = "nearby-probe";
+    request["taskSyncPort"] = nearbyTaskPort_;
     request["appVersion"] = QCoreApplication::applicationVersion();
     request["to"] = peerId;
     request["messageId"] = challenge;
@@ -1728,6 +1737,13 @@ bool PeerHub::observeAuthenticatedMetadata(const QString &id, Peer &peer, const 
             changed = true;
         }
     }
+    if (metadata.contains("taskSyncPort")) {
+        const int port = metadata.value("taskSyncPort").toInt(-1);
+        if (port >= 0 && port <= 65535 && peer.authenticatedTaskPort != port) {
+            peer.authenticatedTaskPort = port;
+            changed = true;
+        }
+    }
     if (metadata.value("ds").isBool()) {
         const auto ready = metadata.value("ds").toBool();
         if (!peer.deviceSessionSupported || peer.deviceSessionReady != ready) {
@@ -2065,7 +2081,7 @@ void PeerHub::receiveConnections() {
                     socket->write(frame(QJsonObject{{"protocol", kProtocol}, {"type", "nearby-proof"},
                         {"from", id_}, {"to", claimedId}, {"messageId", messageId}, {"probeToken", probeToken_},
                         {"avatarVersion", QString::fromLatin1(sharedAvatarHash_)},
-                        {"appVersion", QCoreApplication::applicationVersion()},
+                        {"appVersion", QCoreApplication::applicationVersion()}, {"taskSyncPort", nearbyTaskPort_},
                         {"nearbyPairing", true}, {"name", displayName_}, {"deviceType", pairingDeviceType()},
                         {"ds", deviceSessionReady_}}));
                     if (metadataChanged) emit peersChanged();

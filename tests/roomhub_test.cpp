@@ -181,6 +181,12 @@ int main(int argc, char **argv) {
         if (!right.active()->sendRoomText("@Ali, this must not notify.")
             || !await([&] { return left.active()->roomMessages().size() == 4; })
             || notifications != before + 1 || left.mentions().size() != 2) return 31;
+        const auto firstMention = left.mentions().first().toMap().value("messageId").toString();
+        const auto lastMention = left.mentions().last().toMap().value("messageId").toString();
+        if (firstMention.isEmpty() || firstMention == lastMention || left.unreadMentions() != 2
+            || !left.markMentionsSeen(freshId, {firstMention}) || left.unreadMentions() != 1
+            || !left.markMentionsSeen(freshId, {lastMention}) || left.unreadMentions() != 0
+            || left.mentions().size() != 2 || roomInfo(left, freshRoom).value("homeUnread").toInt() < 1) return 39;
         if (!RoomHub::mentionsName(QString::fromUtf8("سلام @سعید!"), QString::fromUtf8("سعید"))
             || !RoomHub::mentionsName(QStringLiteral("@New Ali hello"), QStringLiteral("New Ali"))
             || RoomHub::mentionsName(QStringLiteral("@New Alice"), QStringLiteral("New Ali"))) return 32;

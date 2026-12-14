@@ -571,7 +571,10 @@ QString DeviceCompanion::accessKey(const QString &id) const {
 
 int DeviceCompanion::accessPermissions(const QString &id) const {
     QSettings settings;
-    return NearlineDeviceAccess::configured(settings, accessKey(id));
+    const auto key = accessKey(id);
+    if (key.isEmpty()) return -1;
+    if (settings.contains(key)) return NearlineDeviceAccess::configured(settings, key);
+    return pairing_->pairingPermissions(id);
 }
 
 void DeviceCompanion::refreshTrustedAccess() {

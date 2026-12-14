@@ -11,6 +11,7 @@ class RoomHub final : public QObject {
     Q_PROPERTY(RelayClient* active READ active NOTIFY activeChanged)
     Q_PROPERTY(QVariantList roomList READ roomList NOTIFY roomListChanged)
     Q_PROPERTY(QVariantList mentions READ mentions NOTIFY roomListChanged)
+    Q_PROPERTY(int unreadMentions READ unreadMentions NOTIFY roomListChanged)
     Q_PROPERTY(bool joining READ joining NOTIFY joiningChanged)
     Q_PROPERTY(int roomCapacity READ roomCapacity CONSTANT)
     Q_PROPERTY(bool creating READ creating NOTIFY creatingChanged)
@@ -28,6 +29,8 @@ public:
     RelayClient *active() const;
     QVariantList roomList() const;
     QVariantList mentions() const;
+    int unreadMentions() const;
+    Q_INVOKABLE bool markMentionsSeen(const QString &roomId, const QStringList &messageIds);
     Q_INVOKABLE QString notificationMode(const QString &roomId) const;
     Q_INVOKABLE void setNotificationMode(const QString &roomId, const QString &mode);
     static bool mentionsName(const QString &text, const QString &displayName);

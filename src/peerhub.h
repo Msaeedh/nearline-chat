@@ -192,6 +192,8 @@ private:
         quint16 transferPort = 0;
         quint16 offlinePairPort = 0, nearbyTaskPort = 0;
         bool nearbyTaskReminders = false;
+        bool nearbyTaskStatus = false;
+        int authenticatedTaskPort = -1; // -1 until the running peer supplies a TLS proof.
         bool deviceSessionSupported = false, deviceSessionReady = false;
         QByteArray avatarHash, advertisedCertificate;
         QByteArray trustedAvatarHash, cachedAvatar, cachedAvatarHash;

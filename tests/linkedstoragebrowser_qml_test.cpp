@@ -39,7 +39,18 @@ int main(int argc, char **argv)
     auto *search = win->findChild<QObject *>("linkedStorageSearch");
     auto *sort = win->findChild<QObject *>("linkedStorageSort");
     auto *type = win->findChild<QObject *>("linkedStorageTypeFilter");
-    REQUIRE(search && sort && type);
+    auto *toolbarViewPicker = win->findChild<QQuickItem *>("linkedStorageViewMode");
+    auto *storageBrowser = win->findChild<QObject *>("linkedStorageBrowser");
+    REQUIRE(search && sort && type && toolbarViewPicker && storageBrowser);
+    REQUIRE(search->parent() == type->parent() && sort->parent() == toolbarViewPicker->parent()
+            && search->parent() == sort->parent());
+    QVariant handled;
+    REQUIRE(QMetaObject::invokeMethod(storageBrowser, "backWithinStorage", Q_RETURN_ARG(QVariant, handled)));
+    REQUIRE(handled.toBool() && win->property("storageBackCount").toInt() == 1);
+    REQUIRE(win->setProperty("canBrowseBack", false));
+    REQUIRE(QMetaObject::invokeMethod(storageBrowser, "backWithinStorage", Q_RETURN_ARG(QVariant, handled)));
+    REQUIRE(!handled.toBool() && win->property("storageBackCount").toInt() == 1);
+    REQUIRE(win->setProperty("canBrowseBack", true));
     REQUIRE(QMetaObject::invokeMethod(win, "addSampleRows"));
     const auto namesAre = [&](const char *expect) {
         QVariant names;

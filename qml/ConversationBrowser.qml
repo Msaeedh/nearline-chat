@@ -10,10 +10,30 @@ Popup {
     property string mode: "search"
     property var rows: []
     signal chosen(var message)
+    signal mentionsSeen(string roomId, var messageIds)
+    function markVisibleMentions() {
+        if (mode !== "mentions" || !opened || !app.active || !resultList.visible) return
+        const seen = new Map()
+        for (let i = 0; i < resultList.count; ++i) {
+            const row = resultList.itemAtIndex(i)
+            if (!row || row.y < resultList.contentY || row.y + row.height > resultList.contentY + resultList.height) continue
+            const entry = row.modelData
+            if (!entry || !entry.unread || !entry.roomId || !entry.messageId) continue
+            if (!seen.has(entry.roomId)) seen.set(entry.roomId, [])
+            seen.get(entry.roomId).push(entry.messageId)
+        }
+        for (const [room, ids] of seen) mentionsSeen(room, ids)
+    }
+    Timer {
+        interval: 600
+        repeat: true
+        running: browser.opened && browser.mode === "mentions"
+        onTriggered: browser.markVisibleMentions()
+    }
     parent: Overlay.overlay
     anchors.centerIn: Overlay.overlay
-    width: Math.min(parent ? parent.width - 22 : 350, 540)
-    height: Math.min(parent ? parent.height - 34 : 400, 490)
+    width: mode === "mentions" && parent ? parent.width : Math.min(parent ? parent.width - 22 : 350, 540)
+    height: mode === "mentions" && parent ? parent.height : Math.min(parent ? parent.height - 34 : 400, 490)
     modal: true
     focus: true
     padding: 14
@@ -64,7 +84,7 @@ Popup {
                 text: browser.mode === "mentions" ? qsTr("Room mentions") : browser.mode === "pins" ? qsTr("Pinned messages") : qsTr("Search in chat")
             }
             NLButton {
-                text: qsTr("Close")
+                text: browser.mode === "mentions" ? qsTr("Back") : qsTr("Close")
                 base: browser.app.raised; ink: browser.app.ink; stroke: browser.app.divider; focusColor: browser.app.accent
                 onClicked: browser.close()
             }
@@ -186,6 +206,7 @@ Popup {
                 : browser.mode === "pins" ? qsTr("No pinned messages in this chat.") : qsTr("No matching messages in the available history.")
         }
         ListView {
+            id: resultList
             Layout.fillHeight: true
             Layout.fillWidth: true
             clip: true

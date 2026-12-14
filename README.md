@@ -40,6 +40,9 @@ The 1.0 release candidate adds a room Invite layout that keeps the complete QR c
 
 ## Downloads and release history
 
+**Preview: [v1.6.8](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.6.8).**
+It updates Device Storage, connected-device management, Room mentions and Private To-do reminders. This preview does not replace stable.
+
 **Latest stable release: v1.5.1.** The Windows ZIP is portable. The Android APK uses debug signing, so a differently signed version may need to be uninstalled before upgrading.
 
 - [Download Windows x64 ZIP](https://github.com/Msaeedh/nearline-chat/releases/download/v1.5.1/NearlineChat-v1.5.1-windows-x64.zip)
@@ -310,6 +313,9 @@ If CMake can’t locate Qt, set `CMAKE_PREFIX_PATH` to the Qt installation for y
 <a name="fa-downloads"></a>
 
 ### دانلود و تاریخچهٔ نسخه‌ها
+
+**پیش‌نمایش: [v1.6.8](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.6.8).**
+این نسخه رابط حافظهٔ دستگاه، مدیریت دستگاه‌های متصل، اشاره‌های Room و یادآوری‌های Private To-do را بهبود می‌دهد و جایگزین نسخهٔ پایدار نیست.
 
 **آخرین انتشار پایدار گیت‌هاب: v1.5.1**
 

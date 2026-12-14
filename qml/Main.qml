@@ -158,7 +158,9 @@ ApplicationWindow {
         && !noticeSheet.opened && !leaveRoomSheet.opened && !deleteChatSheet.opened
         && !peerProfileSheet.opened && !roomQrScanner.opened && !helpAbout.opened && !messageReaction.opened
     readonly property bool canGoBack: navigationAvailable
-        && (mainNavigation.visible || deviceConnections.opened || internetMode || mobileConversation || selected)
+        && (mainNavigation.visible || deviceConnections.opened || roomWorkspace.mentionsOpen
+            || privateTasks.opened || deviceSchedules.opened || linkedScheduleSheet.opened
+            || localPairingSheet.opened || internetMode || mobileConversation || selected)
     readonly property bool canGoForward: !handheld && navigationAvailable && !mainNavigation.visible
         && !deviceConnections.opened && forwardLocations.length > 0
     onOpenRoomIdChanged: rooms.setViewedRoom(internetMode ? openRoomId : "")
@@ -314,7 +316,7 @@ ApplicationWindow {
             hide()
             return
         }
-        if (Qt.platform.os === "android" && compact && canGoBack) {
+        if (Qt.platform.os === "android" && (compact || deviceConnections.opened) && canGoBack) {
             event.accepted = false
             goBack()
         } else if (Qt.platform.os === "android" && notices.backgroundDelivery && !win.needsProfile
@@ -492,12 +494,16 @@ ApplicationWindow {
             mainNavigation.close()
             return true
         }
+        if (linkedScheduleSheet.opened) { linkedScheduleSheet.close(); return true }
+        if (deviceSchedules.opened) { deviceSchedules.close(); return true }
+        if (privateTasks.opened) { privateTasks.close(); return true }
+        if (localPairingSheet.opened) { localPairingSheet.back(); return true }
+        if (roomWorkspace.mentionsOpen) { roomWorkspace.closeMentions(); return true }
         if (deviceConnections.opened) {
             deviceConnections.back()
             return true
         }
         const previous = navigationLocation()
-        const selfChat = pairedConversation
         replayingNavigation = true
         try {
             if (internetDirect) {
@@ -511,7 +517,7 @@ ApplicationWindow {
             replayingNavigation = false
         }
         if (!handheld) forwardLocations = forwardLocations.concat(previous)
-        if (selfChat) localPairingSheet.open()
+
         return true
     }
     function goForward() {
@@ -1533,6 +1539,28 @@ ApplicationWindow {
                                     ColumnLayout {
                                         anchors.fill: parent
                                         spacing: 5
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                visible: localPairingSheet.activeDevices.length > 0
+                                                spacing: 3
+                                                BadgeText { text: qsTr("Connected Devices"); Layout.fillWidth: true }
+                                                ListView {
+                                                    id: connectedList
+                                                    Layout.fillWidth: true
+                                                    Layout.preferredHeight: Math.min(contentHeight, win.compact ? 100 : 138)
+                                                    clip: true
+                                                    spacing: 3
+                                                    model: localPairingSheet.activeDevices
+                                                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                                                    delegate: Action {
+                                                        required property var modelData
+                                                        width: connectedList.width - 6
+                                                        text: localPairingSheet.rowName(modelData)
+                                                        Accessible.description: qsTr("Open linked-device chat")
+                                                        onClicked: win.enterNearby(localPairingSheet.rowId(modelData))
+                                                    }
+                                                }
+                                            }
                                             RowLayout {
                                                 Layout.fillWidth: true
                                                 spacing: 6
@@ -1776,11 +1804,15 @@ ApplicationWindow {
                                                 }
 
                                             }
-                                            Action {
+                                            Button {
+                                                id: sidebarMentionLink
                                                 objectName: "sidebarRoomMentions"
-                                                Layout.fillWidth: true
+                                                Layout.alignment: Qt.AlignLeft
+                                                implicitHeight: 32
                                                 visible: !win.compact
-                                                text: rooms.mentions.length ? qsTr("Mentions (%1)").arg(rooms.mentions.length) : qsTr("Mentions")
+                                                text: rooms.unreadMentions === 1 ? qsTr("1 mention") : qsTr("%1 mentions").arg(rooms.unreadMentions)
+                                                background: Rectangle { radius: 5; color: "transparent"; border.color: sidebarMentionLink.visualFocus ? win.accent : "transparent" }
+                                                contentItem: LabelText { text: sidebarMentionLink.text; color: win.accent; font.underline: true; verticalAlignment: Text.AlignVCenter }
                                                 onClicked: roomWorkspace.openMentions()
                                             }
                                             Item {
@@ -2024,7 +2056,7 @@ ApplicationWindow {
                                     AppIconAction {
                                         objectName: "backToPeopleButton"
                                         glyph: "back"
-                                        Accessible.name: win.pairedConversation ? qsTr("Back to My Devices")
+                                        Accessible.name: win.pairedConversation ? qsTr("Back to Connected Devices")
                                             : win.internetMode ? qsTr("Back to room") : qsTr("Back to nearby people")
                                         onClicked: win.goBack()
                                     }
@@ -2064,7 +2096,7 @@ ApplicationWindow {
                                                         && (connection === "identity-changed" || connection === "upgrade-required")
                                                     text: securityBlocked ? win.nearbyStatus(connection)
                                                         : win.selectedOnline
-                                                          ? (win.pairedConversation ? qsTr("My Devices · Linked-device chat")
+                                                          ? (win.pairedConversation ? qsTr("Connected Devices · Linked-device chat")
                                                              : win.internetMode ? win.roomTitle + qsTr(" · Online") : qsTr("Nearby · Ready to chat"))
                                                           : qsTr("Offline · History on this device")
                                                     color: securityBlocked ? (win.dark ? "#ffac98" : "#973627") : win.hint
@@ -3271,7 +3303,14 @@ ApplicationWindow {
         focus: true
         padding: 0
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        onClosed: x = 0
         background: Rectangle { color: win.sidebar; border.color: win.divider }
+        enter: Transition {
+            NumberAnimation { property: "x"; from: -mainNavigation.width; to: 0; duration: preferences.reduceMotion ? 0 : 180; easing.type: Easing.OutCubic }
+        }
+        exit: Transition {
+            NumberAnimation { property: "x"; from: 0; to: -mainNavigation.width; duration: preferences.reduceMotion ? 0 : 150; easing.type: Easing.InCubic }
+        }
         onOpened: navigationHeading.forceActiveFocus()
         contentItem: ScrollView {
             id: navigationScroll
@@ -3329,13 +3368,12 @@ ApplicationWindow {
                         onClicked: { mainNavigation.close(); deviceConnections.open() }
                     }
                     DrawerAction {
-                        text: qsTr("Private To-do")
-                        onClicked: { mainNavigation.close(); privateTasks.open() }
+                        text: qsTr("Connected Devices")
+                        onClicked: { mainNavigation.close(); localPairingSheet.openHistory() }
                     }
                     DrawerAction {
-                        objectName: "drawerDeviceSchedulesButton"
-                        text: qsTr("Device Schedules")
-                        onClicked: { mainNavigation.close(); deviceSchedules.open() }
+                        text: qsTr("Private To-do")
+                        onClicked: { mainNavigation.close(); privateTasks.open() }
                     }
                     DrawerAction {
                         objectName: "drawerSettingsButton"
@@ -3361,14 +3399,7 @@ ApplicationWindow {
         app: win
         bridge: localPairing
         devices: win.ownNearbyDevices
-        Component.onCompleted: {
-            if ("chatPeerIds" in localPairingSheet)
-                localPairingSheet.chatPeerIds = Qt.binding(() => lanMesh.peers.map(peer => peer.id))
-        }
         onControlsRequested: function(peerId) { deviceConnections.open(peerId) }
-        onChatRequested: function(peerId) {
-            if (win.pairedNearbyIds.includes(peerId)) win.enterNearby(peerId)
-        }
     }
     Connections {
         target: deviceCompanion
@@ -3379,13 +3410,13 @@ ApplicationWindow {
             }
         }
     }
-    PrivateTasks { id: privateTasks; appWindow: win; taskStore: privateTaskStore; windowsReminders: windowsTaskReminderOptions }
+    PrivateTasks { id: privateTasks; appWindow: win; taskStore: privateTaskStore; taskSync: privateTaskSync; windowsReminders: windowsTaskReminderOptions }
     DeviceSchedules {
         id: deviceSchedules
         app: win
         store: deviceSchedule
         timeParser: privateTaskStore
-        onOpenLinked: { deviceSchedules.close(); linkedScheduleSheet.open() }
+        onOpenLinked: { linkedScheduleSheet.open() }
     }
     LinkedSchedules { id: linkedScheduleSheet; app: win; store: linkedSchedules; timeParser: privateTaskStore }
     DeviceConnections {
@@ -3398,6 +3429,7 @@ ApplicationWindow {
         presenterLink: typeof presenterRemote === "undefined" ? null : presenterRemote
         driverSetup: typeof windowsDriverSetup === "undefined" ? null : windowsDriverSetup
         onPairRequested: { deviceConnections.close(); localPairingSheet.open() }
+        onSchedulesRequested: deviceSchedules.open()
     }
     SettingsSheet {
         id: settings

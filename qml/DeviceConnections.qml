@@ -17,6 +17,25 @@ Item {
     property var driverSetup: null
 
     signal pairRequested()
+    signal schedulesRequested()
+    property string latestError: ""
+    property string lastBridgeMessage: ""
+    property var recentErrors: []
+    readonly property bool bridgeHasError: /\[NL-\d+\]$/.test(String(bridge.message || ""))
+    function captureError() {
+        const message = String(bridge.message || "")
+        if (message === lastBridgeMessage) return
+        lastBridgeMessage = message
+        if (!opened || !bridgeHasError) return
+        latestError = message
+        recentErrors = [{ message: message, time: Date.now() }].concat(recentErrors).slice(0, 8)
+        errorExpiry.restart()
+    }
+    Timer { id: errorExpiry; interval: 10000; onTriggered: devicePanel.latestError = "" }
+    function dismissError() {
+        errorExpiry.stop()
+        latestError = ""
+    }
     property bool opened: false
     property string selectedId: ""
     property string toolId: ""
@@ -95,6 +114,8 @@ Item {
         // Keep the page marked open until stop clears any incoming offer. The
         // lock watcher emits changed synchronously and must not reopen this page.
         shutdownConfirmation.close()
+        errorHistory.close()
+        dismissError()
         bridge.watchLockStatus(false)
         leavePresentation()
         toolsScroll.contentItem.contentY = 0
@@ -112,6 +133,11 @@ Item {
     function back() {
         if (presenting) {
             leavePresentation()
+            toolsScroll.contentItem.contentY = 0
+        } else if (linkedStorage.visible) {
+            if (linkedStorage.backWithinStorage()) return
+            bridge.stop()
+            toolId = ""
             toolsScroll.contentItem.contentY = 0
         } else if (idle && editingAccess) editingAccess = false
         else close()
@@ -149,6 +175,7 @@ Item {
     Connections {
         target: devicePanel.bridge
         function onChanged() {
+            devicePanel.captureError()
             if (devicePanel.opened && devicePanel.bridge.state === "idle") {
                 devicePanel.ensureSelection()
                 if (!devicePanel.presenting) devicePanel.toolId = ""
@@ -295,12 +322,45 @@ Item {
         onToggled: devicePanel.bridge.clipboardEnabled = checked
     }
 
+    Popup {
+        id: errorHistory
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(480, parent.width - 22)
+        height: Math.min(340, parent.height - 22)
+        modal: true
+        focus: true
+        background: Rectangle { radius: 10; color: devicePanel.app.sidebar; border.color: devicePanel.app.divider }
+        contentItem: ColumnLayout {
+            RowLayout {
+                Layout.fillWidth: true
+                Copy { Layout.fillWidth: true; text: qsTr("Recent errors"); font.bold: true }
+                Action { text: qsTr("Back"); onClicked: errorHistory.close() }
+            }
+            ListView {
+                id: errorRows
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                spacing: 8
+                model: devicePanel.recentErrors
+                ScrollBar.vertical: ScrollBar {}
+                delegate: Copy {
+                    required property var modelData
+                    width: errorRows.width - 10
+                    text: Qt.formatDateTime(new Date(modelData.time), "HH:mm") + "  " + modelData.message
+                    textFormat: Text.PlainText
+                }
+            }
+        }
+    }
+
     Rectangle { anchors.fill: parent; color: devicePanel.app.canvas }
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: devicePanel.wide ? 26 : 12
-        spacing: 12
+        anchors.margins: devicePanel.wide ? 16 : 9
+        spacing: 8
 
         RowLayout {
             Layout.fillWidth: true
@@ -325,7 +385,7 @@ Item {
                     text: devicePanel.idle ? (devicePanel.tool ? devicePanel.tool.title : qsTr("Device Tools"))
                           : qsTr("Device session")
                     Accessible.role: Accessible.Heading
-                    font.pixelSize: devicePanel.wide ? 24 : 19
+                    font.pixelSize: devicePanel.wide ? 21 : 18
                     font.weight: Font.DemiBold
                 }
             }
@@ -352,6 +412,33 @@ Item {
             }
         }
 
+        Rectangle {
+            visible: devicePanel.latestError.length > 0
+            Layout.fillWidth: true
+            Layout.maximumWidth: 690
+            Layout.alignment: Qt.AlignHCenter
+            implicitHeight: errorLine.implicitHeight + 10
+            radius: 7
+            color: Qt.tint(devicePanel.app.sidebar, "#36c55855")
+            border.color: Qt.tint(devicePanel.app.divider, "#80c55855")
+            RowLayout {
+                id: errorLine
+                anchors.fill: parent
+                anchors.margins: 5
+                Copy {
+                    Layout.fillWidth: true
+                    text: devicePanel.latestError
+                    textFormat: Text.PlainText
+                    Accessible.role: Accessible.AlertMessage
+                }
+                Action {
+                    text: "×"
+                    Accessible.name: qsTr("Dismiss error")
+                    onClicked: devicePanel.dismissError()
+                }
+            }
+        }
+
         ScrollView {
             id: toolsScroll
             Layout.fillWidth: true
@@ -364,7 +451,7 @@ Item {
             ColumnLayout {
                 width: Math.min(900, parent ? parent.width : 900)
                 anchors.horizontalCenter: parent.horizontalCenter
-                spacing: 12
+                spacing: 8
                 Loader {
                     Layout.fillWidth: true
                     active: devicePanel.windows && devicePanel.driverSetup !== null
@@ -378,15 +465,15 @@ Item {
                 Rectangle {
                     Layout.fillWidth: true
                     visible: !devicePanel.presenting
-                    implicitHeight: deviceHeader.implicitHeight + 24
+                    implicitHeight: deviceHeader.implicitHeight + 16
                     color: devicePanel.app.sidebar
                     border.color: devicePanel.app.divider
                     radius: 13
                     ColumnLayout {
                         id: deviceHeader
                         anchors.fill: parent
-                        anchors.margins: 12
-                        spacing: 7
+                        anchors.margins: 8
+                        spacing: 5
                         Copy { Layout.fillWidth: true; text: qsTr("Choose a device"); font.bold: true }
                         NLComboBox {
                             theme: devicePanel.app
@@ -431,7 +518,7 @@ Item {
                 Muted {
                     Layout.fillWidth: true
                     text: devicePanel.bridge.message || ""
-                    visible: !devicePanel.presenting && text.length > 0
+                    visible: !devicePanel.presenting && !devicePanel.bridgeHasError && text.length > 0
                 }
                 Muted {
                     Layout.fillWidth: true
@@ -445,8 +532,8 @@ Item {
                     columns: devicePanel.wide ? 3 : devicePanel.width >= 555 ? 2 : 1
                     uniformCellWidths: true
                     uniformCellHeights: true
-                    columnSpacing: 11
-                    rowSpacing: 9
+                    columnSpacing: 7
+                    rowSpacing: 6
                     Repeater {
                         model: devicePanel.visibleTools
                         Button {
@@ -457,7 +544,8 @@ Item {
                             Layout.minimumWidth: 0
                             Layout.preferredWidth: 1
                             Layout.fillHeight: true
-                            padding: 11
+                            padding: 7
+                            implicitHeight: Math.max(devicePanel.android ? 48 : 40, implicitContentHeight + 2 * padding)
                             hoverEnabled: true
                             Accessible.name: modelData.title
                             Accessible.description: modelData.detail + (enabled ? "" : " " + qsTr("Requires a connected device."))
@@ -471,7 +559,7 @@ Item {
                                 radius: 12
                             }
                             contentItem: ColumnLayout {
-                                spacing: 6
+                                spacing: 3
                                 Badge { label: toolCard.modelData.tag; tint: toolCard.modelData.tone }
                                 Copy {
                                     Layout.fillWidth: true
@@ -482,6 +570,21 @@ Item {
                                 Item { Layout.fillHeight: true }
                             }
                         }
+                    }
+                }
+                RowLayout {
+                    visible: !devicePanel.toolId && !devicePanel.editingAccess
+                    Layout.fillWidth: true
+                    Action {
+                        objectName: "deviceToolsSchedulesButton"
+                        text: qsTr("Scheduled device actions")
+                        Layout.fillWidth: true
+                        onClicked: devicePanel.schedulesRequested()
+                    }
+                    Action {
+                        text: qsTr("Recent errors")
+                        enabled: devicePanel.recentErrors.length > 0
+                        onClicked: errorHistory.open()
                     }
                 }
                 Loader {
@@ -637,7 +740,7 @@ Item {
                 Layout.fillWidth: true
                 text: devicePanel.bridge.message || ""
                 textFormat: Text.PlainText
-                visible: text.length > 0
+                visible: !devicePanel.bridgeHasError && text.length > 0
             }
             Muted {
                 Layout.fillWidth: true
@@ -653,6 +756,7 @@ Item {
             }
 
             LinkedStorageBrowser {
+                id: linkedStorage
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 visible: devicePanel.bridge.state === "storageBrowsing" && devicePanel.toolId !== "explorerLab"

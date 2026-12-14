@@ -26,3 +26,15 @@ routes with `setRoutes` (address, port, raw 32-byte fingerprint), and call
 ## Reminder compatibility
 
 An optional fifth conflict-tracked field carries the reminder as milliseconds since the Unix epoch (zero explicitly clears it). The feature is negotiated in the authenticated session after direct discovery. Sessions with older peers still use the original four fields and digest, sync non-reminder task edits, and do not send reminder data. An older local binary cannot open a newer timed task row and leaves the task store unchanged; upgrade again to read it. Notification delivery bookkeeping is device-local and is excluded from all sync payloads and digests.
+
+Current clients can also negotiate notification-status exchange inside the
+authenticated task handshake. The discovery bit announces protocol support
+only, never notification settings or task data. Private To-do reports Ready
+only after a recent matching reminder-capable digest and positive remote
+notification configuration. Older clients without status exchange show
+Unknown when reachable. Offline paired devices wait for the next local sync;
+merging the same records again does not duplicate tasks or alerts.
+
+The authenticated Nearby probe advertises the same direct endpoint without the
+512-byte UDP cap. This lets paired sync discover the task port when optional
+UDP fields no longer fit, for example with profile photos and longer names.

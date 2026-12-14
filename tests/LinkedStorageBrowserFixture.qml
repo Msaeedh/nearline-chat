@@ -9,6 +9,8 @@ ApplicationWindow {
     width: 420
     height: 520
     property alias compareState: session.storageComparisonState
+    property int storageBackCount: 0
+    property alias canBrowseBack: session.storageCanGoBack
     property alias volumeList: session.storageVolumeList
     property bool sessionActive: true
     property int clearCount: 0
@@ -77,6 +79,7 @@ ApplicationWindow {
         function stop() { win.stops++ }
         property bool storageListingPartial: false
         property bool storageCanGoBack: true
+        function storageBack() { ++win.storageBackCount }
         property bool storageVolumeList: false
         property bool storageComparisonAvailable: true
         property string storageComparisonState: ""

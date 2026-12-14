@@ -10,6 +10,7 @@ Popup {
     // Tasks are available before pairing; the transport authorizes sync separately.
     required property var appWindow
     required property var taskStore
+    property var taskSync: null
     property var windowsReminders: null
     readonly property bool available: Boolean(taskStore)
     property int selectedBucket: 0
@@ -18,9 +19,13 @@ Popup {
     property string openedTitle: ""
     property string openedDue: ""
     property double openedReminder: 0
-    property string openedReminderText: ""
-    readonly property double draftReminder: reminderInput.text === openedReminderText ? openedReminder
-        : (taskStore ? Number(taskStore.parseReminder(reminderInput.text.trim())) : -1)
+    readonly property double draftReminder: !remind.checked ? 0
+        : (taskStore ? Number(taskStore.parseReminder(
+            String(year.value).padStart(4, "0") + "-" +
+            String(month.value).padStart(2, "0") + "-" +
+            String(day.value).padStart(2, "0") + " " +
+            String(hour.value).padStart(2, "0") + ":" +
+            String(minute.value).padStart(2, "0"))) : -1)
     property string editError: ""
     property string deletingId: ""
 
@@ -72,8 +77,14 @@ Popup {
         openedTitle = row ? String(row.title || "") : ""
         openedDue = row ? String(row.due || "") : ""
         openedReminder = row ? Number(row.reminder || 0) : 0
-        openedReminderText = formatReminder(openedReminder)
-        reminderInput.text = openedReminderText
+        remind.checked = !row || openedReminder > 0
+        const nextHour = Math.floor(Date.now() / 3600000) * 3600000 + 3600000
+        const date = new Date(openedReminder > 0 ? openedReminder : nextHour)
+        year.value = date.getFullYear()
+        month.value = date.getMonth() + 1
+        day.value = date.getDate()
+        hour.value = date.getHours()
+        minute.value = date.getMinutes()
         editError = ""
         titleInput.text = openedTitle
         dateInput.text = openedDue
@@ -88,14 +99,12 @@ Popup {
         deletingId = ""
         titleInput.clear()
         dateInput.clear()
-        reminderInput.clear()
     }
     onAvailableChanged: if (!available) {
         editor.close()
         deletion.close()
         titleInput.clear()
         dateInput.clear()
-        reminderInput.clear()
         editingId = ""
         deletingId = ""
     }
@@ -184,6 +193,32 @@ Popup {
                 text: sheet.windowsReminders && sheet.windowsReminders.enabled
                     ? qsTr("Turn off") : qsTr("Enable Windows reminders")
                 onClicked: if (sheet.windowsReminders) sheet.windowsReminders.setEnabled(!sheet.windowsReminders.enabled)
+            }
+        }
+
+        Button {
+            id: statusToggle
+            checkable: true
+            visible: sheet.taskSync && sheet.taskSync.deviceStatuses.length > 0
+            text: checked ? qsTr("Hide device reminder status") : qsTr("Show device reminder status")
+        }
+        ListView {
+            Layout.fillWidth: true
+            Layout.preferredHeight: visible ? Math.min(contentHeight, 100) : 0
+            visible: statusToggle.checked
+            clip: true
+            model: sheet.taskSync ? sheet.taskSync.deviceStatuses : []
+            ScrollBar.vertical: ScrollBar {}
+            delegate: Label {
+                required property var modelData
+                textFormat: Text.PlainText
+                width: ListView.view.width - 10
+                elide: Text.ElideRight
+                color: sheet.appWindow.ink
+                text: qsTr("%1: %2").arg(modelData.name)
+                    .arg(modelData.status === "ready" ? qsTr("Ready")
+                        : modelData.status === "off" ? qsTr("Notifications off")
+                        : modelData.status === "pending" ? qsTr("Waiting to sync") : qsTr("Unknown"))
             }
         }
 
@@ -329,73 +364,158 @@ Popup {
         title: sheet.editingId ? qsTr("Edit task") : qsTr("Add task")
         standardButtons: Dialog.Cancel
         onOpened: titleInput.forceActiveFocus()
+        height: Math.min(implicitHeight, sheet.appWindow.height - 24)
 
-        contentItem: ColumnLayout {
-            TextField {
-                id: titleInput
-                objectName: "privateTaskTitleInput"
-                Layout.fillWidth: true
-                placeholderText: qsTr("Task title")
-                Accessible.name: placeholderText
-                maximumLength: 256
-                onAccepted: if (save.enabled) save.clicked()
-            }
-            TextField {
-                id: dateInput
-                objectName: "privateTaskDueInput"
-                Layout.fillWidth: true
-                placeholderText: qsTr("Optional due date (YYYY-MM-DD)")
-                Accessible.name: placeholderText
-                maximumLength: 10
-                onAccepted: if (save.enabled) save.clicked()
-            }
-            Label {
-                visible: !sheet.validDue(dateInput.text)
-                text: qsTr("Enter a valid date in YYYY-MM-DD format.")
-                color: sheet.appWindow.hint
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-            }
-            TextField {
-                id: reminderInput
-                objectName: "privateTaskReminderInput"
-                Layout.fillWidth: true
-                placeholderText: qsTr("Reminder (YYYY-MM-DD HH:MM)")
-                Accessible.name: qsTr("Reminder date and local time")
-                maximumLength: 16
-                onAccepted: if (save.enabled) save.clicked()
-            }
-            Label {
-                Layout.fillWidth: true
-                visible: reminderInput.text.length > 0
-                text: sheet.draftReminder < 0
-                    ? qsTr("Enter a valid local date and 24-hour time.")
-                    : qsTr("The same instant syncs to your paired devices. Nearline must be running to alert you.")
-                color: sheet.appWindow.hint
-                wrapMode: Text.Wrap
-            }
-            Label {
-                visible: sheet.editError.length > 0
-                text: sheet.editError
-                textFormat: Text.PlainText
-                color: sheet.appWindow.hint
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-            }
-            Button {
-                id: save
-                objectName: "privateTaskSave"
-                text: qsTr("Save")
-                enabled: sheet.available && titleInput.text.trim().length > 0
-                    && sheet.validDue(dateInput.text) && sheet.draftReminder >= 0
-                onClicked: {
-                    const saved = sheet.taskStore.saveWithReminder(sheet.editingId, titleInput.text, dateInput.text,
-                        sheet.draftReminder, sheet.openedTitle, sheet.openedDue, sheet.openedReminder)
-                    if (saved !== false) {
-                        if (!sheet.editingId || dateInput.text !== sheet.openedDue)
-                            sheet.selectedBucket = sheet.bucket(dateInput.text, sheet.calendar)
-                        editor.close()
-                    } else sheet.editError = sheet.taskStore.message || qsTr("Could not save this task.")
+        contentItem: ScrollView {
+            id: editorScroll
+            clip: true
+            contentWidth: availableWidth
+            ColumnLayout {
+                width: editorScroll.availableWidth
+                TextField {
+                    id: titleInput
+                    objectName: "privateTaskTitleInput"
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("Task title")
+                    Accessible.name: placeholderText
+                    maximumLength: 256
+                    onAccepted: if (save.enabled) save.clicked()
+                }
+                TextField {
+                    id: dateInput
+                    objectName: "privateTaskDueInput"
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("Optional due date (YYYY-MM-DD)")
+                    Accessible.name: placeholderText
+                    maximumLength: 10
+                    onAccepted: if (save.enabled) save.clicked()
+                }
+                Label {
+                    visible: !sheet.validDue(dateInput.text)
+                    text: qsTr("Enter a valid date in YYYY-MM-DD format.")
+                    color: sheet.appWindow.hint
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                }
+                Switch {
+                    id: remind
+                    objectName: "privateTaskRemindSwitch"
+                    text: qsTr("Remind me")
+                }
+                GridLayout {
+                    Layout.fillWidth: true
+                    visible: remind.checked
+                    columns: width < 345 ? 2 : 3
+                    columnSpacing: 8
+                    rowSpacing: 3
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Label { text: qsTr("Year"); color: sheet.appWindow.ink }
+                        SpinBox {
+                            id: year
+                            objectName: "privateTaskReminderYear"
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            Accessible.name: qsTr("Year")
+                            editable: true
+                            from: 1970
+                            to: 9999
+                        }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Label { text: qsTr("Month"); color: sheet.appWindow.ink }
+                        SpinBox {
+                            id: month
+                            objectName: "privateTaskReminderMonth"
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            Accessible.name: qsTr("Month")
+                            editable: true
+                            from: 1
+                            to: 12
+                        }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Label { text: qsTr("Day"); color: sheet.appWindow.ink }
+                        SpinBox {
+                            id: day
+                            objectName: "privateTaskReminderDay"
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            Accessible.name: qsTr("Day")
+                            editable: true
+                            from: 1
+                            to: new Date(year.value, month.value, 0).getDate()
+                        }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Label { text: qsTr("Hour (24h)"); color: sheet.appWindow.ink }
+                        SpinBox {
+                            id: hour
+                            objectName: "privateTaskReminderHour"
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            Accessible.name: qsTr("Hour (24h)")
+                            editable: true
+                            from: 0
+                            to: 23
+                        }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Label { text: qsTr("Minute"); color: sheet.appWindow.ink }
+                        SpinBox {
+                            id: minute
+                            objectName: "privateTaskReminderMinute"
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            Accessible.name: qsTr("Minute")
+                            editable: true
+                            from: 0
+                            to: 59
+                        }
+                    }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    visible: remind.checked
+                    text: sheet.draftReminder < 0
+                        ? qsTr("Choose a valid date and local time.")
+                        : qsTr("The reminder syncs to your paired devices when they’re reachable. Each device needs notifications enabled.")
+                    color: sheet.appWindow.hint
+                    wrapMode: Text.Wrap
+                }
+                Label {
+                    visible: sheet.editError.length > 0
+                    text: sheet.editError
+                    textFormat: Text.PlainText
+                    color: sheet.appWindow.hint
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                }
+                Button {
+                    id: save
+                    objectName: "privateTaskSave"
+                    text: qsTr("Save")
+                    enabled: sheet.available && titleInput.text.trim().length > 0
+                        && sheet.validDue(dateInput.text) && sheet.draftReminder >= 0
+                    onClicked: {
+                        const saved = sheet.taskStore.saveWithReminder(sheet.editingId, titleInput.text, dateInput.text,
+                            sheet.draftReminder, sheet.openedTitle, sheet.openedDue, sheet.openedReminder)
+                        if (saved !== false) {
+                            if (!sheet.editingId || dateInput.text !== sheet.openedDue)
+                                sheet.selectedBucket = sheet.bucket(dateInput.text, sheet.calendar)
+                            editor.close()
+                        } else sheet.editError = sheet.taskStore.message || qsTr("Could not save this task.")
+                    }
                 }
             }
         }

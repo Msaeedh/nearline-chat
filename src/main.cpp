@@ -557,6 +557,28 @@ int main(int argc, char **argv) {
     LocalPairing localPairing;
     localPairing.useNearby(&mesh);
     LocalTaskSync nearbyTasks(&privateTaskStore, &localPairing);
+    const auto refreshTaskNotificationState = [&] {
+#ifdef Q_OS_ANDROID
+        const auto ctx = QNativeInterface::QAndroidApplication::context();
+        const auto canNotify = ctx.isValid()
+            && QJniObject::callStaticMethod<jboolean>(androidTaskAlarm, "notificationsAllowed",
+                "(Landroid/content/Context;)Z", ctx.object<jobject>());
+        nearbyTasks.setNotificationState(!notices.enabled() || !notices.systemAlerts()
+            || (ctx.isValid() && !canNotify) ? 1 : (nativeTaskReminders && canNotify ? 2 : 0));
+#else
+        nearbyTasks.setNotificationState(!notices.enabled() ? 1 : (windowsTaskReminders.enabled() ? 2 : 0));
+#endif
+    };
+    QObject::connect(&notices, &Notices::enabledChanged, &nearbyTasks, refreshTaskNotificationState);
+    QObject::connect(&notices, &Notices::systemAlertsChanged, &nearbyTasks, refreshTaskNotificationState);
+#ifdef Q_OS_ANDROID
+    QObject::connect(&notices, &Notices::androidDeliveryChanged, &nearbyTasks, refreshTaskNotificationState);
+    QObject::connect(&app, &QGuiApplication::applicationStateChanged, &nearbyTasks,
+        [&](Qt::ApplicationState state) { if (state == Qt::ApplicationActive) refreshTaskNotificationState(); });
+#else
+    QObject::connect(&windowsTaskReminders, &WindowsTaskReminders::changed, &nearbyTasks, refreshTaskNotificationState);
+#endif
+    refreshTaskNotificationState();
     DeviceCompanion companion(&localPairing, &mesh);
     LinkedSchedules linkedSchedules(&localPairing, &mesh, &companion,
         linkedSchedulePreview && scheduleFixture && scheduleFixture->isValid() ? scheduleFixture->path()
@@ -647,6 +669,7 @@ int main(int argc, char **argv) {
     QObject::connect(&preferences, &Preferences::languageChanged, &engine, applyLanguage);
     applyLanguage();
     engine.rootContext()->setContextProperty(QStringLiteral("privateTaskStore"), &privateTaskStore);
+    engine.rootContext()->setContextProperty(QStringLiteral("privateTaskSync"), &nearbyTasks);
     engine.rootContext()->setContextProperty(QStringLiteral("deviceSchedule"), &deviceSchedule);
     engine.rootContext()->setContextProperty(QStringLiteral("linkedSchedules"), &linkedSchedules);
     engine.rootContext()->setContextProperty(QStringLiteral("localPairing"), &localPairing);

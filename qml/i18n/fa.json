@@ -1089,5 +1089,10 @@
   "No matching items in this folder.": "موردی مطابق جست‌وجو در این پوشه نیست.",
   "Folders": "پوشه‌ها",
   "Actions for %1": "عملیات برای %1",
-  "Delete “%1” from %2?": "«%1» از %2 حذف شود؟"
+  "Delete “%1” from %2?": "«%1» از %2 حذف شود؟",
+  "Scheduled device actions": "کارهای زمان‌بندی‌شدهٔ دستگاه",
+  "Recent errors": "خطاهای اخیر",
+  "Dismiss error": "بستن خطا",
+  "1 mention": "۱ اشاره",
+  "%1 mentions": "%1 اشاره"
 }

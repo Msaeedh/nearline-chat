@@ -40,8 +40,9 @@ public:
 
     Q_INVOKABLE bool enablePhonePairing();
     Q_INVOKABLE bool begin(const QString &peerId);
-    Q_INVOKABLE bool confirm(const QString &sixDigits);
-    Q_INVOKABLE bool approvePhone();
+    Q_INVOKABLE bool confirm(const QString &sixDigits, int permissions);
+    Q_INVOKABLE bool approvePhone(int permissions);
+    int pairingPermissions(const QString &id) const;
     Q_INVOKABLE void cancel();
     Q_INVOKABLE bool forget(const QString &peerId);
 
@@ -52,7 +53,7 @@ signals:
 
 private:
     struct Route { QString id, name, type, address; QByteArray pin; quint16 port = 0; };
-    struct Pair { QString name, type; QByteArray pin; QString suffix; };
+    struct Pair { QString name, type; QByteArray pin; QString suffix; int permissions = -1; bool pending = false; };
     enum class Phase { Idle, Ready, Tls, Hello, Commit, PcReveal, PhoneReveal, Enter,
                        Show, PhoneApprove, Done, Receipt };
     static QString normalizedType(const QString &platform);
@@ -89,4 +90,6 @@ private:
     Phase phase_ = Phase::Idle;
     bool incoming_ = false;
     int attempts_ = 0;
+    int pendingPermissions_ = -1;
+    bool savedDuringHandshake_ = false;
 };

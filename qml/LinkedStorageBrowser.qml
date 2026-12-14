@@ -19,6 +19,19 @@ ColumnLayout {
     readonly property bool volumeList: Boolean(bridge.storageVolumeList)
     readonly property var transfer: bridge.storageTransfer || ({})
     readonly property string comparisonState: bridge.storageComparisonState || ""
+    // A busy folder navigation should not accidentally close the whole session.
+    function backWithinStorage() {
+        if (!visible) return false
+        if (busy) return true
+        if (comparisonState !== "") {
+            bridge.clearStorageComparison()
+            return true
+        }
+        if (!bridge.storageCanGoBack) return false
+        bridge.storageBack()
+        return true
+    }
+
     property string dialogLocation: ""
     property string pendingRemoval: ""
     spacing: 7
@@ -66,8 +79,8 @@ ColumnLayout {
     }
     readonly property int viewMode: volumeList ? 0 : Math.max(0, Math.min(3, viewSettings.mode))
     readonly property bool iconView: viewMode >= 2
-    readonly property real cardWidth: viewMode === 3 ? 150 : 116
-    readonly property int columns: iconView ? Math.max(1, Math.floor((list.width - 3) / (cardWidth + 6))) : 1
+    readonly property real cardWidth: volumeList ? 220 : viewMode === 3 ? 150 : 116
+    readonly property int columns: iconView || volumeList ? Math.max(1, Math.floor((list.width - 3) / (cardWidth + 6))) : 1
     readonly property var visualRows: {
         const rows = []
         let section = ""
@@ -245,18 +258,21 @@ ColumnLayout {
     ColumnLayout {
         Layout.fillWidth: true
         visible: browser.comparisonState === "" && !browser.volumeList
-        TextField {
-            id: storageSearch
-            objectName: "linkedStorageSearch"
-            Layout.fillWidth: true
-            placeholderText: qsTr("Search this folder")
-            Accessible.name: placeholderText
-            palette.text: browser.app.ink
-            palette.base: browser.app.raised
-            palette.placeholderText: browser.app.hint
-        }
         RowLayout {
             Layout.fillWidth: true
+            spacing: 4
+            TextField {
+                id: storageSearch
+                objectName: "linkedStorageSearch"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                Layout.preferredWidth: 180
+                placeholderText: qsTr("Search this folder")
+                Accessible.name: placeholderText
+                palette.text: browser.app.ink
+                palette.base: browser.app.raised
+                palette.placeholderText: browser.app.hint
+            }
             NLComboBox {
                 id: typePicker
                 objectName: "linkedStorageTypeFilter"
@@ -277,19 +293,20 @@ ColumnLayout {
                 model: [qsTr("Name: A to Z"), qsTr("Name: Z to A"), qsTr("Largest first"),
                         qsTr("Smallest first"), qsTr("File type")]
             }
-        }
-        NLComboBox {
-            id: viewPicker
-            objectName: "linkedStorageViewMode"
-            Layout.fillWidth: true
-            theme: browser.app
-            Accessible.name: qsTr("Folder view")
-            model: [qsTr("List"), qsTr("Details"), qsTr("Small icons"), qsTr("Large icons")]
-            currentIndex: browser.viewMode
-            onActivated: index => {
-                viewSettings.mode = index
-                viewSettings.setValue("mode", index)
-                viewSettings.sync()
+            NLComboBox {
+                id: viewPicker
+                Layout.minimumWidth: 0
+                objectName: "linkedStorageViewMode"
+                Layout.fillWidth: true
+                theme: browser.app
+                Accessible.name: qsTr("Folder view")
+                model: [qsTr("List"), qsTr("Details"), qsTr("Small icons"), qsTr("Large icons")]
+                currentIndex: browser.viewMode
+                onActivated: index => {
+                    viewSettings.mode = index
+                    viewSettings.setValue("mode", index)
+                    viewSettings.sync()
+                }
             }
         }
         Label {
@@ -504,6 +521,10 @@ ColumnLayout {
         }
     }
 
+    component StorageMenuItem: MenuItem {
+        height: visible ? implicitHeight : 0
+    }
+
     component StorageItem: Rectangle {
         id: item
         required property var entry
@@ -515,6 +536,13 @@ ColumnLayout {
         radius: 8
         color: browser.app.sidebar
         border.color: browser.app.divider
+
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton
+            enabled: item.directory && primary.enabled
+            onClicked: primary.clicked()
+        }
 
         GridLayout {
             anchors.fill: parent
@@ -630,31 +658,32 @@ ColumnLayout {
 
         Menu {
             id: actions
+            spacing: 0
             palette.window: browser.app.sidebar
             palette.windowText: browser.app.ink
             palette.base: browser.app.raised
             palette.text: browser.app.ink
             palette.highlight: browser.app.accent
             onAboutToShow: if (!primary.enabled) Qt.callLater(() => actions.close())
-            MenuItem {
+            StorageMenuItem {
                 text: item.directory ? qsTr("Open folder") : qsTr("Download")
                 enabled: primary.enabled
                 onTriggered: primary.clicked()
             }
-            MenuItem {
+            StorageMenuItem {
                 text: qsTr("Prepare Explorer drag…")
                 visible: Qt.platform.os === "windows" && !Boolean(browser.bridge.nativeStorageDrag)
                     && !browser.volumeList && !item.directory
                 enabled: primary.enabled && visible
                 onTriggered: browser.prepareDrag(item.name)
             }
-            MenuItem {
+            StorageMenuItem {
                 text: qsTr("Rename…")
                 visible: Boolean(browser.bridge.storageRenameAvailable)
                 enabled: primary.enabled && visible && !browser.volumeList
                 onTriggered: browser.beginRename(item.name, item.directory)
             }
-            MenuItem {
+            StorageMenuItem {
                 text: qsTr("Delete…")
                 enabled: primary.enabled && !browser.volumeList
                 onTriggered: browser.confirmRemoval(item.name, item.directory)
@@ -721,7 +750,7 @@ ColumnLayout {
                     delegate: StorageItem {
                         required property var modelData
                         entry: modelData
-                        width: browser.iconView
+                        width: browser.volumeList ? Math.min(browser.cardWidth, cards.width) : browser.iconView
                             ? Math.max(1, Math.floor((cards.width - cards.spacing * (browser.columns - 1)) / browser.columns))
                             : cards.width
                         height: implicitHeight
