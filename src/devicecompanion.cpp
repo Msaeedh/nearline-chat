@@ -11,6 +11,7 @@
 #include <QDesktopServices>
 
 #include <QBuffer>
+#include <QDebug>
 #include <QDir>
 #include <QFileInfo>
 #include <QPointer>
@@ -91,6 +92,9 @@ QString sessionFailureText(SessionFailure failure) {
     case SessionFailure::PlatformPermission: text = DeviceCompanion::tr("The operating system did not grant the required access on the other device."); break;
     case SessionFailure::DisplaySelectionRequired: text = DeviceCompanion::tr("Choose an extended display in the PC’s saved access settings first."); break;
     case SessionFailure::SystemMicOutputRequired: text = DeviceCompanion::tr("Choose a verified VB-CABLE playback output on the PC in this phone’s Device Connections permissions."); break;
+    case SessionFailure::WindowsPlaybackNeedsUnlockedPc: text = DeviceCompanion::tr("Unlock the Windows PC, then try Playback Audio again."); break;
+    case SessionFailure::WindowsPlaybackNoOutput: text = DeviceCompanion::tr("Windows has no default playback device. Select speakers or headphones in Windows Sound settings and try again."); break;
+    case SessionFailure::WindowsPlaybackCaptureFailed: text = DeviceCompanion::tr("Windows could not capture playback audio. Check that sound plays through the selected Windows output, then try again."); break;
     case SessionFailure::PairingRemoved: text = DeviceCompanion::tr("The connection ended because the pairing is no longer valid."); break;
     }
     return withCode(static_cast<DiagnosticCode>(int(failure)), text);
@@ -171,6 +175,11 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
             wire_.refuse(SessionFailure::PermissionDisabled); return;
         }
         if (caps != Policy::Shutdown && localLockState() != LockState::Unlocked) {
+#ifdef Q_OS_WIN
+            if (caps == Policy::Audio) {
+                wire_.refuse(SessionFailure::WindowsPlaybackNeedsUnlockedPc); return;
+            }
+#endif
             wire_.refuse(SessionFailure::CapabilityUnavailable); return;
         }
 #ifdef Q_OS_ANDROID
@@ -847,8 +856,22 @@ void DeviceCompanion::approve(bool control) {
         lockAge_.start();
         setState("playbackConsent", tr("Android may call this screen casting or microphone permission. Nearline captures supported playback only. Approve both prompts to continue."));
 #else
-        if (Win::lockState() != Win::LockState::Unlocked || !audioCapture_.start(true)
-                || !wire_.approveLocally(Policy::Audio)) wire_.refuse(SessionFailure::CapabilityUnavailable);
+        if (Win::lockState() != Win::LockState::Unlocked) {
+            wire_.refuse(SessionFailure::WindowsPlaybackNeedsUnlockedPc);
+            return;
+        }
+        QString error;
+        Nearline::WindowsPlaybackCapture::StartFailure failure;
+        if (!audioCapture_.start(true, &error, &failure)) {
+            qWarning().noquote() << "Windows playback capture:" << error;
+            wire_.refuse(failure == Nearline::WindowsPlaybackCapture::StartFailure::NoOutput
+                         ? SessionFailure::WindowsPlaybackNoOutput : SessionFailure::WindowsPlaybackCaptureFailed);
+            return;
+        }
+        if (!wire_.approveLocally(Policy::Audio)) {
+            audioCapture_.stop();
+            wire_.refuse(SessionFailure::CapabilityUnavailable);
+        }
 #endif
         return;
     }

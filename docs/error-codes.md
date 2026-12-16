@@ -88,6 +88,9 @@ This catalog is incremental; an error without a code may still occur. Success, o
 | NL-1355 | The rename target already exists; it was not replaced. |
 | NL-1356 | This filesystem does not support a no-overwrite rename. |
 | NL-1357 | The linked filesystem could not rename the source. |
+| NL-1358 | Windows playback sharing requires an unlocked PC session. |
+| NL-1359 | No default Windows playback output was found. Select working speakers or headphones in Windows Sound settings. |
+| NL-1360 | Windows could not start capturing the selected playback output. Verify the output works and try again. |
 
 ## Rooms
 

@@ -12,6 +12,7 @@ class WindowsPlaybackCapture final
 {
 public:
     enum class Read { NoData, Packet, Stopped, Error };
+    enum class StartFailure { None, NoOutput, CaptureFailed };
     struct Format { int sampleRate = 0; int channels = 0; };
     struct Packet {
         QByteArray pcm16le;
@@ -23,7 +24,7 @@ public:
     WindowsPlaybackCapture(const WindowsPlaybackCapture &) = delete;
     WindowsPlaybackCapture &operator=(const WindowsPlaybackCapture &) = delete;
 
-    bool start(bool localApproval, QString *error = nullptr);
+    bool start(bool localApproval, QString *error = nullptr, StartFailure *failure = nullptr);
     void stop();
     Format format() const;
     Read read(Packet &packet, QString *error = nullptr);

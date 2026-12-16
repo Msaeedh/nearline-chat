@@ -46,14 +46,18 @@ struct WindowsPlaybackCapture::State
 WindowsPlaybackCapture::WindowsPlaybackCapture() = default;
 WindowsPlaybackCapture::~WindowsPlaybackCapture() = default;
 
-bool WindowsPlaybackCapture::start(bool localApproval, QString *error)
+bool WindowsPlaybackCapture::start(bool localApproval, QString *error, StartFailure *failure)
 {
     stop();
     if (error)
         error->clear();
-    const auto fail = [error](const QString &message) {
+    if (failure)
+        *failure = StartFailure::None;
+    const auto fail = [error, failure](const QString &message, StartFailure reason = StartFailure::CaptureFailed) {
         if (error)
             *error = message;
+        if (failure)
+            *failure = reason;
         return false;
     };
     if (!localApproval)
@@ -74,9 +78,15 @@ bool WindowsPlaybackCapture::start(bool localApproval, QString *error)
         return fail(QStringLiteral("Could not open Windows audio devices."));
     IMMDevice *device = nullptr;
     result = enumerator->GetDefaultAudioEndpoint(eRender, eMultimedia, &device);
+    // Some setups have a desktop default but no multimedia-role default.
+    const HRESULT noEndpoint = HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+    if (result == noEndpoint)
+        result = enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device);
     enumerator->Release();
+    if (result == noEndpoint || (SUCCEEDED(result) && !device))
+        return fail(QStringLiteral("No Windows playback device is available."), StartFailure::NoOutput);
     if (FAILED(result))
-        return fail(QStringLiteral("No Windows playback device is available."));
+        return fail(QStringLiteral("Could not find the default Windows playback device."));
     result = device->Activate(__uuidof(IAudioClient), CLSCTX_INPROC_SERVER, nullptr,
                               reinterpret_cast<void **>(&next->audioClient));
     device->Release();
@@ -104,7 +114,7 @@ bool WindowsPlaybackCapture::start(bool localApproval, QString *error)
     }
     const int bits = mix->wBitsPerSample;
     if ((!integer && !next->floatingPoint) ||
-        (next->floatingPoint ? bits != 32 : (bits != 16 && bits != 24 && bits != 32)) ||
+        (next->floatingPoint ? bits != 32 : (bits != 8 && bits != 16 && bits != 24 && bits != 32)) ||
         mix->nChannels < 1 || mix->nChannels > 8 ||
         mix->nSamplesPerSec < 8000 || mix->nSamplesPerSec > 192000 ||
         mix->nBlockAlign != mix->nChannels * (bits / 8))
@@ -116,7 +126,7 @@ bool WindowsPlaybackCapture::start(bool localApproval, QString *error)
 
     constexpr REFERENCE_TIME requestedBuffer = 1000000; // 100 ms in 100 ns units.
     result = next->audioClient->Initialize(AUDCLNT_SHAREMODE_SHARED,
-                                            AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_NOPERSIST,
+                                            AUDCLNT_STREAMFLAGS_LOOPBACK,
                                             requestedBuffer, 0, mix.get(), nullptr);
     if (FAILED(result))
         return fail(QStringLiteral("Windows could not start loopback capture on this device."));
@@ -194,6 +204,9 @@ WindowsPlaybackCapture::Read WindowsPlaybackCapture::read(Packet &packet, QStrin
                     std::memcpy(&f, sample, sizeof(f));
                     const float limited = std::isfinite(f) ? std::clamp(f, -1.0f, 1.0f) : 0.0f;
                     value = quint16(int(std::lround(limited * (limited < 0 ? 32768.0f : 32767.0f))));
+                } else if (stride == 1) {
+                    // 8-bit PCM is unsigned, with silence at 128.
+                    value = quint16((int(*sample) - 128) * 256);
                 } else {
                     // PCM extensible valid bits are left-aligned inside the container.
                     value = quint16(sample[stride - 2]) | (quint16(sample[stride - 1]) << 8);

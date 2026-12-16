@@ -306,6 +306,8 @@ bool DeviceSessionWire::consume(char kind, const QByteArray &payload) {
         case Failure::Protocol: case Failure::CapabilityUnavailable: case Failure::LockPermission:
         case Failure::NoExtendedDisplay: case Failure::PermissionNotConfigured: case Failure::PermissionDisabled:
         case Failure::PlatformPermission: case Failure::DisplaySelectionRequired: case Failure::SystemMicOutputRequired:
+        case Failure::WindowsPlaybackNeedsUnlockedPc: case Failure::WindowsPlaybackNoOutput:
+        case Failure::WindowsPlaybackCaptureFailed:
             finish(reason);
             return true;
         default: return false;
