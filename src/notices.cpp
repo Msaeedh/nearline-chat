@@ -59,8 +59,8 @@ Notices::Notices(QObject *parent) : QObject(parent) {
     if (qGuiApp) connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState s) {
         if (s != Qt::ApplicationActive) return;
         startAndroidDeliveryIfAllowed();
-        // Qt can report Active just before Java resumes the visible Activity.
-        QTimer::singleShot(400, this, &Notices::startAndroidDeliveryIfAllowed);
+        // Java also observes Activity resume and window focus, independently
+        // of the ordering of Qt's application state and Android's callbacks.
     });
     updateAndroidDelivery();
 #endif
@@ -113,8 +113,15 @@ void Notices::setBackgroundDelivery(bool value) {
 }
 
 void Notices::setDeliveryProfileReady(bool ready) {
+    if (deliveryProfileReady_ == ready) return;
     deliveryProfileReady_ = ready;
     if (ready) startAndroidDeliveryIfAllowed();
+#ifdef Q_OS_ANDROID
+    else {
+        QJniObject::callStaticMethod<void>(kActivity, "stopDeliveryForeground", "()V");
+        updateAndroidDelivery();
+    }
+#endif
 }
 
 void Notices::stopBackgroundDeliveryForSession() {
@@ -146,18 +153,9 @@ void Notices::requestDeliveryNotifications() {
 void Notices::startAndroidDeliveryIfAllowed() {
 #ifdef Q_OS_ANDROID
     updateAndroidDelivery();
-    if (!backgroundDelivery_ || !deliveryProfileReady_ || deliverySessionEnded_ || deliveryState_ != 0
-            || QGuiApplication::applicationState() != Qt::ApplicationActive) return;
-    if (!QJniObject::callStaticMethod<jboolean>(kActivity, "startDeliveryForeground", "()Z")) {
-        const auto hint = tr("Background delivery could not start. Check Nearline notifications and background activity in Android settings.");
-        if (deliveryStatus_ != hint) {
-            deliveryStatus_ = hint;
-            emit androidDeliveryChanged();
-        }
-        return;
-    }
-    deliveryTimer_.start();
-    updateAndroidDelivery();
+    if (!backgroundDelivery_ || !deliveryProfileReady_ || deliverySessionEnded_) return;
+    QJniObject::callStaticMethod<void>(kActivity, "prepareDeliveryForeground", "()V");
+    if (!deliveryTimer_.isActive()) deliveryTimer_.start();
 #endif
 }
 
@@ -168,6 +166,7 @@ void Notices::updateAndroidDelivery() {
         backgroundDelivery_ = false;
         settings_.setValue(QStringLiteral("notices/backgroundDelivery"), false);
         settings_.sync();
+        QJniObject::callStaticMethod<void>(kActivity, "stopDeliveryForeground", "()V");
         // Keep the durable Android stop marker until Qt has written its setting.
         if (settings_.status() == QSettings::NoError)
             QJniObject::callStaticMethod<void>(kActivity, "clearDeliveryStopPreference", "()V");
@@ -180,15 +179,21 @@ void Notices::updateAndroidDelivery() {
     const bool changed = serviceChanged || full != fullScreenCalls_ || allowed != deliveryNotificationsAllowed_;
     deliveryNotificationsAllowed_ = allowed;
     const bool failedStart = next == 0 && deliveryState_ == 1;
+    const auto previousStatus = deliveryStatus_;
     deliveryState_ = next;
     fullScreenCalls_ = full;
     if (next == 2) deliveryStatus_ = tr("Background delivery is on for this session.");
     else if (next == 1) deliveryStatus_ = tr("Starting background delivery…");
-    else if (serviceChanged) {
-        deliveryStatus_ = failedStart ? tr("Android could not start background delivery.") : QString();
+    else if (backgroundDelivery_ && deliveryProfileReady_ && !deliverySessionEnded_) {
+        deliveryStatus_ = !allowed ? tr("Allow Android notifications to start background delivery.")
+            : failedStart ? tr("Android could not start background delivery.")
+            : tr("Background delivery isn’t running. Check Nearline’s background activity and notifications in Android settings.");
+    } else {
+        deliveryStatus_.clear();
     }
-    if (next == 0) deliveryTimer_.stop();
-    if (changed) emit androidDeliveryChanged();
+    if (next == 0 && (!backgroundDelivery_ || !deliveryProfileReady_ || deliverySessionEnded_))
+        deliveryTimer_.stop();
+    if (changed || previousStatus != deliveryStatus_) emit androidDeliveryChanged();
 #endif
 }
 

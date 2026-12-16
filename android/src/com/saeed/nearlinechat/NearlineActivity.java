@@ -29,6 +29,7 @@ public final class NearlineActivity extends QtActivity {
     private static final AtomicReference<String> pendingInvite = new AtomicReference<>();
     private static volatile Context application;
     private static volatile boolean nearbyMulticastRequested;
+    private static volatile boolean backgroundDeliveryWanted;
     // Owned and touched on the Android main looper, not by an Activity
     // instance: the foreground delivery session also needs LAN discovery.
     private static final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -77,7 +78,13 @@ public final class NearlineActivity extends QtActivity {
     public void onResume() {
         super.onResume();
         resumed.set(this);
+        maybeStartDeliveryFromVisibleActivity();
         updateNearbyMulticast();
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) maybeStartDeliveryFromVisibleActivity();
     }
 
     // Bit 0: a Wi-Fi/Ethernet LAN can carry IPv4 Nearby discovery.
@@ -209,7 +216,7 @@ public final class NearlineActivity extends QtActivity {
         if (ownsSavePicker) finishSavePicker("");
         if (isFinishing()) {
             NearlineHostService.stop(application);
-            NearlineDeliveryService.stop(application);
+            stopDeliveryForeground();
             NearlineNotifications.clearCalls(application);
         }
         updateNearbyMulticast();
@@ -597,14 +604,27 @@ public final class NearlineActivity extends QtActivity {
         NearlineHostService.stop(application);
     }
 
-    // Never start from a receiver, an alert action, or a suspended Qt activity.
-    public static boolean startDeliveryForeground() {
-        NearlineActivity activity = resumed.get();
-        return activity != null && !activity.isFinishing()
-            && NearlineNotifications.canNotify(activity) && NearlineDeliveryService.start(activity);
+    // Qt supplies the saved preference once the user profile is ready. Native
+    // lifecycle callbacks start the notification before the screen goes dark;
+    // a screen-off receiver or suspended Activity must not start a service.
+    public static void prepareDeliveryForeground() {
+        backgroundDeliveryWanted = true;
+        mainHandler.post(NearlineActivity::maybeStartDeliveryFromVisibleActivity);
+    }
+
+    private static void maybeStartDeliveryFromVisibleActivity() {
+        final NearlineActivity activity = resumed.get();
+        if (!backgroundDeliveryWanted || activity == null || activity.isFinishing()
+                || activity.isDestroyed() || NearlineDeliveryService.state() != 0
+                || NearlineDeliveryService.stopPreferencePending(activity)
+                || !NearlineNotifications.canNotify(activity)) return;
+        final android.os.PowerManager power = activity.getSystemService(android.os.PowerManager.class);
+        if (power == null || !power.isInteractive()) return;
+        NearlineDeliveryService.start(activity);
     }
 
     public static void stopDeliveryForeground() {
+        backgroundDeliveryWanted = false;
         NearlineDeliveryService.stop(application);
     }
 

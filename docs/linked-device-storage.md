@@ -70,3 +70,18 @@ With it on, verify a folder listing and transfer while the screen is dark, inclu
 with immediate ordinary keyguard enabled. Wake to the lock screen and verify the
 session ends and a fresh request is refused until the phone is unlocked. Repeat
 with the background notification stopped and with the paired grant revoked.
+
+
+### Android screen-off connection check
+
+With Background delivery enabled and notifications allowed, open Nearline and
+wait for its ongoing background-delivery notification **before** switching off
+the display. Test that the PC can still see the paired phone and send a Nearby
+message while the screen is dark. Repeat after going Home before switching off
+the display. Check each path again after opening and closing Android
+notification settings. Then turn Background delivery off and verify the
+ongoing notice goes away and does not restart when Nearline regains focus.
+
+This check is for connection and message delivery. The optional paired storage
+session still follows the separate screen-off grant described above, and
+Android or the device manufacturer can still restrict background networking.
