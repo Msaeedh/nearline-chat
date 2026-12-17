@@ -295,7 +295,8 @@ Item {
     }
     function sendFromComposer() {
         if (hasRoomFiles) {
-            sendRoomFiles()
+            if (roomFiles.length > 1) roomBatchReview.present(roomFiles, roomId)
+            else sendRoomFiles()
         } else if (recordingHere || hasRoomVoiceDraft) {
             if (!canRecordRoomVoice || pendingVoiceSend.length) return
             if (recordingHere) {
@@ -1097,7 +1098,7 @@ Item {
                 Layout.fillWidth: true
                 elide: Text.ElideRight
                 text: view.roomFiles.length === 1 ? view.roomFiles[0].name
-                    : view.roomFiles.length + " files · " + view.roomFiles.map(file => file.name).join(", ")
+                    : qsTr("%1 files staged").arg(view.roomFiles.length)
             }
         }
         Quiet {
@@ -1205,6 +1206,13 @@ Item {
         }
     }
 
+    AttachmentBatchReview {
+        id: roomBatchReview
+        app: view.app
+        onConfirmed: draft => {
+            if (view.visible && !view.showingPeople && draft.owner === view.roomId) view.sendRoomFiles()
+        }
+    }
     Popup {
         id: confirmDelete
         property string requestedRoom: ""

@@ -817,6 +817,8 @@ ApplicationWindow {
             if (attachments.recording) {
                 pendingVoiceSend = conversationKey
                 attachments.stopRecording()
+            } else if (fileBatch.length > 1) {
+                directBatchReview.present(fileBatch, conversationKey)
             } else {
                 sendAttachment()
             }
@@ -2670,16 +2672,6 @@ ApplicationWindow {
                                         }
                                     }
 
-                                    SmallText {
-                                        visible: win.fileBatch.length > 1
-                                        Layout.fillWidth: true
-                                        text: win.fileBatch.map(file => file.name).join("  ·  ")
-                                        textFormat: Text.PlainText
-                                        wrapMode: Text.Wrap
-                                        maximumLineCount: 3
-                                        elide: Text.ElideRight
-                                    }
-
                                     RowLayout {
                                         Layout.fillWidth: true
                                         spacing: 3
@@ -3878,6 +3870,13 @@ ApplicationWindow {
         }
         function onChatFilesChosen(urls, error) { win.acceptChatFiles(urls, error) }
         function onRecordingFinalized() { win.finishDirectVoiceSend() }
+    }
+    AttachmentBatchReview {
+        id: directBatchReview
+        app: win
+        onConfirmed: draft => {
+            if (draft.owner === win.conversationKey && !win.roomWorkspaceVisible) win.sendAttachment()
+        }
     }
     FileDialog {
         id: openFileDialog

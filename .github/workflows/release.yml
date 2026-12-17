@@ -1,15 +1,15 @@
-name: "Test-only: Nearline 1.6.10"
+name: "Test-only: Nearline 1.6.11"
 
 on:
   push:
-    branches: [work/nearline-1.6.10-audio]
+    branches: [work/nearline-1.6.11]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: nearline-playback-audio-test-${{ github.ref }}
+  group: nearline-release-candidate-test-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -23,7 +23,7 @@ jobs:
     steps:
       - id: version
         shell: bash
-        run: echo "label=v1.6.10" >> "$GITHUB_OUTPUT"
+        run: echo "label=v1.6.11" >> "$GITHUB_OUTPUT"
 
   windows:
     needs: version

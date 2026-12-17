@@ -93,8 +93,9 @@ QString sessionFailureText(SessionFailure failure) {
     case SessionFailure::DisplaySelectionRequired: text = DeviceCompanion::tr("Choose an extended display in the PC’s saved access settings first."); break;
     case SessionFailure::SystemMicOutputRequired: text = DeviceCompanion::tr("Choose a verified VB-CABLE playback output on the PC in this phone’s Device Connections permissions."); break;
     case SessionFailure::WindowsPlaybackNeedsUnlockedPc: text = DeviceCompanion::tr("Unlock the Windows PC, then try Playback Audio again."); break;
-    case SessionFailure::WindowsPlaybackNoOutput: text = DeviceCompanion::tr("Windows has no default playback device. Select speakers or headphones in Windows Sound settings and try again."); break;
+    case SessionFailure::WindowsPlaybackNoOutput: text = DeviceCompanion::tr("Windows has no usable default output. In Windows Settings → System → Sound → Output, select speakers or headphones and try again."); break;
     case SessionFailure::WindowsPlaybackCaptureFailed: text = DeviceCompanion::tr("Windows could not capture playback audio. Check that sound plays through the selected Windows output, then try again."); break;
+    case SessionFailure::AndroidPlaybackPermission: text = DeviceCompanion::tr("Open Nearline on the phone and retry. On the phone, allow screen casting and microphone access when asked."); break;
     case SessionFailure::PairingRemoved: text = DeviceCompanion::tr("The connection ended because the pairing is no longer valid."); break;
     }
     return withCode(static_cast<DiagnosticCode>(int(failure)), text);
@@ -134,9 +135,19 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
         flushClipboard();
     });
 #ifdef Q_OS_ANDROID
-    connect(qGuiApp, &QGuiApplication::focusWindowChanged, this, [this] {
-        QTimer::singleShot(80, this, [this] { flushClipboard(); });
-    });
+    // Android permits clipboard reads only while this Activity has input
+    // focus. Recheck on return from another app even if Qt did not emit
+    // QClipboard::dataChanged for the copy made while we were away.
+    const auto refreshFocusedClipboard = [this] {
+        if (!clipboardActive()) return;
+        QTimer::singleShot(100, this, [this] {
+            if (!clipboardForeground()) return;
+            flushClipboard();
+            (void)sendClipboard(false);
+        });
+    };
+    connect(qGuiApp, &QGuiApplication::focusWindowChanged, this, refreshFocusedClipboard);
+    connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, refreshFocusedClipboard);
 #endif
     audioTimer_.setInterval(15);
     connect(&audioTimer_, &QTimer::timeout, this, &DeviceCompanion::audioTick);
@@ -247,6 +258,16 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, QObject *pa
         granted_ = caps;
         lastClipboardText_.clear();
         clipboardStatus_.clear();
+#ifdef Q_OS_ANDROID
+        // Do not export the previous clipboard just because the user started
+        // a session. The explicit Send action can still send that value.
+        if (clipboardActive() && clipboardForeground() &&
+                QJniObject::callStaticMethod<jboolean>(activity, "clipboardTextEligible", "()Z")) {
+            const auto *mime = QGuiApplication::clipboard()->mimeData();
+            if (mime && !mime->hasUrls() && mime->hasText() && mime->text().size() <= 8192)
+                lastClipboardText_ = mime->text();
+        }
+#endif
         if (caps == Policy::Clipboard) {
             setState("clipboardSync", tr("Text clipboard is linked. Send copied text, or copy new text while Nearline can access the clipboard."));
             return;
@@ -850,7 +871,7 @@ void DeviceCompanion::approve(bool control) {
 #ifdef Q_OS_ANDROID
         ++audioSession_;
         if (!QJniObject::callStaticMethod<jboolean>(activity, "requestDevicePlayback", "(J)Z", jlong(audioSession_))) {
-            wire_.refuse(SessionFailure::PlatformPermission);
+            wire_.refuse(SessionFailure::AndroidPlaybackPermission);
             return;
         }
         lockAge_.start();
@@ -1026,7 +1047,7 @@ void DeviceCompanion::tick() {
         } else if (lockAge_.elapsed() >= 50000 ||
             (lockAge_.elapsed() >= 1800 && value == 0 &&
              !QJniObject::callStaticMethod<jboolean>(activity, "playbackRequestPending", "(J)Z", jlong(audioSession_))))
-            wire_.refuse(SessionFailure::PlatformPermission);
+            wire_.refuse(SessionFailure::AndroidPlaybackPermission);
         return;
     }
 #endif
@@ -1100,7 +1121,15 @@ void DeviceCompanion::tick() {
         }
         QByteArray jpeg;
         QBuffer out(&jpeg);
-        if (out.open(QIODevice::WriteOnly) && frame.save(&out, "JPEG", 65)) wire_.sendFrame(jpeg);
+        // Preserve the established receiver/wire limits even for busy 1080p desktops.
+        for (const int quality : {78, 64, 46, 28}) {
+            jpeg.clear();
+            if (!out.open(QIODevice::WriteOnly)) break;
+            const bool encoded = frame.save(&out, "JPEG", quality);
+            out.close();
+            if (!encoded) break;
+            if (jpeg.size() <= 900 * 1024) { wire_.sendFrame(jpeg); break; }
+        }
     }
 #endif
 }
@@ -1335,7 +1364,8 @@ void DeviceCompanion::receive(quint32 cap, const QJsonObject &args) {
     const bool screenControl = state_ == "sharing" && cap == Policy::Control && (granted_ & Policy::Control);
     const auto pointerKind = args.value("kind").toString();
     if (pointerSession || (screenControl && (pointerKind == "move" || pointerKind == "click"
-            || pointerKind == "scroll" || pointerKind == "button" || pointerKind == "gesture"))) {
+            || pointerKind == "scroll" || pointerKind == "button" || pointerKind == "gesture"
+            || pointerKind == "editing-key"))) {
         if (!windows_.pointerActive()) { stop(); return; }
         if (pointerKind == "move" && args.size() == 3)
             (void)windows_.pointerMove(args.value("dx").toInt(121), args.value("dy").toInt(121));
@@ -1347,6 +1377,8 @@ void DeviceCompanion::receive(quint32 cap, const QJsonObject &args) {
             (void)windows_.pointerButton(args.value("down").toBool());
         else if (pointerKind == "gesture" && args.size() == 2)
             (void)windows_.pointerGesture(args.value("action").toInt(-1));
+        else if (pointerKind == "editing-key" && args.size() == 2 && args.value("enter").isBool())
+            (void)windows_.pointerEditingKey(args.value("enter").toBool() ? Win::Key::Enter : Win::Key::Backspace);
         else if (pointerKind == "text" && args.size() == 2)
             (void)windows_.text(args.value("text").toString());
         return;
@@ -1411,6 +1443,19 @@ bool DeviceCompanion::touchpadGesture(int action) {
 
 bool DeviceCompanion::touchpadText(const QString &text) {
     return !text.isEmpty() && text.size() <= 128 && sendTouchpad({{"kind", "text"}, {"text", text}});
+}
+
+bool DeviceCompanion::touchpadEditingKey(bool enter) {
+    return sendTouchpad({{"kind", "editing-key"}, {"enter", enter}});
+}
+
+void DeviceCompanion::setViewerLandscape(bool enabled) {
+#ifdef Q_OS_ANDROID
+    if (!enabled || (state_ == "viewing" && !androidTarget_))
+        QJniObject::callStaticMethod<void>(activity, "setDeviceViewerLandscape", "(Z)V", jboolean(enabled));
+#else
+    Q_UNUSED(enabled)
+#endif
 }
 
 bool DeviceCompanion::tap(double x, double y) {

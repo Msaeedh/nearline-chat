@@ -35,6 +35,7 @@
 #ifdef Q_OS_ANDROID
 #include "incomingsharecache.h"
 #include <QJniObject>
+#include <QJniEnvironment>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -437,7 +438,15 @@ QVariantMap Attachments::prepareClipboardPhoto(int limit) {
     if (value == QStringLiteral("unreadable")) return {{"clipboardImage", true}};
     const QUrl uri(value);
     if (uri.scheme() == QStringLiteral("content")) {
-        const auto bytes = readBounded(filePath(uri), 20 * 1024 * 1024);
+        const auto encodedUri = QJniObject::fromString(value);
+        const auto imageBytes = QJniObject::callStaticObjectMethod("com/saeed/nearlinechat/NearlineActivity",
+            "readClipboardImage", "(Ljava/lang/String;)[B", encodedUri.object<jstring>());
+        if (!imageBytes.isValid()) return {{"clipboardImage", true}};
+        QJniEnvironment env;
+        const auto nativeBytes = imageBytes.object<jbyteArray>();
+        QByteArray bytes(env->GetArrayLength(nativeBytes), Qt::Uninitialized);
+        if (bytes.isEmpty()) return {{"clipboardImage", true}};
+        env->GetByteArrayRegion(nativeBytes, 0, bytes.size(), reinterpret_cast<jbyte *>(bytes.data()));
         QBuffer source;
         source.setData(bytes);
         if (!source.open(QIODevice::ReadOnly)) return {{"clipboardImage", true}};

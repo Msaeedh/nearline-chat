@@ -3,6 +3,9 @@
 #include <QPointingDevice>
 #include <QQmlApplicationEngine>
 #include <QQuickWindow>
+#include <QQuickItem>
+#include <QInputMethodEvent>
+#include <QKeyEvent>
 #include <QTimer>
 #include <QtGui/qtestsupport_gui.h>
 
@@ -85,5 +88,33 @@ int main(int argc, char **argv)
     CHECK(count("gesture") == 1);
     swipe(4, QPoint(60, 0));
     CHECK(count("gesture") == 3);
+
+    auto *pad = window->findChild<QQuickItem *>("testTouchpad");
+    auto *editor = window->findChild<QQuickItem *>("phoneTouchpadLiveEditor");
+    CHECK(pad && editor);
+    pad->setProperty("keyboardOpen", true);
+    editor->forceActiveFocus();
+    CHECK(editor->hasActiveFocus());
+    const QString anchor = editor->property("text").toString();
+    QInputMethodEvent composition(QStringLiteral("uncommitted"), {});
+    QCoreApplication::sendEvent(editor, &composition);
+    wait(20);
+    CHECK(window->property("keyboardLog").toString().isEmpty());
+    QInputMethodEvent commit;
+    const auto typed = QString::fromUtf8("Hello 🌍");
+    commit.setCommitString(typed);
+    QCoreApplication::sendEvent(editor, &commit);
+    wait(20);
+    CHECK(window->property("keyboardLog").toString() == typed);
+    CHECK(editor->property("text").toString() == anchor);
+    QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+    QCoreApplication::sendEvent(editor, &enter);
+    // Simulate a virtual keyboard that deletes the local anchor via IME,
+    // instead of emitting a Qt::Key_Backspace key event.
+    QInputMethodEvent erase;
+    erase.setCommitString({}, -1, 1);
+    QCoreApplication::sendEvent(editor, &erase);
+    wait(20);
+    CHECK(window->property("keyboardLog").toString() == typed + "\n<backspace>");
     return 0;
 }

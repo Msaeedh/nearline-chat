@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.Basic as Basic
 import QtQuick.Layouts
 
 Popup {
@@ -356,13 +357,119 @@ Popup {
         Item { Layout.fillHeight: true; visible: !sheet.available }
     }
 
-    Dialog {
+    component TaskField: Basic.TextField {
+        id: field
+        Layout.fillWidth: true
+        color: sheet.appWindow.ink
+        placeholderTextColor: sheet.appWindow.hint
+        selectionColor: sheet.appWindow.accent
+        selectedTextColor: sheet.appWindow.accentInk
+        background: Rectangle {
+            implicitHeight: 40
+            radius: 8
+            color: sheet.appWindow.raised
+            border.color: field.activeFocus ? sheet.appWindow.accent : sheet.appWindow.divider
+            border.width: field.activeFocus ? 2 : 1
+        }
+    }
+
+    component TaskSpin: Basic.SpinBox {
+        id: spin
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        leftPadding: buttonWidth
+        rightPadding: buttonWidth
+        topPadding: 0
+        bottomPadding: 0
+        implicitHeight: 42
+        readonly property real buttonWidth: Math.min(42, Math.max(32, Math.floor((width - 54) / 2)))
+        contentItem: TextInput {
+            text: spin.displayText
+            color: sheet.appWindow.ink
+            font: spin.font
+            horizontalAlignment: Qt.AlignHCenter
+            verticalAlignment: Qt.AlignVCenter
+            readOnly: !spin.editable
+            selectByMouse: true
+            inputMethodHints: Qt.ImhDigitsOnly
+            validator: spin.validator
+            selectionColor: sheet.appWindow.accent
+            selectedTextColor: sheet.appWindow.accentInk
+        }
+        background: Rectangle {
+            radius: 8
+            color: sheet.appWindow.raised
+            border.color: spin.activeFocus ? sheet.appWindow.accent : sheet.appWindow.divider
+        }
+        down.indicator: Rectangle {
+            x: spin.mirrored ? spin.width - width : 0
+            width: spin.buttonWidth
+            height: spin.height
+            radius: 8
+            color: spin.down.pressed ? sheet.appWindow.divider : "transparent"
+            Text {
+                anchors.centerIn: parent
+                text: "−"
+                color: spin.value > spin.from ? sheet.appWindow.ink : sheet.appWindow.hint
+            }
+        }
+        up.indicator: Rectangle {
+            x: spin.mirrored ? 0 : spin.width - width
+            width: spin.buttonWidth
+            height: spin.height
+            radius: 8
+            color: spin.up.pressed ? sheet.appWindow.divider : "transparent"
+            Text {
+                anchors.centerIn: parent
+                text: "+"
+                color: spin.value < spin.to ? sheet.appWindow.ink : sheet.appWindow.hint
+            }
+        }
+        textFromValue: (value, locale) => String(value)
+    }
+
+    Basic.Dialog {
         id: editor
         anchors.centerIn: parent
         width: Math.min(sheet.width - 12, 420)
         modal: true
         title: sheet.editingId ? qsTr("Edit task") : qsTr("Add task")
-        standardButtons: Dialog.Cancel
+        objectName: "privateTaskEditor"
+        padding: 14
+        palette.window: sheet.appWindow.sidebar
+        palette.windowText: sheet.appWindow.ink
+        palette.text: sheet.appWindow.ink
+        palette.base: sheet.appWindow.raised
+        palette.button: sheet.appWindow.raised
+        palette.buttonText: sheet.appWindow.ink
+        palette.highlight: sheet.appWindow.accent
+        palette.highlightedText: sheet.appWindow.accentInk
+        palette.placeholderText: sheet.appWindow.hint
+        background: Rectangle {
+            radius: 14
+            color: sheet.appWindow.sidebar
+            border.color: sheet.appWindow.divider
+        }
+        header: Label {
+            text: editor.title
+            color: sheet.appWindow.ink
+            padding: 14
+            font.bold: true
+            font.pixelSize: 18
+        }
+        footer: RowLayout {
+            Item { Layout.fillWidth: true }
+            NLButton {
+                text: qsTr("Cancel")
+                base: sheet.appWindow.raised
+                ink: sheet.appWindow.ink
+                stroke: sheet.appWindow.divider
+                focusColor: sheet.appWindow.accent
+                Layout.rightMargin: 14
+                Layout.bottomMargin: 12
+                onClicked: editor.reject()
+            }
+        }
         onOpened: titleInput.forceActiveFocus()
         height: Math.min(implicitHeight, sheet.appWindow.height - 24)
 
@@ -372,7 +479,7 @@ Popup {
             contentWidth: availableWidth
             ColumnLayout {
                 width: editorScroll.availableWidth
-                TextField {
+                TaskField {
                     id: titleInput
                     objectName: "privateTaskTitleInput"
                     Layout.fillWidth: true
@@ -381,7 +488,7 @@ Popup {
                     maximumLength: 256
                     onAccepted: if (save.enabled) save.clicked()
                 }
-                TextField {
+                TaskField {
                     id: dateInput
                     objectName: "privateTaskDueInput"
                     Layout.fillWidth: true
@@ -397,22 +504,25 @@ Popup {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
                 }
-                Switch {
+                Basic.Switch {
                     id: remind
                     objectName: "privateTaskRemindSwitch"
                     text: qsTr("Remind me")
+                    palette.windowText: sheet.appWindow.ink
+                    palette.mid: sheet.appWindow.divider
+                    palette.highlight: sheet.appWindow.accent
                 }
                 GridLayout {
                     Layout.fillWidth: true
                     visible: remind.checked
-                    columns: width < 345 ? 2 : 3
+                    columns: width < 374 ? 2 : 3
                     columnSpacing: 8
                     rowSpacing: 3
                     ColumnLayout {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         Label { text: qsTr("Year"); color: sheet.appWindow.ink }
-                        SpinBox {
+                        TaskSpin {
                             id: year
                             objectName: "privateTaskReminderYear"
                             Layout.fillWidth: true
@@ -431,7 +541,7 @@ Popup {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         Label { text: qsTr("Month"); color: sheet.appWindow.ink }
-                        SpinBox {
+                        TaskSpin {
                             id: month
                             objectName: "privateTaskReminderMonth"
                             Layout.fillWidth: true
@@ -446,7 +556,7 @@ Popup {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         Label { text: qsTr("Day"); color: sheet.appWindow.ink }
-                        SpinBox {
+                        TaskSpin {
                             id: day
                             objectName: "privateTaskReminderDay"
                             Layout.fillWidth: true
@@ -461,7 +571,7 @@ Popup {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         Label { text: qsTr("Hour (24h)"); color: sheet.appWindow.ink }
-                        SpinBox {
+                        TaskSpin {
                             id: hour
                             objectName: "privateTaskReminderHour"
                             Layout.fillWidth: true
@@ -476,7 +586,7 @@ Popup {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         Label { text: qsTr("Minute"); color: sheet.appWindow.ink }
-                        SpinBox {
+                        TaskSpin {
                             id: minute
                             objectName: "privateTaskReminderMinute"
                             Layout.fillWidth: true
@@ -505,8 +615,12 @@ Popup {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
                 }
-                Button {
+                NLButton {
                     id: save
+                    base: sheet.appWindow.accent
+                    ink: sheet.appWindow.accentInk
+                    stroke: sheet.appWindow.accent
+                    focusColor: sheet.appWindow.ink
                     objectName: "privateTaskSave"
                     text: qsTr("Save")
                     enabled: sheet.available && titleInput.text.trim().length > 0

@@ -150,6 +150,8 @@ public:
     Q_INVOKABLE bool touchpadButton(bool down);
     Q_INVOKABLE bool touchpadGesture(int action);
     Q_INVOKABLE bool touchpadText(const QString &text);
+    Q_INVOKABLE bool touchpadEditingKey(bool enter);
+    Q_INVOKABLE void setViewerLandscape(bool enabled);
     Q_INVOKABLE bool startViewing(const QString &id, bool requestControl);
     Q_INVOKABLE void approve(bool control);
     Q_INVOKABLE void openAndroidInputSettings();

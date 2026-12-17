@@ -7,6 +7,7 @@ import android.app.Activity;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONArray;
 import android.content.pm.PackageManager;
+import android.content.pm.ActivityInfo;
 import android.provider.Settings;
 import android.content.Intent;
 import android.database.Cursor;
@@ -46,6 +47,28 @@ public final class NearlineActivity extends QtActivity {
     private long microphoneRequest;
     private static native void microphonePermissionResult(long request, int result);
     private static final AtomicReference<NearlineActivity> resumed = new AtomicReference<>();
+    private static boolean viewerLandscapeRequested; // Main looper only.
+    private Integer beforeViewerOrientation;
+
+    public static void setDeviceViewerLandscape(boolean enabled) {
+        mainHandler.post(() -> {
+            viewerLandscapeRequested = enabled;
+            NearlineActivity active = resumed.get();
+            if (active != null) active.applyViewerOrientation();
+        });
+    }
+
+    private void applyViewerOrientation() {
+        if (isFinishing() || isDestroyed()) return;
+        if (viewerLandscapeRequested && beforeViewerOrientation == null) {
+            beforeViewerOrientation = getRequestedOrientation();
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+        } else if (!viewerLandscapeRequested && beforeViewerOrientation != null) {
+            int original = beforeViewerOrientation;
+            beforeViewerOrientation = null;
+            setRequestedOrientation(original);
+        }
+    }
 
     // The exported Activity receives untrusted links. Only stage them for the
     // Qt settings UI; Java never performs network operations or logs data.
@@ -78,6 +101,7 @@ public final class NearlineActivity extends QtActivity {
     public void onResume() {
         super.onResume();
         resumed.set(this);
+        applyViewerOrientation();
         maybeStartDeliveryFromVisibleActivity();
         updateNearbyMulticast();
     }
@@ -144,13 +168,41 @@ public final class NearlineActivity extends QtActivity {
                     foreground.getSystemService(Context.CLIPBOARD_SERVICE);
             if (clipboard == null) return "";
             android.content.ClipDescription description = clipboard.getPrimaryClipDescription();
-            if (description == null || !description.hasMimeType("image/*")) return "";
+            if (description == null) return "";
+            final boolean declaresImage = description.hasMimeType("image/*");
             ClipData clip = clipboard.getPrimaryClip();
-            if (clip == null || clip.getItemCount() == 0) return "unreadable";
-            Uri uri = clip.getItemAt(0).getUri();
-            return uri != null && "content".equals(uri.getScheme()) ? uri.toString() : "unreadable";
+            if (clip == null || clip.getItemCount() == 0) return declaresImage ? "unreadable" : "";
+            for (int i = 0; i < clip.getItemCount(); ++i) {
+                Uri uri = clip.getItemAt(i).getUri();
+                if (uri == null || !"content".equals(uri.getScheme())) continue;
+                // Some screenshot providers describe clipboard clips as text/uri-list.
+                if (declaresImage) return uri.toString();
+                String contentType = foreground.getContentResolver().getType(uri);
+                if (contentType != null && contentType.startsWith("image/"))
+                    return uri.toString();
+            }
+            return declaresImage ? "unreadable" : "";
         } catch (RuntimeException denied) {
             return "unreadable";
+        }
+    }
+
+    public static byte[] readClipboardImage(String value) {
+        final NearlineActivity foreground = resumed.get();
+        if (foreground == null || !foreground.hasWindowFocus()
+                || value == null || !value.equals(clipboardImageUri())) return null;
+        final int limit = 20 * 1024 * 1024;
+        try (java.io.InputStream input = foreground.getContentResolver().openInputStream(Uri.parse(value));
+             java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream()) {
+            if (input == null) return null;
+            byte[] chunk = new byte[64 * 1024];
+            for (int n; (n = input.read(chunk)) != -1;) {
+                if (n == 0 || n > limit - output.size()) return null;
+                output.write(chunk, 0, n);
+            }
+            return output.toByteArray();
+        } catch (java.io.IOException | RuntimeException denied) {
+            return null;
         }
     }
 

@@ -77,16 +77,28 @@ bool WindowsPlaybackCapture::start(bool localApproval, QString *error, StartFail
     if (FAILED(result))
         return fail(QStringLiteral("Could not open Windows audio devices."));
     IMMDevice *device = nullptr;
-    result = enumerator->GetDefaultAudioEndpoint(eRender, eMultimedia, &device);
-    // Some setups have a desktop default but no multimedia-role default.
     const HRESULT noEndpoint = HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
-    if (result == noEndpoint)
+    result = enumerator->GetDefaultAudioEndpoint(eRender, eMultimedia, &device);
+    if (result == noEndpoint || (SUCCEEDED(result) && !device))
         result = enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device);
+    if (result == noEndpoint || (SUCCEEDED(result) && !device)) {
+        // A virtual or newly connected output can be active even before a
+        // default is selected. Use it only when there is no ambiguity; never
+        // pick an arbitrary device and relay the wrong output.
+        IMMDeviceCollection *outputs = nullptr;
+        result = enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &outputs);
+        if (SUCCEEDED(result) && outputs) {
+            UINT count = 0;
+            result = outputs->GetCount(&count);
+            if (SUCCEEDED(result)) result = count == 1 ? outputs->Item(0, &device) : noEndpoint;
+        }
+        if (outputs) outputs->Release();
+    }
     enumerator->Release();
     if (result == noEndpoint || (SUCCEEDED(result) && !device))
-        return fail(QStringLiteral("No Windows playback device is available."), StartFailure::NoOutput);
+        return fail(QStringLiteral("Select a Windows playback output in Sound settings."), StartFailure::NoOutput);
     if (FAILED(result))
-        return fail(QStringLiteral("Could not find the default Windows playback device."));
+        return fail(QStringLiteral("Could not read the Windows playback devices."));
     result = device->Activate(__uuidof(IAudioClient), CLSCTX_INPROC_SERVER, nullptr,
                               reinterpret_cast<void **>(&next->audioClient));
     device->Release();

@@ -49,6 +49,11 @@ Item {
     readonly property bool reachable: !!device && !!device.localSessionAvailable
     readonly property bool viewerTouchpad: android && bridge.state === "viewing"
                                              && bridge.controlling && !bridge.androidTarget
+    readonly property bool viewerOrientationAvailable: android && opened && bridge.state === "viewing" && !bridge.androidTarget
+    property bool viewerLandscape: false
+    onViewerOrientationAvailableChanged: if (!viewerOrientationAvailable) viewerLandscape = false
+    onViewerLandscapeChanged: bridge.setViewerLandscape(viewerLandscape)
+    Component.onDestruction: if (viewerLandscape) bridge.setViewerLandscape(false)
     property bool editingAccess: false
     property int accessDraft: 639
     property string accessError: ""
@@ -779,6 +784,13 @@ Item {
                 sourceComponent: PhoneTouchpad { app: devicePanel.app; bridge: devicePanel.bridge }
             }
 
+            Action {
+                visible: devicePanel.viewerOrientationAvailable
+                text: devicePanel.viewerLandscape ? qsTr("Auto-rotate") : qsTr("Landscape")
+                Accessible.description: qsTr("Change orientation for this screen viewer only")
+                onClicked: devicePanel.viewerLandscape = !devicePanel.viewerLandscape
+            }
+
             Image {
                 id: remoteImage
                 objectName: "linkedRemoteImage"
@@ -914,7 +926,7 @@ Item {
                 }
                 Muted {
                     Layout.fillWidth: true
-                    text: devicePanel.bridge.clipboardStatus || qsTr("Copy text, then tap Send to share what is already copied.")
+                    text: devicePanel.bridge.clipboardStatus || qsTr("New text syncs during this session. On Android, return to Nearline after copying in another app.")
                 }
             }
             Item {

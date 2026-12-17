@@ -487,8 +487,9 @@ QImage WindowsDeviceControl::frame()
     const auto pixmap = screen->grabWindow(0);
     if (pixmap.isNull() || !checkUnlocked()) return {};
     QImage image = pixmap.toImage();
-    if (image.width() > 1280 || image.height() > 720)
-        image = image.scaled(1280, 720, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    const QSize limit = image.width() >= image.height() ? QSize(1920, 1080) : QSize(1080, 1920);
+    if (image.width() > limit.width() || image.height() > limit.height())
+        image = image.scaled(limit, Qt::KeepAspectRatio, Qt::SmoothTransformation);
     return image;
 }
 
@@ -605,6 +606,15 @@ bool WindowsDeviceControl::key(Key value)
     return dispatch(events, 2);
 }
 
+bool WindowsDeviceControl::pointerEditingKey(Key value)
+{
+    if ((value != Key::Backspace && value != Key::Enter) || !pointerActive())
+        return false;
+    const WORD vk = value == Key::Backspace ? VK_BACK : VK_RETURN;
+    INPUT events[]{keyboard(vk, 0, 0), keyboard(vk, 0, KEYEVENTF_KEYUP)};
+    return dispatch(events, 2);
+}
+
 bool WindowsDeviceControl::text(const QString &value)
 {
     if (value.isEmpty() || value.size() > 128 || !pointerActive())
@@ -613,6 +623,11 @@ bool WindowsDeviceControl::text(const QString &value)
     events.reserve(static_cast<std::size_t>(value.size() * 2));
     for (qsizetype i = 0; i < value.size(); ++i) {
         const QChar ch = value.at(i);
+        if (ch == u'\n') {
+            events.push_back(keyboard(VK_RETURN, 0, 0));
+            events.push_back(keyboard(VK_RETURN, 0, KEYEVENTF_KEYUP));
+            continue;
+        }
         if ((ch.isHighSurrogate() && (i + 1 == value.size() || !value.at(i + 1).isLowSurrogate())) ||
             (ch.isLowSurrogate() && (i == 0 || !value.at(i - 1).isHighSurrogate())) ||
             ch.category() == QChar::Other_Control || ch.category() == QChar::Separator_Line ||
@@ -658,6 +673,7 @@ bool WindowsDeviceControl::move(double, double) { return false; }
 bool WindowsDeviceControl::click(double, double, Button) { return false; }
 bool WindowsDeviceControl::scroll(double, double, int) { return false; }
 bool WindowsDeviceControl::key(Key) { return false; }
+bool WindowsDeviceControl::pointerEditingKey(Key) { return false; }
 bool WindowsDeviceControl::text(const QString &) { return false; }
 bool WindowsDeviceControl::lock() { return false; }
 } // namespace NearlineDeviceSession

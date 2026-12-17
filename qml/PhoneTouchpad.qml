@@ -20,7 +20,14 @@ ColumnLayout {
     function releaseButton() {
         if (held) { bridge.touchpadButton(false); held = false }
     }
-    onVisibleChanged: if (!visible) releaseButton()
+    onVisibleChanged: if (!visible) {
+        releaseButton()
+        if (keyboardOpen) {
+            keyboardOpen = false
+            keyboard.focus = false
+            Qt.inputMethod.hide()
+        }
+    }
     Component.onDestruction: releaseButton()
 
     Settings {
@@ -118,22 +125,80 @@ ColumnLayout {
     RowLayout {
         visible: pad.keyboardOpen
         Layout.fillWidth: true
-        TextField {
+        TextArea {
             id: keyboard
+            objectName: "phoneTouchpadLiveEditor"
             Layout.fillWidth: true
+            Layout.preferredHeight: 40
+            clip: true
             color: pad.app.ink
             placeholderText: qsTr("Type in the focused PC field")
-            maximumLength: 128
-            inputMethodHints: Qt.ImhNoPredictiveText
-            function sendText() {
-                if (text.length && pad.bridge.touchpadText(text)) clear()
+            Accessible.name: placeholderText
+            inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhSensitiveData
+            wrapMode: TextEdit.NoWrap
+            // A one-character anchor makes a soft keyboard's Backspace
+            // observable even though committed text is never kept locally.
+            readonly property string anchorText: "\u200b"
+            property bool resetting: false
+            text: anchorText
+            Component.onCompleted: cursorPosition = text.length
+
+            function flush() {
+                if (!pad.keyboardOpen || !activeFocus || inputMethodComposing || resetting
+                        || text === anchorText) return
+                const committed = text.startsWith(anchorText) ? text.substring(1) : text
+                let sent = true
+                if (!text.length)
+                    sent = pad.bridge.touchpadEditingKey(false)
+                else for (let i = 0; i < committed.length;) {
+                    let end = Math.min(i + 128, committed.length)
+                    if (end < committed.length && /[\uD800-\uDBFF]/.test(committed[end - 1])) end--
+                    if (!pad.bridge.touchpadText(committed.slice(i, end))) {
+                        sent = false
+                        break
+                    }
+                    i = end
+                }
+                resetting = true
+                text = anchorText
+                cursorPosition = text.length
+                resetting = false
+                if (!sent) feedback.text = qsTr("Input could not be sent. Check the connection.")
+                else feedback.text = ""
             }
-            onAccepted: sendText()
+            onTextChanged: if (!resetting) Qt.callLater(flush)
+            onInputMethodComposingChanged: if (!inputMethodComposing) Qt.callLater(flush)
+            Keys.onPressed: function(event) {
+                if (inputMethodComposing || text !== anchorText) return
+                if (event.key === Qt.Key_Backspace) {
+                    pad.bridge.touchpadEditingKey(false)
+                    event.accepted = true
+                } else if (event.key === Qt.Key_Enter || event.key === Qt.Key_Return) {
+                    pad.bridge.touchpadEditingKey(true)
+                    event.accepted = true
+                }
+            }
         }
         PadButton {
-            text: qsTr("Type")
-            onClicked: keyboard.sendText()
+            text: "⌫"
+            focusPolicy: Qt.NoFocus
+            Accessible.name: qsTr("Backspace on PC")
+            onClicked: { Qt.inputMethod.commit(); keyboard.flush(); pad.bridge.touchpadEditingKey(false) }
         }
+        PadButton {
+            text: "↵"
+            focusPolicy: Qt.NoFocus
+            Accessible.name: qsTr("Enter on PC")
+            onClicked: { Qt.inputMethod.commit(); keyboard.flush(); pad.bridge.touchpadEditingKey(true) }
+        }
+    }
+    Label {
+        id: feedback
+        Layout.fillWidth: true
+        visible: pad.keyboardOpen && text.length > 0
+        color: pad.app.hint
+        wrapMode: Text.WordWrap
+
     }
     ColumnLayout {
         Layout.fillWidth: true

@@ -295,9 +295,13 @@ Popup {
         batch.splice(index, 1)
         outgoingFile = batch.length ? { payloads: batch, id: outgoingFile.id, device: outgoingFile.device } : null
     }
-    function sendFile() {
+    function sendFile(confirmed) {
         const pending = outgoingFile
         if (!pending || account.busy) return
+        if (pending.payloads.length > 1 && confirmed !== true) {
+            accountBatchReview.present(pending.payloads, pending.id)
+            return
+        }
         let sent = 0
         for (const payload of pending.payloads) {
             const submitted = pending.device ? account.sendToDevice(pending.id, payload)
@@ -388,6 +392,13 @@ Popup {
         id: voiceDeadline
         interval: 6000
         onTriggered: sheet.autoSendVoice = false
+    }
+    AttachmentBatchReview {
+        id: accountBatchReview
+        app: sheet.app
+        onConfirmed: draft => {
+            if (sheet.visible && sheet.outgoingFile && draft.owner === sheet.outgoingFile.id) sheet.sendFile(true)
+        }
     }
     FileDialog {
         id: filePicker

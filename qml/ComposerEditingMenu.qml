@@ -55,8 +55,51 @@ Item {
                         editing.field.cursorPosition = editing.field.positionAt(pos.x)
                         editing.field.selectWord()
                     }
-                    editingMenu.popup(pos)
+                    touchEditing.open()
                 })
+            }
+        }
+    }
+
+    // A Menu can take focus on Android and hide the IME. This floating
+    // toolbar leaves both focus and the selected range on the text field.
+    Basic.Popup {
+        id: touchEditing
+        parent: editing
+        x: Math.max(0, (editing.width - width) / 2)
+        y: -height - 5
+        width: Math.min(editing.width, 360)
+        padding: 3
+        modal: false
+        focus: false
+        closePolicy: Basic.Popup.CloseOnEscape | Basic.Popup.CloseOnPressOutside
+        background: Rectangle { radius: 8; color: editing.app.sidebar; border.color: editing.app.divider }
+        contentItem: Flow {
+            width: touchEditing.availableWidth
+            spacing: 2
+            Repeater {
+                model: [
+                    { name: qsTr("Cut"), available: editing.field.selectedText.length > 0, action: () => editing.field.cut() },
+                    { name: qsTr("Copy"), available: editing.field.selectedText.length > 0, action: () => editing.field.copy() },
+                    { name: qsTr("Paste"), available: !editing.field.readOnly, action: () => editing.paste() },
+                    { name: qsTr("Select all"), available: editing.field.length > 0, action: () => editing.field.selectAll() }
+                ]
+                NLButton {
+                    required property var modelData
+                    visible: modelData.available
+                    height: 40
+                    focusPolicy: Qt.NoFocus
+                    text: modelData.name
+                    ink: editing.app.ink
+                    base: editing.app.raised
+                    stroke: editing.app.divider
+                    focusColor: editing.app.accent
+                    onClicked: {
+                        const action = modelData.action
+                        touchEditing.close()
+                        action()
+                    }
+                }
             }
         }
     }

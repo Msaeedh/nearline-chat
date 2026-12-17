@@ -88,18 +88,28 @@ Popup {
             fillMode: Image.PreserveAspectFit
             Accessible.name: qsTr("Shared photo preview")
         }
+        Caption {
+            Layout.fillWidth: true
+            Layout.fillHeight: visible
+            visible: sheet.plain.length > 0
+            text: sheet.plain
+            elide: Text.ElideRight
+            maximumLineCount: 6
+        }
         ListView {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: sheet.hasShare
+            visible: sheet.files.length > 0
             clip: true
             spacing: 4
-            model: sheet.plain.length ? [{text: sheet.plain}] : sheet.files
+            model: sheet.files
             ScrollBar.vertical: ScrollBar {}
-            delegate: Caption {
+            delegate: AttachmentReviewRow {
                 required property var modelData
+                app: sheet.app
                 width: ListView.view.width - 12
-                text: modelData.text || modelData.name + " · " + attachments.displaySize(modelData)
+                name: modelData.name
+                sizeLabel: attachments.displaySize(modelData)
             }
         }
         Caption {

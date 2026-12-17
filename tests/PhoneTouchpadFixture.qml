@@ -14,6 +14,7 @@ Window {
     property int buttonsUp: 0
     property int gesture: -1
     property string inputLog: ""
+    property string keyboardLog: ""
     QtObject {
         id: theme
         property color raised: "#20242c"
@@ -36,8 +37,9 @@ Window {
             return true
         }
         function touchpadGesture(action) { win.gesture = action }
-        function touchpadText(text) { return text.length > 0 }
+        function touchpadText(text) { win.keyboardLog += text; return text.length > 0 }
+        function touchpadEditingKey(enter) { win.keyboardLog += enter ? "\n" : "<backspace>"; return true }
         function touchpadScroll(steps) { win.scroll += steps }
     }
-    PhoneTouchpad { anchors.fill: parent; app: theme; bridge: recorder }
+    PhoneTouchpad { objectName: "testTouchpad"; anchors.fill: parent; app: theme; bridge: recorder }
 }

@@ -51,6 +51,8 @@ public:
     [[nodiscard]] bool click(double x, double y, Button button);
     [[nodiscard]] bool scroll(double x, double y, int steps);
     [[nodiscard]] bool key(Key value);
+    // Only these two editing keys are accepted in a pointer-only session.
+    [[nodiscard]] bool pointerEditingKey(Key value);
     [[nodiscard]] bool text(const QString &value);
 
     // Reports whether Windows accepted the local lock request, not whether

@@ -28,7 +28,8 @@ public:
         Send = 1331, CapabilityUnavailable = 1332, LockPermission = 1333, NoExtendedDisplay = 1334,
         PairingRemoved = 1335, PermissionNotConfigured = 1341, PermissionDisabled = 1342,
         PlatformPermission = 1343, DisplaySelectionRequired = 1344, SystemMicOutputRequired = 1352,
-        WindowsPlaybackNeedsUnlockedPc = 1358, WindowsPlaybackNoOutput = 1359, WindowsPlaybackCaptureFailed = 1360
+        WindowsPlaybackNeedsUnlockedPc = 1358, WindowsPlaybackNoOutput = 1359, WindowsPlaybackCaptureFailed = 1360,
+        AndroidPlaybackPermission = 1361
     };
     explicit DeviceSessionWire(LocalPairing *pairing, PeerHub *hub, bool incomingEndpoint = false, QObject *parent = nullptr);
     ~DeviceSessionWire() override;

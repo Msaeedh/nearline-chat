@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(NearlineChat VERSION 1.6.10 LANGUAGES CXX)
+project(NearlineChat VERSION 1.6.11 LANGUAGES CXX)
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network Multimedia QuickDialogs2)
 qt_standard_project_setup(REQUIRES 6.8)
@@ -153,6 +153,14 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
         qml/PhoneTouchpad.qml qml/TouchpadGesture.qml qml/NLButton.qml qml/NLComboBox.qml qml/PresenterHost.qml qml/PresenterPhone.qml qml/wallpapers/dark.png)
     add_test(NAME nearline-qml-android-control COMMAND NearlineAndroidControlUiTest)
     set_tests_properties(nearline-qml-android-control PROPERTIES TIMEOUT 20
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
+
+    add_executable(NearlineTaskEditorUiTest tests/private_task_editor_test.cpp)
+    target_link_libraries(NearlineTaskEditorUiTest PRIVATE Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2)
+    qt_add_resources(NearlineTaskEditorUiTest nearline_task_editor_test_qml PREFIX "/nearline" FILES
+        tests/PrivateTaskEditorFixture.qml qml/PrivateTasks.qml qml/NLButton.qml qml/NLComboBox.qml)
+    add_test(NAME nearline-qml-private-task-editor COMMAND NearlineTaskEditorUiTest)
+    set_tests_properties(nearline-qml-private-task-editor PROPERTIES TIMEOUT 20
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
 
     add_executable(NearlineLinkedFolderCompareTest tests/linkedfoldercompare_test.cpp)
