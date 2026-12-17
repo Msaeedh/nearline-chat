@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
+import QtQml.Models
 import "ThemePresets.js" as Themes
 
 ApplicationWindow {
@@ -34,7 +35,20 @@ ApplicationWindow {
     property var selectedHomeChats: []
     readonly property var pairedNearbyIds: (localPairing.devices || []).map(device => device.device_id)
     readonly property var ownNearbyDevices: (deviceCompanion.devices || [])
-    readonly property var sortedNearby: sortedChats(lanMesh.peers, "peer:").filter(peer => !pairedNearbyIds.includes(peer.id))
+    // Device IDs still address their individual chats and linked tools. Only
+    // fold the public list on a reciprocally verified live profile claim.
+    readonly property var sortedNearby: sortedChats(lanMesh.peers, "peer:")
+        .filter(peer => !pairedNearbyIds.includes(peer.id) && !shownLinkedOwner(peer))
+    readonly property int nearbyOnlineContactCount: lanMesh.peers.filter(peer => peer.online && !shownLinkedOwner(peer)).length
+    function shownLinkedOwner(peer) {
+        const ownerId = peer.linkedProfileOwner || ""
+        if (!ownerId || ownerId === peer.id || pairedNearbyIds.includes(ownerId)) return ""
+        const owner = nearbyById[ownerId]
+        return owner && owner.online && !(owner.linkedProfileOwner || "") ? ownerId : ""
+    }
+    function linkedNearbyChats(ownerId) {
+        return lanMesh.peers.filter(peer => !pairedNearbyIds.includes(peer.id) && shownLinkedOwner(peer) === ownerId)
+    }
     readonly property var nearbyById: {
         const byId = Object.create(null)
         for (const peer of lanMesh.peers) byId[peer.id] = peer
@@ -90,7 +104,8 @@ ApplicationWindow {
         }
     }
     function markAllConversationsRead() {
-        for (const item of sortedNearby) lanMesh.markChatRead(item.id)
+        for (const item of lanMesh.peers)
+            if (!pairedNearbyIds.includes(item.id)) lanMesh.markChatRead(item.id)
         rooms.markAllChatsRead()
         if (accountClient.authenticated) accountClient.markAllChatsRead()
         for (const key of Object.keys(preferences.conversationState))
@@ -1585,7 +1600,7 @@ ApplicationWindow {
                                                 objectName: "nearbyRadarPanel"
                                                 visible: !win.typingOnPhone
                                                 readonly property bool tight: win.height < 630
-                                                readonly property int contacts: lanMesh.peers.filter(peer => peer.online).length
+                                                readonly property int contacts: win.nearbyOnlineContactCount
                                                 id: nearbyRadarPanel
                                                 Layout.fillWidth: true
                                                 Layout.preferredHeight: tight ? 54 : 67
@@ -1692,7 +1707,11 @@ ApplicationWindow {
                                                         required property string nearbyPeerId
                                                         readonly property var modelData: win.nearbyById[nearbyPeerId]
                                                             || ({ id: nearbyPeerId, name: "" })
-                                                        readonly property bool active: !win.internetMode && modelData.id === win.activePeerId
+                                                        readonly property var linkedChats: win.linkedNearbyChats(modelData.id)
+                                                        readonly property int contactUnread: (modelData.unread || 0)
+                                                            + linkedChats.reduce((total, peer) => total + (peer.unread || 0), 0)
+                                                        readonly property bool active: !win.internetMode && (modelData.id === win.activePeerId
+                                                            || linkedChats.some(peer => peer.id === win.activePeerId))
                                                         objectName: "peerRow_" + modelData.id
                                                         width: peopleList.width
                                                         height: 48
@@ -1700,13 +1719,17 @@ ApplicationWindow {
                                                         readonly property string chatKey: "peer:" + modelData.id
                                                         readonly property bool pinned: preferences.conversationPins.indexOf(chatKey) >= 0
                                                         readonly property bool chosen: win.selectedHomeChats.indexOf(chatKey) >= 0
-                                                        Accessible.name: modelData.name + (modelData.unread ? ", " + qsTr("%1 unread").arg(modelData.unread) : "")
+                                                        Accessible.name: modelData.name + (contactUnread ? ", " + qsTr("%1 unread").arg(contactUnread) : "")
                                                         Accessible.description: [
                                                             win.selectingHomeChats ? qsTr("Select conversation") : qsTr("Open conversation"),
                                                             modelData.online ? qsTr("Online") : qsTr("Offline"),
                                                             pinned ? qsTr("Pinned") : ""
                                                         ].filter(Boolean).join(" · ")
-                                                        onClicked: win.selectingHomeChats ? win.chooseHomeChat(chatKey) : win.enterNearby(modelData.id)
+                                                        onClicked: {
+                                                            if (win.selectingHomeChats) { win.chooseHomeChat(chatKey); return }
+                                                            const pendingPhone = !(modelData.unread > 0) ? linkedChats.find(peer => peer.unread > 0) : null
+                                                            win.enterNearby(pendingPhone ? pendingPhone.id : modelData.id)
+                                                        }
                                                         onPressAndHold: {
                                                             if (!win.selectingHomeChats) {
                                                                 win.selectingHomeChats = true
@@ -1719,7 +1742,8 @@ ApplicationWindow {
                                                         }
                                                         Menu {
                                                             id: peerRowContext
-                                                            MenuItem { text: qsTr("Mark as read"); onTriggered: win.markChatsRead([peerRow.chatKey]) }
+                                                            MenuItem { text: qsTr("Mark as read"); onTriggered: win.markChatsRead([peerRow.chatKey]
+                                                                .concat(peerRow.linkedChats.map(peer => "peer:" + peer.id))) }
                                                             MenuItem { text: qsTr("Mark as unread"); onTriggered: win.flagUnread(peerRow.chatKey) }
                                                         }
                                                         background: Rectangle {
@@ -1758,7 +1782,7 @@ ApplicationWindow {
                                                             }
                                                             ConversationPin { visible: peerRow.pinned; ink: win.accent }
                                                             SmallText { text: "●"; color: win.accent; visible: !!win.chatState(peerRow.chatKey).unread; Accessible.name: qsTr("Marked unread") }
-                                                            CountBadge { count: peerRow.modelData.unread || 0 }
+                                                            CountBadge { count: peerRow.contactUnread }
                                                         }
                                                     }
                                                 }
@@ -1967,7 +1991,7 @@ ApplicationWindow {
                                     SmallText {
                                         Layout.fillWidth: true
                                         text: win.lanPaused ? qsTr("Nearby discovery paused")
-                                            : lanMesh.peers.filter(peer => peer.online).length + " nearby online"
+                                            : win.nearbyOnlineContactCount + " nearby online"
                                     }
                                 }
                             }
@@ -3160,6 +3184,9 @@ ApplicationWindow {
         anchors.centerIn: Overlay.overlay
         property var peerDetails: ({})
         property bool nearby: false
+        readonly property string contactId: !nearby ? "" : (win.shownLinkedOwner(peerDetails) || peerDetails.id || "")
+        readonly property var linkedChats: !contactId ? [] : win.linkedNearbyChats(contactId)
+        readonly property var deviceChats: linkedChats.length ? [win.nearbyById[contactId]].concat(linkedChats) : []
         readonly property string stateKey: !peerDetails.id ? ""
             : nearby ? "peer:" + peerDetails.id : "roomPeer:" + win.roomDraftKey + ":" + peerDetails.id
         property bool loading: false
@@ -3250,6 +3277,33 @@ ApplicationWindow {
                 }
                 SmallText { text: qsTr("Nearline version") }
                 LabelText { text: peerProfileSheet.peerDetails.appVersion || qsTr("Unknown"); Layout.fillWidth: true }
+            }
+            Action {
+                id: linkedChatsButton
+                text: qsTr("Device chats")
+                visible: peerProfileSheet.linkedChats.length > 0
+                Layout.fillWidth: true
+                onClicked: linkedChatsMenu.popup()
+                Menu {
+                    id: linkedChatsMenu
+                    Instantiator {
+                        model: peerProfileSheet.deviceChats
+                        delegate: MenuItem {
+                            required property var modelData
+                            text: modelData ? (modelData.id === peerProfileSheet.contactId ? qsTr("PC chat")
+                                : qsTr("Phone chat (%1)").arg(String(modelData.id).slice(-6)))
+                                + (modelData.unread > 0 ? qsTr(" · %1 unread").arg(modelData.unread) : "") : ""
+                            onTriggered: {
+                                if (!modelData) return
+                                const target = modelData.id
+                                peerProfileSheet.close()
+                                win.enterNearby(target)
+                            }
+                        }
+                        onObjectAdded: (index, object) => linkedChatsMenu.insertItem(index, object)
+                        onObjectRemoved: (index, object) => linkedChatsMenu.removeItem(object)
+                    }
+                }
             }
             RowLayout {
                 Layout.fillWidth: true

@@ -43,6 +43,7 @@ constexpr qsizetype kMaxAttachmentHistory = NearlineAttachment::maxEncoded; // Q
 constexpr int kMaxTextBytes = 3072;
 constexpr int kMaxName = 40;
 constexpr int kMaxPeers = 48;
+constexpr int kMaxProfileMembers = 48;
 constexpr int kMaxHistory = 120;
 constexpr int kInteractionProtocolVersion = 1;
 constexpr int kMaxReactionRevision = 1'000'000;
@@ -731,6 +732,52 @@ void PeerHub::finishStreamedFile(const QString &peerId, const QString &transferI
     // A transfer can complete after the user cleared the chat; do not recreate it.
 }
 
+void PeerHub::setLinkedProfileMembers(const QVariantList &devices) {
+    QHash<QString, QByteArray> members;
+    if (pairingDeviceType() == QStringLiteral("desktop")) {
+        for (const auto &entry : devices) {
+            if (members.size() >= kMaxProfileMembers) break;
+            const auto row = entry.toMap();
+            const auto id = row.value("device_id").toString();
+            const auto pin = row.value("fingerprint").toByteArray();
+            if (row.value("device_type") == QStringLiteral("phone") && isId(id)
+                    && id != id_ && pin.size() == 32)
+                members.insert(id, pin);
+        }
+    }
+    linkedProfileMembers_ = std::move(members);
+}
+
+void PeerHub::appendLinkedProfileMetadata(QJsonObject &metadata) const {
+    // Use only the authenticated direct probe/proof, never a UDP announcement.
+    // The phone asks to borrow exactly one profile. Its desktop must
+    // independently list that exact phone ID AND the pinned certificate.
+    if (!profileOwner_.isEmpty() && pairingDeviceType() == QStringLiteral("mobile")) {
+        const auto pin = nearbyPinnedCertificate(profileOwner_);
+        if (pin.size() == 32)
+            metadata["linkedProfileOwner"] = QJsonObject{{"id", profileOwner_},
+                {"pin", QString::fromLatin1(pin.toHex())}};
+    } else if (!linkedProfileMembers_.isEmpty()) {
+        QJsonObject members;
+        for (auto it = linkedProfileMembers_.cbegin(); it != linkedProfileMembers_.cend(); ++it)
+            members.insert(it.key(), QString::fromLatin1(it.value().toHex()));
+        metadata["linkedProfileMembers"] = members;
+    }
+}
+
+QString PeerHub::verifiedLinkedProfileOwner(const QString &id, const Peer &peer) const {
+    if (peer.verifiedPairingType != QStringLiteral("mobile") || peer.profileOwnerPin.isEmpty()
+            || !routeReady(peer) || peer.profileClaimAt < 0
+            || clock_.elapsed() - peer.profileClaimAt >= options_.expiryMs) return {};
+    const auto owner = peers_.constFind(peer.profileOwnerId);
+    if (owner == peers_.cend() || owner->verifiedPairingType != QStringLiteral("desktop")
+            || !routeReady(*owner) || owner->profileClaimAt < 0
+            || clock_.elapsed() - owner->profileClaimAt >= options_.expiryMs
+            || nearbyPinnedCertificate(owner.key()) != peer.profileOwnerPin) return {};
+    const auto pin = nearbyPinnedCertificate(id);
+    return !pin.isEmpty() && owner->linkedProfileMembers.value(id) == pin ? owner.key() : QString();
+}
+
 QVariantList PeerHub::peers() const {
     QStringList ids;
     for (auto it = peers_.cbegin(); it != peers_.cend(); ++it) {
@@ -751,6 +798,7 @@ QVariantList PeerHub::peers() const {
             {"deviceType", peer.deviceType}, {"photo", SharedAvatar::url(peer.cachedAvatar)},
             {"canPairNearby", !nearbyPairingPeer(id).isEmpty()},
             {"verifiedPairingName", peer.verifiedPairingName},
+            {"linkedProfileOwner", verifiedLinkedProfileOwner(id, peer)},
             {"appVersion", peer.appVersion}, {"lastSeenMs", peer.lastSeenWallMs},
             {"lanAddress", peer.online && peer.sources.contains(peer.address) ? peer.address.toString() : QString()},
             {"connectionStatus", peerStatus(peer)}};
@@ -1220,6 +1268,7 @@ void PeerHub::probePeer(const QString &peerId, const QHostAddress &address, quin
     request["to"] = peerId;
     request["messageId"] = challenge;
     request["targetToken"] = token;
+    appendLinkedProfileMetadata(request);
     const auto bytes = frame(request);
     const auto finish = [this, socket, peerId, address, port, token, proposed](bool confirmed, const QJsonObject &metadata = {}) {
         if (probeFlights_.value(peerId) != socket) return;
@@ -1295,6 +1344,14 @@ void PeerHub::expirePeers() {
     const auto now = clock_.elapsed();
     for (auto it = peers_.begin(); it != peers_.end(); ++it) {
         auto &peer = it.value();
+        if (peer.profileClaimAt >= 0 && now - peer.profileClaimAt >= options_.expiryMs
+                && (!peer.profileOwnerId.isEmpty() || !peer.linkedProfileMembers.isEmpty())) {
+            peer.profileOwnerId.clear();
+            peer.profileOwnerPin.clear();
+            peer.linkedProfileMembers.clear();
+            peer.profileClaimAt = -1;
+            changed = true;
+        }
         if (peer.online && now - peer.seen >= options_.expiryMs) {
             savePeerMetadata(it.key(), peer, true);
             peer.online = false;
@@ -1737,6 +1794,40 @@ bool PeerHub::observeAuthenticatedMetadata(const QString &id, Peer &peer, const 
             changed = true;
         }
     }
+    if (!metadata.isEmpty()) {
+        // This is a full snapshot on every authenticated probe. An omitted or
+        // invalid assertion, including from an older app, revokes grouping.
+        QString ownerId;
+        QByteArray ownerPin;
+        QHash<QString, QByteArray> members;
+        if (peer.verifiedPairingType == QStringLiteral("mobile")) {
+            const auto claim = metadata.value("linkedProfileOwner").toObject();
+            const auto candidate = claim.value("id").toString();
+            const auto pin = decodeFingerprint(claim.value("pin"));
+            if (isId(candidate) && candidate != id && !pin.isEmpty()) {
+                ownerId = candidate;
+                ownerPin = pin;
+            }
+        } else if (peer.verifiedPairingType == QStringLiteral("desktop")) {
+            const auto roster = metadata.value("linkedProfileMembers").toObject();
+            if (roster.size() <= kMaxProfileMembers) {
+                for (auto it = roster.begin(); it != roster.end(); ++it) {
+                    const auto pin = decodeFingerprint(it.value());
+                    if (isId(it.key()) && it.key() != id && !pin.isEmpty())
+                        members.insert(it.key(), pin);
+                }
+            }
+        }
+        // A fresh proof can restore a relation if its metadata expired
+        // between probes without an offline transition.
+        const bool expired = peer.profileClaimAt < 0 || clock_.elapsed() - peer.profileClaimAt >= options_.expiryMs;
+        if (ownerId != peer.profileOwnerId || ownerPin != peer.profileOwnerPin || members != peer.linkedProfileMembers
+                || (expired && (!ownerId.isEmpty() || !members.isEmpty()))) changed = true;
+        peer.profileOwnerId = std::move(ownerId);
+        peer.profileOwnerPin = std::move(ownerPin);
+        peer.linkedProfileMembers = std::move(members);
+        peer.profileClaimAt = clock_.elapsed();
+    }
     if (metadata.contains("taskSyncPort")) {
         const int port = metadata.value("taskSyncPort").toInt(-1);
         if (port >= 0 && port <= 65535 && peer.authenticatedTaskPort != port) {
@@ -2078,12 +2169,14 @@ void PeerHub::receiveConnections() {
                     && observePeer(json, socket->peerAddress(), local, 0, false)
                     && pinNearbyCertificate(claimedId, print)) {
                     const bool metadataChanged = observeAuthenticatedMetadata(claimedId, peers_[claimedId], json);
-                    socket->write(frame(QJsonObject{{"protocol", kProtocol}, {"type", "nearby-proof"},
+                    QJsonObject proof{{"protocol", kProtocol}, {"type", "nearby-proof"},
                         {"from", id_}, {"to", claimedId}, {"messageId", messageId}, {"probeToken", probeToken_},
                         {"avatarVersion", QString::fromLatin1(sharedAvatarHash_)},
                         {"appVersion", QCoreApplication::applicationVersion()}, {"taskSyncPort", nearbyTaskPort_},
                         {"nearbyPairing", true}, {"name", displayName_}, {"deviceType", pairingDeviceType()},
-                        {"ds", deviceSessionReady_}}));
+                        {"ds", deviceSessionReady_}};
+                    appendLinkedProfileMetadata(proof);
+                    socket->write(frame(proof));
                     if (metadataChanged) emit peersChanged();
                     socket->disconnectFromHost();
                 } else {

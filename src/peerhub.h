@@ -64,6 +64,7 @@ public:
     QByteArray effectiveProfilePhoto() const { return sharedAvatar_; }
     bool borrowLinkedProfile(const QString &id, const QByteArray &pin);
     void clearLinkedProfile();
+    void setLinkedProfileMembers(const QVariantList &pairedDevices);
     Q_INVOKABLE QString normalizedDisplayName(const QString &name) const;
     QVariantList peers() const;
     QVariantList messages() const;
@@ -198,6 +199,10 @@ private:
         QByteArray avatarHash, advertisedCertificate;
         QByteArray trustedAvatarHash, cachedAvatar, cachedAvatarHash;
         QString appVersion, verifiedPairingName, verifiedPairingType;
+        QString profileOwnerId;
+        QByteArray profileOwnerPin;
+        QHash<QString, QByteArray> linkedProfileMembers;
+        qint64 profileClaimAt = -1;
         bool verifiedPairingSupport = false;
         qint64 lastSeenWallMs = 0;
         qint64 metadataSavedAt = -1;
@@ -215,6 +220,8 @@ private:
     QString pairingDeviceType() const;
     QJsonObject discoveryAnnouncement() const;
     QByteArray discoveryStamp() const;
+    void appendLinkedProfileMetadata(QJsonObject &) const;
+    QString verifiedLinkedProfileOwner(const QString &, const Peer &) const;
     bool observePeer(const QJsonObject &announcement, const QHostAddress &sender,
                      const QHostAddress &local, quint16 discoveryPort, bool trustedRoute);
     void probeKnownPeers();
@@ -271,6 +278,7 @@ private:
     QString probeToken_;
     void applyEffectiveProfile(const QString &name, const QByteArray &photo, const QString &owner);
     QString displayName_, savedDisplayName_, profileOwner_;
+    QHash<QString, QByteArray> linkedProfileMembers_;
     QByteArray savedSharedAvatar_;
     QByteArray sharedAvatar_;
     QByteArray sharedAvatarHash_;

@@ -556,6 +556,9 @@ int main(int argc, char **argv) {
     if (!(capture || smoke)) privateTaskReminders.start(5000);
     LocalPairing localPairing;
     localPairing.useNearby(&mesh);
+    const auto refreshLinkedMembers = [&] { mesh.setLinkedProfileMembers(localPairing.devices()); };
+    QObject::connect(&localPairing, &LocalPairing::changed, &mesh, refreshLinkedMembers);
+    refreshLinkedMembers();
     LocalTaskSync nearbyTasks(&privateTaskStore, &localPairing);
     const auto refreshTaskNotificationState = [&] {
 #ifdef Q_OS_ANDROID

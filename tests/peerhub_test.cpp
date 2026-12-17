@@ -375,10 +375,77 @@ int nearbyTemporaryProfile() {
     return 0;
 }
 
+int nearbyLinkedProfileContact() {
+    // Third-party observation; sharing a name/avatar alone must not identify
+    // anyone. Use actual Nearby TLS probes between four loopback hubs.
+    QUdpSocket sockets[4];
+    QList<quint16> ports;
+    for (auto &slot : sockets) {
+        CHECK(slot.bind(QHostAddress::LocalHost, 0, QUdpSocket::DontShareAddress));
+        ports.append(slot.localPort());
+    }
+    for (auto &slot : sockets) slot.close();
+    const auto settings = [&](int i, bool phone) {
+        PeerHub::DiscoveryOptions options;
+        options.bindPort = ports[i];
+        options.loopbackTargets = ports;
+        options.loopbackTargets.removeAll(ports[i]);
+        options.heartbeatMs = 100;
+        options.expiryMs = 1900;
+        options.savePreferences = options.saveHistory = false;
+        options.loopbackSimulatedPhone = phone;
+        return options;
+    };
+    PeerHub pc(settings(0, false)), phone(settings(1, true)), observer(settings(2, false)), unrelated(settings(3, false));
+    const auto pcId = pc.localTransferIdentity();
+    const auto phoneId = phone.localTransferIdentity();
+    const auto unrelatedId = unrelated.localTransferIdentity();
+    const auto observerId = observer.localTransferIdentity();
+    pc.setDisplayName("Shared name");
+    phone.setDisplayName("Phone before borrowing");
+    observer.setDisplayName("Observer");
+    unrelated.setDisplayName("Shared name");
+    CHECK(until([&] {
+        return details(observer, pcId).value("online").toBool()
+            && details(observer, phoneId).value("online").toBool()
+            && details(observer, unrelatedId).value("online").toBool()
+            && !phone.nearbyPinnedCertificate(pcId).isEmpty()
+            && !pc.nearbyPinnedCertificate(phoneId).isEmpty();
+    }, 5000));
+    const auto roster = [&](const QByteArray &pin) {
+        return QVariantList{QVariantMap{{"device_id", phoneId}, {"device_type", "phone"}, {"fingerprint", pin}}};
+    };
+    const auto linked = [&] { return details(observer, phoneId).value("linkedProfileOwner").toString(); };
+    pc.setLinkedProfileMembers(roster(QByteArray(32, 'x')));
+    CHECK(until([&] { return phone.borrowLinkedProfile(pcId, phone.nearbyPinnedCertificate(pcId)); }));
+    CHECK(until([&] { return details(observer, phoneId).value("name").toString() == "Shared name"; }));
+    CHECK(linked().isEmpty());
+    pc.setLinkedProfileMembers(roster(pc.nearbyPinnedCertificate(phoneId)));
+    CHECK(until([&] { return linked() == pcId; }, 5000));
+    CHECK(details(observer, unrelatedId).value("linkedProfileOwner").toString().isEmpty());
+    CHECK(observer.peers().size() == 3);  // only the top-level UI list folds the contact
+    observer.selectPeer(phoneId);
+    CHECK(observer.send("Existing phone chat stays reachable"));
+    CHECK(until([&] {
+        phone.selectPeer(observerId);
+        return message(phone, 0).value("text") == "Existing phone chat stays reachable";
+    }));
+    pc.setLinkedProfileMembers({});
+    CHECK(until([&] { return linked().isEmpty(); }, 5000));
+    CHECK(details(observer, phoneId).value("online").toBool());
+    pc.setLinkedProfileMembers(roster(pc.nearbyPinnedCertificate(phoneId)));
+    CHECK(until([&] { return linked() == pcId; }, 5000));
+    phone.clearLinkedProfile();
+    CHECK(until([&] { return linked().isEmpty(); }, 5000));
+    CHECK(message(observer, 0).value("text") == "Existing phone chat stays reachable");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     if (app.arguments().contains(QStringLiteral("--nearby-pairing"))) return nearbySecurePairingInvitation();
     if (app.arguments().contains(QStringLiteral("--temporary-profile"))) return nearbyTemporaryProfile();
+    if (app.arguments().contains(QStringLiteral("--linked-profile-contact"))) return nearbyLinkedProfileContact();
     app.setApplicationName("Nearline Chat Test");
     app.setApplicationVersion("1.4.0");
     app.setOrganizationName("Nearline Test");
