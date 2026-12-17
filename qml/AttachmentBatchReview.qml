@@ -50,6 +50,8 @@ Basic.Popup {
             Basic.ScrollBar.vertical: Basic.ScrollBar {}
             delegate: AttachmentReviewRow {
                 required property var modelData
+                required property int index
+                objectName: "reviewFile_" + index
                 app: review.app
                 width: ListView.view.width - 12
                 name: modelData.name || ""
@@ -57,7 +59,7 @@ Basic.Popup {
         }
         RowLayout {
             Layout.alignment: Qt.AlignRight
-            ReviewButton { text: qsTr("Cancel"); onClicked: review.close() }
+            ReviewButton { objectName: "cancelBatchSend"; text: qsTr("Cancel"); onClicked: review.close() }
             ReviewButton {
                 objectName: "confirmBatchSend"
                 text: qsTr("Send files")

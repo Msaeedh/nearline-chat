@@ -79,9 +79,13 @@ Item {
             spacing: 2
             Repeater {
                 model: [
+                    { name: qsTr("Undo"), available: editing.field.canUndo, action: () => editing.field.undo() },
+                    { name: qsTr("Redo"), available: editing.field.canRedo, action: () => editing.field.redo() },
                     { name: qsTr("Cut"), available: editing.field.selectedText.length > 0, action: () => editing.field.cut() },
                     { name: qsTr("Copy"), available: editing.field.selectedText.length > 0, action: () => editing.field.copy() },
                     { name: qsTr("Paste"), available: !editing.field.readOnly, action: () => editing.paste() },
+                    { name: qsTr("Delete selection"), available: editing.field.selectedText.length > 0,
+                        action: () => editing.field.remove(editing.field.selectionStart, editing.field.selectionEnd) },
                     { name: qsTr("Select all"), available: editing.field.length > 0, action: () => editing.field.selectAll() }
                 ]
                 NLButton {

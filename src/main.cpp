@@ -1233,7 +1233,28 @@ int main(int argc, char **argv) {
                 if (!click(QStringLiteral("discardAttachmentButton")) || !draft().isEmpty()
                     || !drop({first, other}) || !click(QStringLiteral("sendButton")))
                     return fail(u"could not explicitly discard and then send both files");
-                ++step;
+                step = 10;
+            } else if (step == 10) {
+                auto *firstRow = control(QStringLiteral("reviewFile_0"));
+                auto *secondRow = control(QStringLiteral("reviewFile_1"));
+                if (!firstRow || !secondRow) return;
+                if (firstRow->property("name").toString() != QStringLiteral("first file.txt")
+                    || secondRow->property("name").toString() != QStringLiteral("other file.txt")
+                    || !localTransfers.tasks().isEmpty() || !recipient.downloads().isEmpty())
+                    return fail(u"review must list both filenames without starting transfers");
+                if (!click(QStringLiteral("cancelBatchSend")))
+                    return fail(u"could not cancel batch confirmation");
+                step = 11;
+            } else if (step == 11) {
+                auto *confirm = control(QStringLiteral("confirmBatchSend"));
+                if (confirm && confirm->isVisible()) return;
+                if (!recipient.downloads().isEmpty() || window->property("fileBatchCount").toInt() != 2
+                    || !click(QStringLiteral("sendButton")))
+                    return fail(u"canceling confirmation did not preserve the unsent draft");
+                step = 12;
+            } else if (step == 12) {
+                if (!click(QStringLiteral("confirmBatchSend"))) return;
+                step = 2;
             } else if (step == 2) {
                 if (recipient.downloads().size() < 2) return;
                 QSet<QString> names;
@@ -1293,7 +1314,12 @@ int main(int argc, char **argv) {
                     return fail(u"room feed sent a drop without confirmation");
                 if (!click(QStringLiteral("sendRoomTextButton")))
                     return fail(u"room feed did not enable explicit send");
-                ++step;
+                step = 13;
+            } else if (step == 13) {
+                if (!guest.roomMessages().isEmpty())
+                    return fail(u"room feed sent a drop before review confirmation");
+                if (!click(QStringLiteral("confirmBatchSend"))) return;
+                step = 7;
             } else if (step == 7 && guest.roomMessages().size() >= 2) {
                 QSet<QString> names;
                 for (const auto &entry : guest.roomMessages()) {
