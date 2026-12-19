@@ -22,7 +22,7 @@ def fixture(exe, work, mode):
                        PAIR_PHONE_UDP=str(phone_port), PAIR_PC_UDP=str(pc_port))
             children.append(subprocess.Popen([exe, role, str(work), mode], env=env))
         for child in children:
-            if child.wait(timeout=12) != 0:
+            if child.wait(timeout=17) != 0:
                 raise RuntimeError(f"{mode} child failed: {child.returncode}")
     finally:
         for child in children:
@@ -36,8 +36,9 @@ if __name__ == "__main__":
         fixture(sys.argv[1], pathlib.Path(pair), "pair")
         fixture(sys.argv[1], pathlib.Path(pair), "tasks")
         fixture(sys.argv[1], pathlib.Path(pair), "tasks-reconnect")
-        fixture(sys.argv[1], pathlib.Path(pair), "presenter")
         fixture(sys.argv[1], pathlib.Path(pair), "reload")
+    with tempfile.TemporaryDirectory() as presenter:
+        fixture(sys.argv[1], pathlib.Path(presenter), "presenter-pair")
     for mode in ("cancel", "cancel-pc", "expire"):
         with tempfile.TemporaryDirectory() as cancelled:
             fixture(sys.argv[1], pathlib.Path(cancelled), mode)

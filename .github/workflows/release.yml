@@ -10,7 +10,7 @@ permissions:
 
 concurrency:
   group: nearline-release-candidate-test-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 env:
   QT_VERSION: '6.8.3'

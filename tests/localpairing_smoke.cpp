@@ -30,7 +30,8 @@ int main(int argc, char **argv) {
     const bool phoneCancel = args[3] == "cancel", pcCancel = args[3] == "cancel-pc";
     const bool expire = args[3] == "expire", unpairedReload = args[3] == "unpaired-reload";
     const bool cancel = phoneCancel || pcCancel || expire;
-    const bool handshake = args[3] == "pair" || cancel;
+    const bool presenterTest = args[3] == "presenter-pair";
+    const bool handshake = args[3] == "pair" || presenterTest || cancel;
     auto fileRead = [&](const QString &name) {
         QFile f(coordination.filePath(name));
         return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray{};
@@ -145,67 +146,69 @@ int main(int argc, char **argv) {
         pairing.setRoutes(hub.offlinePairingRoutes());
     });
     hub.setActive(true);
-    if (args[3] == "presenter") {
+    std::unique_ptr<NearlinePresenter::Host> presenterHost;
+    std::function<void()> launchPresenterTest;
+    if (presenterTest) launchPresenterTest = [&] {
         // Only the Windows renderer is simulated. Real Nearby discovery,
         // saved pairing, authenticated sockets and Presentation Link run here.
-        NearlinePresenter::Host host;
-        NearlinePresenter::Link link(&pairing, &hub, &host);
+        presenterHost = std::make_unique<NearlinePresenter::Host>();
+        auto *host = presenterHost.get();
+        auto *link = new NearlinePresenter::Link(&pairing, &hub, host, host);
         hub.setDeviceSessionReady(true);
         const auto peerId = QString::fromLatin1(fileRead(other + ".id"));
         const auto peerPin = QByteArray::fromHex(fileRead(other + ".pin"));
-        int phase = 0;
-        QTimer poll;
-        poll.setInterval(45);
-        QObject::connect(&poll, &QTimer::timeout, &app, [&] {
+        auto phase = std::make_shared<int>(0);
+        auto *poll = new QTimer(link);
+        poll->setInterval(45);
+        QObject::connect(poll, &QTimer::timeout, &app, [&, phase, host, link, peerId, peerPin] {
             using Route = PeerHub::NearbySessionFailure;
             if (phone) {
-                if (phase == 0 && hub.deviceSessionAvailability(peerId, peerPin) == Route::Ready) {
-                    if (!link.connectPc(peerId)) { app.exit(110); return; }
-                    phase++;
-                } else if (phase == 1 && link.message().contains("enable this phone")) {
+                if (*phase == 0 && hub.deviceSessionAvailability(peerId, peerPin) == Route::Ready) {
+                    if (!link->connectPc(peerId)) { app.exit(110); return; }
+                    ++*phase;
+                } else if (*phase == 1 && link->message().contains("enable this phone")) {
                     // A round trip is confirmed by the second wait state below.
                     if (!fileWrite("presenter-waiting-for-arm", "ok")) { app.exit(111); return; }
-                    phase++;
-                } else if (phase == 2 && link.message().contains("Cover audience display")) {
-                    if (link.connected() || !fileWrite("presenter-waiting-for-cover", "ok")) { app.exit(112); return; }
-                    phase++;
-                } else if (phase == 3 && link.connected()) {
-                    if (link.snapshot().value("page").toInt() != 1 || !link.control("jump", 2)) { app.exit(113); return; }
-                    phase++;
-                } else if (phase == 4 && link.connected() && link.snapshot().value("page").toInt() == 2) {
-                    auto *socket = link.findChild<QSslSocket *>();
+                    ++*phase;
+                } else if (*phase == 2 && link->message().contains("Cover audience display")) {
+                    if (link->connected() || !fileWrite("presenter-waiting-for-cover", "ok")) { app.exit(112); return; }
+                    ++*phase;
+                } else if (*phase == 3 && link->connected()) {
+                    if (link->snapshot().value("page").toInt() != 1 || !link->control("jump", 2)) { app.exit(113); return; }
+                    ++*phase;
+                } else if (*phase == 4 && link->connected() && link->snapshot().value("page").toInt() == 2) {
+                    auto *socket = link->findChild<QSslSocket *>();
                     if (!socket) { app.exit(114); return; }
                     socket->abort();
-                    if (link.connected()) { app.exit(115); return; }
-                    phase++;
-                } else if (phase == 5 && link.connected()) {
-                    if (link.snapshot().value("page").toInt() != 2 || !fileWrite("presenter-reconnected", "ok")) {
+                    if (link->connected()) { app.exit(115); return; }
+                    ++*phase;
+                } else if (*phase == 5 && link->connected()) {
+                    if (link->snapshot().value("page").toInt() != 2 || !fileWrite("presenter-reconnected", "ok")) {
                         app.exit(116); return;
                     }
                     app.exit(0);
                 }
             } else {
-                if (phase == 0 && fileRead("presenter-waiting-for-arm") == "ok") {
-                    if (!link.arm(peerId)) { app.exit(117); return; }
-                    phase++;
-                } else if (phase == 1 && fileRead("presenter-waiting-for-cover") == "ok") {
-                    if (!host.openOutput("fixture output", 0)) { app.exit(118); return; }
-                    host.stage({});
-                    host.start();
-                    host.jump(1);
-                    phase++;
-                } else if (phase == 2 && fileRead("presenter-reconnected") == "ok") {
-                    app.exit(host.page() == 2 && host.live() ? 0 : 119);
+                if (*phase == 0 && fileRead("presenter-waiting-for-arm") == "ok") {
+                    if (!link->arm(peerId)) { app.exit(117); return; }
+                    ++*phase;
+                } else if (*phase == 1 && fileRead("presenter-waiting-for-cover") == "ok") {
+                    if (!host->openOutput("fixture output", 0)) { app.exit(118); return; }
+                    host->stage({});
+                    host->start();
+                    host->jump(1);
+                    ++*phase;
+                } else if (*phase == 2 && fileRead("presenter-reconnected") == "ok") {
+                    app.exit(host->page() == 2 && host->live() ? 0 : 119);
                 }
             }
         });
-        poll.start();
-        QTimer::singleShot(10500, &app, [&] {
-            std::fprintf(stderr, "%s presenter stalled at phase %d: %s\n", qPrintable(role), phase, qPrintable(link.message()));
+        poll->start();
+        QTimer::singleShot(10500, link, [&, phase, link] {
+            std::fprintf(stderr, "%s presenter stalled at phase %d: %s\n", qPrintable(role), *phase, qPrintable(link->message()));
             app.exit(120);
         });
-        return app.exec();
-    }
+    };
     using Caps = NearlineDeviceSession::Policy;
     using LockState = NearlineDeviceLock::State;
     using Failure = DeviceSessionWire::Failure;
@@ -517,6 +520,10 @@ int main(int argc, char **argv) {
                     || !fileWrite(own + ".pair-scope", pairing.pairingScope(otherId).toHex())
                     || suffix.size() != 4 || !fileWrite(own + ".suffix", suffix.toLatin1()) || !session.listenForOffers()) { app.exit(12); return; }
             sessionTest = true;
+            if (presenterTest) {
+                tick.stop();
+                launchPresenterTest();
+            }
             return;
         }
         if (sessionTest) {
@@ -601,7 +608,7 @@ int main(int argc, char **argv) {
         }
     });
     tick.start();
-    QTimer::singleShot(10000, &app, [&] {
+    QTimer::singleShot(presenterTest ? 15000 : 10000, &app, [&] {
         std::fprintf(stderr, "%s timed out in %s: %s\n", qPrintable(role),
                 qPrintable(pairing.state()), qPrintable(pairing.message()));
         app.exit(15);
