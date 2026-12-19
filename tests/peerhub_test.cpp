@@ -391,7 +391,9 @@ int nearbyLinkedProfileContact() {
         options.loopbackTargets = ports;
         options.loopbackTargets.removeAll(ports[i]);
         options.heartbeatMs = 100;
-        options.expiryMs = 1900;
+        // Four TLS peers contend for the same Windows CI runner. Leave
+        // enough room for a fresh proof to stay valid between polls.
+        options.expiryMs = 5000;
         options.savePreferences = options.saveHistory = false;
         options.loopbackSimulatedPhone = phone;
         return options;
@@ -403,24 +405,31 @@ int nearbyLinkedProfileContact() {
     const auto observerId = observer.localTransferIdentity();
     pc.setDisplayName("Shared name");
     phone.setDisplayName("Phone before borrowing");
-    observer.setDisplayName("Observer");
-    unrelated.setDisplayName("Shared name");
-    CHECK(until([&] {
-        return details(observer, pcId).value("online").toBool()
-            && details(observer, phoneId).value("online").toBool()
-            && details(observer, unrelatedId).value("online").toBool()
-            && !phone.nearbyPinnedCertificate(pcId).isEmpty()
-            && !pc.nearbyPinnedCertificate(phoneId).isEmpty();
-    }, 5000));
+    // Complete the owner's direct TLS proof before introducing the other
+    // two peers. A pin alone can also come from an incoming probe and
+    // does not imply the outgoing route is ready for profile borrowing.
+    const auto direct = [](PeerHub &hub, const QString &id) {
+        return details(hub, id).value("connectionStatus").toString() == QStringLiteral("direct")
+            && hub.nearbyPinnedCertificate(id).size() == 32;
+    };
+    CHECK(until([&] { return direct(phone, pcId) && direct(pc, phoneId); }, 8000));
+    const auto pcPin = phone.nearbyPinnedCertificate(pcId);
+    const auto phonePin = pc.nearbyPinnedCertificate(phoneId);
     const auto roster = [&](const QByteArray &pin) {
         return QVariantList{QVariantMap{{"device_id", phoneId}, {"device_type", "phone"}, {"fingerprint", pin}}};
     };
     const auto linked = [&] { return details(observer, phoneId).value("linkedProfileOwner").toString(); };
     pc.setLinkedProfileMembers(roster(QByteArray(32, 'x')));
-    CHECK(until([&] { return phone.borrowLinkedProfile(pcId, phone.nearbyPinnedCertificate(pcId)); }));
-    CHECK(until([&] { return details(observer, phoneId).value("name").toString() == "Shared name"; }));
+    CHECK(!phone.borrowLinkedProfile(pcId, QByteArray(32, 'x')));
+    CHECK(until([&] { return phone.borrowLinkedProfile(pcId, pcPin); }, 8000));
+    observer.setDisplayName("Observer");
+    unrelated.setDisplayName("Shared name");
+    CHECK(until([&] {
+        return direct(observer, pcId) && direct(observer, phoneId) && direct(observer, unrelatedId)
+            && details(observer, phoneId).value("name").toString() == "Shared name";
+    }, 8000));
     CHECK(linked().isEmpty());
-    pc.setLinkedProfileMembers(roster(pc.nearbyPinnedCertificate(phoneId)));
+    pc.setLinkedProfileMembers(roster(phonePin));
     CHECK(until([&] { return linked() == pcId; }, 5000));
     CHECK(details(observer, unrelatedId).value("linkedProfileOwner").toString().isEmpty());
     CHECK(observer.peers().size() == 3);  // only the top-level UI list folds the contact
@@ -433,7 +442,7 @@ int nearbyLinkedProfileContact() {
     pc.setLinkedProfileMembers({});
     CHECK(until([&] { return linked().isEmpty(); }, 5000));
     CHECK(details(observer, phoneId).value("online").toBool());
-    pc.setLinkedProfileMembers(roster(pc.nearbyPinnedCertificate(phoneId)));
+    pc.setLinkedProfileMembers(roster(phonePin));
     CHECK(until([&] { return linked() == pcId; }, 5000));
     phone.clearLinkedProfile();
     CHECK(until([&] { return linked().isEmpty(); }, 5000));

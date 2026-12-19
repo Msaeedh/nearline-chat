@@ -18,6 +18,7 @@ Window {
     property int actions: 0
     property int shutdownRequests: 0
     property int savedAccess: -1
+    property string savedPlaybackRoute: ""
     property string target: ""
     QtObject {
         id: theme
@@ -105,6 +106,23 @@ Window {
                 state = "storageOpening"
             }
         }
+        // A separate playback wire uses an explicit Windows endpoint per peer.
+        property var windowsPlaybackDevices: [
+            { label: "Fixture VAC", token: "fixture-vac-render" }
+        ]
+        property var systemMicOutputs: [
+            { label: "Fixture VB-CABLE", token: "fixture-vb-render" }
+        ]
+        property string savedPlayback: "fixture-vac-render"
+        function accessPlaybackOutput(id) { return id === "fixture-phone" ? savedPlayback : "" }
+        function setAccessPlaybackOutput(id, token) {
+            if (id !== "fixture-phone" || token !== savedPlayback) return false
+            win.savedPlaybackRoute = token
+            return true
+        }
+        function accessSystemMicOutput(id) { return "" }
+        function setAccessSystemMicOutput(id, token) { return id === "fixture-phone" && token === "fixture-vb-render" }
+        function refreshSystemMicOutputs() {}
         property int savedPermission: -1
         function accessPermissions(id) { return savedPermission }
         function setAccessPermissions(id, mask) { savedPermission = mask; win.savedAccess = mask; return true }

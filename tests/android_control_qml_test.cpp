@@ -160,6 +160,8 @@ int main(int argc, char **argv)
         {"device_name", "Studio phone"}, {"device_type", "phone"}, {"localSessionAvailable", true}}});
     wait(60);
     CHECK(!item("deviceDisconnectedBanner") && item("deviceTool_control")->isEnabled());
+    // Exercise Windows permission persistence even when this test runs on Linux.
+    CHECK(page->setProperty("platformName", "windows"));
     CHECK(QMetaObject::invokeMethod(page, "setupAccess"));
     wait(40);
     CHECK(page->property("editingAccess").toBool() && window->property("savedAccess").toInt() == -1);
@@ -167,6 +169,7 @@ int main(int argc, char **argv)
     window->resize(720, 940);
     wait(80);
     CHECK(tap(item("saveTrustedDeviceAccess")) && window->property("savedAccess").toInt() == 639
+          && window->property("savedPlaybackRoute").toString() == "fixture-vac-render"
           && !page->property("editingAccess").toBool());
     CHECK(tap(item("deviceTool_audio")) && page->property("toolId").toString().isEmpty());
     CHECK(window->property("playbackStage").toString() == "audioListening");
