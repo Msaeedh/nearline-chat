@@ -29,11 +29,14 @@ public:
         PairingRemoved = 1335, PermissionNotConfigured = 1341, PermissionDisabled = 1342,
         PlatformPermission = 1343, DisplaySelectionRequired = 1344, SystemMicOutputRequired = 1352,
         WindowsPlaybackNeedsUnlockedPc = 1358, WindowsPlaybackNoOutput = 1359, WindowsPlaybackCaptureFailed = 1360,
-        AndroidPlaybackPermission = 1361
+        AndroidPlaybackPermission = 1361, SharedAudioOutputConflict = 1363
     };
     explicit DeviceSessionWire(LocalPairing *pairing, PeerHub *hub, bool incomingEndpoint = false, QObject *parent = nullptr);
     ~DeviceSessionWire() override;
     bool listenForOffers();
+    void setAudioLanes(DeviceSessionWire *playback, DeviceSessionWire *microphone) {
+        playbackLane_ = playback; microphoneLane_ = microphone;
+    }
     bool listening() const { return listening_; }
     void stopListening();
     void setLockStateProvider(std::function<NearlineDeviceLock::State()> provider) { lockState_ = std::move(provider); }
@@ -90,6 +93,7 @@ private:
     enum Phase { WaitingTls, AwaitOffer, AwaitApproval, AwaitAnswer, Active, ProbeDone, Idle };
     bool connectImpl(const QString &, const QByteArray &, quint32, bool probe, const QJsonObject &plan = {});
     void acceptNearby(const QString &, QSslSocket *, const QJsonObject &);
+    void acceptOffer(const QString &, QSslSocket *, const QJsonObject &);
     void finish(Failure failure, bool graceful = false);
     static bool writeControl(QSslSocket *, const QJsonObject &);
     bool attachSocket(QSslSocket *, bool incoming);
@@ -108,6 +112,7 @@ private:
     std::function<NearlineDeviceLock::State()> lockState_;
     ScheduleReceiver scheduleReceiver_;
     QJsonObject outgoingSchedule_;
+    QPointer<DeviceSessionWire> playbackLane_, microphoneLane_;
     QPointer<QSslSocket> socket_;
     QTimer watchdog_;
     QByteArray pending_, peerPin_, ownPin_;

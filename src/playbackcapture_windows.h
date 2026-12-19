@@ -27,6 +27,7 @@ public:
     bool start(bool localApproval, QString *error = nullptr, StartFailure *failure = nullptr);
     void stop();
     Format format() const;
+    QString endpointId() const;
     Read read(Packet &packet, QString *error = nullptr);
 
 private:

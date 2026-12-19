@@ -147,6 +147,28 @@ int main(int argc, char **argv) {
     using Failure = DeviceSessionWire::Failure;
     DeviceSessionWire session(&pairing, &hub, true), probe(&pairing, &hub);
     DeviceSessionWire scheduleProbe(&pairing, &hub);
+    DeviceSessionWire playback(&pairing, &hub), microphone(&pairing, &hub);
+    session.setAudioLanes(&playback, &microphone);
+    const QByteArray playbackFixture(3840, '\x27');
+    bool playbackStarted = false, firstPlaybackReceived = false, lastPlaybackSent = false;
+    bool lastPlaybackReceived = false;
+    QObject::connect(&playback, &DeviceSessionWire::incomingOffer, &app, [&](const QString &id, quint32 caps) {
+        if (phone || caps != Caps::Audio || id != QString::fromLatin1(fileRead(other + ".id"))
+                || !playback.approveLocally(Caps::Audio)) app.exit(92);
+    });
+    QObject::connect(&playback, &DeviceSessionWire::sessionStarted, &app, [&](quint32 caps, bool producing) {
+        if (caps != Caps::Audio || producing == phone
+                || (!phone && !playback.sendPlayback(playbackFixture, 48000, 2))) app.exit(93);
+    });
+    QObject::connect(&playback, &DeviceSessionWire::playbackReceived, &app, [&](const QByteArray &pcm, int rate, int channels) {
+        if (!phone || rate != 48000 || channels != 2 || pcm != playbackFixture) { app.exit(94); return; }
+        if (!firstPlaybackReceived) firstPlaybackReceived = true;
+        else if (fileRead("clipboard-round-trip") == "ok" && !lastPlaybackReceived) {
+            lastPlaybackReceived = true;
+            if (!fileWrite("playback-after-other-tools", "ok")) app.exit(95);
+            else session.endVoluntarily();
+        } else app.exit(96);
+    });
     LinkedScheduleInbox inbox(coordination.filePath(own + ".schedule.json"));
     const qint64 scheduleNow = 1797163200000LL;
     const QJsonObject schedulePlan{{"id", "845dfef3-08db-4c12-930f-312f58d4ff49"},
@@ -221,17 +243,16 @@ int main(int argc, char **argv) {
         return NearlineDeviceAccess::key(selfPin, QByteArray::fromHex(fileRead(other + ".pin")),
                                          QString::fromLatin1(fileRead(other + ".id")));
     };
+    QObject::connect(&microphone, &DeviceSessionWire::incomingOffer, &app, [&](const QString &id, quint32 caps) {
+        if (phone || caps != Caps::SystemMic || id != QString::fromLatin1(fileRead(other + ".id"))
+                || shutdownExecutions != 1 || !microphone.approveLocally(Caps::SystemMic)) app.exit(73);
+    });
     QObject::connect(&session, &DeviceSessionWire::incomingOffer, &app, [&](const QString &id, quint32 caps) {
         const auto otherId = QString::fromLatin1(fileRead(other + ".id"));
         if (caps == Caps::Clipboard) {
             if (phone || !micReceived || id != otherId ||
                     !NearlineDeviceAccess::allowed(Caps::Clipboard, caps)
                     || !session.approveLocally(Caps::Clipboard)) app.exit(78);
-            return;
-        }
-        if (caps == Caps::SystemMic) {
-            if (phone || id != otherId || shutdownExecutions != 1
-                    || !session.approveLocally(Caps::SystemMic)) app.exit(73);
             return;
         }
         if (caps == Caps::Shutdown) {
@@ -279,14 +300,6 @@ int main(int argc, char **argv) {
                     || !session.sendClipboardText(phoneClipboard)))) app.exit(79);
             return;
         }
-        if (caps == Caps::SystemMic) {
-            if (producing == phone || (phone && !micStarted)
-                || (phone && (session.sendSystemMic(micFixture.left(micFixture.size() - 2))
-                              || session.sendPlayback(micFixture, 48000, 1)
-                              || !session.sendSystemMic(micFixture)))
-                || (!phone && session.sendSystemMic(micFixture))) app.exit(74);
-            return;
-        }
         if (caps == Caps::Shutdown) {
             if (producing == phone || (phone && shutdownAttempts != 2)
                     || (!phone && session.sendShutdownResult(true))) { app.exit(64); return; }
@@ -299,6 +312,14 @@ int main(int argc, char **argv) {
         }
         localApproved = true;
         if (!phone && !session.sendStorageRequest({{"operation", "test-list"}})) app.exit(41);
+    });
+    QObject::connect(&microphone, &DeviceSessionWire::sessionStarted, &app, [&](quint32 caps, bool producing) {
+        if (caps != Caps::SystemMic) { app.exit(97); return; }
+        if (producing == phone || (phone && !micStarted)
+            || (phone && (microphone.sendSystemMic(micFixture.left(micFixture.size() - 2))
+                          || microphone.sendPlayback(micFixture, 48000, 1)
+                          || !microphone.sendSystemMic(micFixture)))
+            || (!phone && microphone.sendSystemMic(micFixture))) app.exit(74);
     });
     QObject::connect(&session, &DeviceSessionWire::storageRequestReceived, &app, [&](const QJsonObject &request) {
         if (!phone || !localApproved || request["operation"].toString() != "test-list"
@@ -321,10 +342,10 @@ int main(int argc, char **argv) {
             app.exit(67);
         shutdownReceived = true;
     });
-    QObject::connect(&session, &DeviceSessionWire::systemMicReceived, &app, [&](const QByteArray &pcm) {
+    QObject::connect(&microphone, &DeviceSessionWire::systemMicReceived, &app, [&](const QByteArray &pcm) {
         if (phone || pcm != micFixture || micReceived || !fileWrite("mic-received", "ok")) { app.exit(75); return; }
         micReceived = true;
-        session.endVoluntarily();
+        microphone.endVoluntarily();
     });
     QObject::connect(&session, &DeviceSessionWire::clipboardTextReceived, &app, [&](const QString &text) {
         if (clipboardReceived || text != (phone ? pcClipboard : phoneClipboard)) { app.exit(80); return; }
@@ -333,22 +354,23 @@ int main(int argc, char **argv) {
             if (!session.sendClipboardText(pcClipboard)) app.exit(81);
         } else {
             if (!fileWrite("clipboard-round-trip", "ok")) { app.exit(82); return; }
-            QTimer::singleShot(110, &app, [&] { session.endVoluntarily(); });
+            // The playback handler closes clipboard after the final audio packet.
         }
+    });
+    QObject::connect(&microphone, &DeviceSessionWire::sessionStopped, &app, [&] {
+        if (!phone) return;
+        if (fileRead("mic-received") == "ok" && microphone.failure() == Failure::None) micFinished = true;
+        else app.exit(76);
     });
     QObject::connect(&session, &DeviceSessionWire::sessionStopped, &app, [&] {
         if (clipboardStarted || (!phone && clipboardReceived)) {
             const bool afterStop = session.sendClipboardText("after-stop");
             const bool ok = clipboardReceived && fileRead("clipboard-round-trip") == "ok"
+                && fileRead("playback-after-other-tools") == "ok"
                 && session.failure() == Failure::None && !afterStop;
             if (!ok) std::fprintf(stderr, "%s clipboard stopped: received=%d failure=%d after-stop=%d\n",
                 qPrintable(role), clipboardReceived, int(session.failure()), afterStop);
             QTimer::singleShot(150, &app, [&, ok] { app.exit(ok ? 0 : 83); });
-            return;
-        }
-        if (phone && micStarted) {
-            if (fileRead("mic-received") == "ok" && session.failure() == Failure::None) micFinished = true;
-            else app.exit(76);
             return;
         }
         if (phone && shutdownAttempts) {
@@ -441,10 +463,15 @@ int main(int argc, char **argv) {
                     clipboardStarted = true;
                     return;
                 }
-                if (shutdownCompleted && !micStarted) {
-                    if (session.sendSystemMic(micFixture)
-                            || session.connectToDevice(otherId, otherPin, Caps::SystemMic | Caps::Audio)
-                            || !session.connectToDevice(otherId, otherPin, Caps::SystemMic)) {
+                if (shutdownCompleted && !playbackStarted) {
+                    if (!playback.connectToDevice(otherId, otherPin, Caps::Audio)) { app.exit(98); return; }
+                    playbackStarted = true;
+                    return;
+                }
+                if (firstPlaybackReceived && !micStarted) {
+                    if (microphone.sendSystemMic(micFixture)
+                            || microphone.connectToDevice(otherId, otherPin, Caps::SystemMic | Caps::Audio)
+                            || !microphone.connectToDevice(otherId, otherPin, Caps::SystemMic)) {
                         app.exit(77); return;
                     }
                     micStarted = true;
@@ -465,6 +492,10 @@ int main(int argc, char **argv) {
                     if (!session.connectToDevice(otherId, otherPin, Caps::Shutdown)) app.exit(71);
                 }
             } else {
+                if (clipboardReceived && !lastPlaybackSent && fileRead("clipboard-round-trip") == "ok") {
+                    if (!playback.sendPlayback(playbackFixture, 48000, 2)) { app.exit(99); return; }
+                    lastPlaybackSent = true;
+                }
                 if (!startedOffer && !hub.deviceSessionRoutes().isEmpty()) {
                     if (probe.probeLockState(otherId, QByteArray(32, 'x')) || probe.failure() != Failure::Identity
                         || !session.connectToDevice(otherId, otherPin, Caps::Storage)) { app.exit(49); return; }

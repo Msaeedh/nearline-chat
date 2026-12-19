@@ -132,11 +132,12 @@ void Notices::stopBackgroundDeliveryForSession() {
 #endif
 }
 
-bool Notices::moveAppToBackground() {
+bool Notices::moveAppToBackground(bool keepForPlayback) {
 #ifdef Q_OS_ANDROID
-    return backgroundDelivery_ && deliveryProfileReady_ && !deliverySessionEnded_
+    return ((backgroundDelivery_ && deliveryProfileReady_ && !deliverySessionEnded_) || keepForPlayback)
         && QJniObject::callStaticMethod<jboolean>(kActivity, "moveNearlineTaskToBackground", "()Z");
 #else
+    Q_UNUSED(keepForPlayback)
     return false;
 #endif
 }

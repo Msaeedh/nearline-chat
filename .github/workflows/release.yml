@@ -1,8 +1,8 @@
-name: "Test-only: Nearline 1.6.12"
+name: "Test-only: Nearline 1.6.13"
 
 on:
   push:
-    branches: [work/nearline-1.6.12]
+    branches: [work/nearline-1.6.13]
   workflow_dispatch:
 
 permissions:
@@ -23,7 +23,7 @@ jobs:
     steps:
       - id: version
         shell: bash
-        run: echo "label=v1.6.12" >> "$GITHUB_OUTPUT"
+        run: echo "label=v1.6.13" >> "$GITHUB_OUTPUT"
 
   windows:
     needs: version

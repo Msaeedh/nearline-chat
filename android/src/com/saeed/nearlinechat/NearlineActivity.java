@@ -339,6 +339,16 @@ public final class NearlineActivity extends QtActivity {
     private static final Object PLAYBACK_REQUEST_LOCK = new Object();
     private static long pendingPlayback;
 
+    public static boolean startPlaybackListening(long session) {
+        final NearlineActivity activity = resumed.get();
+        return activity != null && !activity.isFinishing() && !activity.isDestroyed()
+            && NearlinePlaybackListening.start(activity, session);
+    }
+
+    public static void stopPlaybackListening(long session) {
+        NearlinePlaybackListening.stop(application, session);
+    }
+
     public static boolean requestDevicePlayback(long id) {
         final NearlineActivity activity = resumed.get();
         if (activity == null || activity.isFinishing() || Build.VERSION.SDK_INT < 29) return false;

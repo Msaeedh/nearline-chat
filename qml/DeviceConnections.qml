@@ -22,15 +22,26 @@ Item {
     property string lastBridgeMessage: ""
     property var recentErrors: []
     readonly property bool bridgeHasError: /\[NL-\d+\]$/.test(String(bridge.message || ""))
-    function captureError() {
-        const message = String(bridge.message || "")
-        if (message === lastBridgeMessage) return
-        lastBridgeMessage = message
-        if (!opened || !bridgeHasError) return
+    property var lastMediaErrors: ({})
+    function captureError(message) {
+        if (!opened || !/\[NL-\d+\]$/.test(message)) return
         latestError = message
         recentErrors = [{ message: message, time: Date.now() }].concat(recentErrors).slice(0, 8)
         errorExpiry.restart()
     }
+    function captureBridgeErrors() {
+        const message = String(bridge.message || "")
+        if (message !== lastBridgeMessage) {
+            lastBridgeMessage = message
+            captureError(message)
+        }
+        const media = { playback: String(bridge.playbackMessage || ""), microphone: String(bridge.microphoneMessage || "") }
+        for (const key of ["playback", "microphone"])
+            if (media[key] !== lastMediaErrors[key]) captureError(media[key])
+        lastMediaErrors = media
+    }
+    readonly property bool playbackActive: !!bridge.playbackState && bridge.playbackState !== "idle"
+    readonly property bool microphoneActive: !!bridge.microphoneState && bridge.microphoneState !== "idle"
     Timer { id: errorExpiry; interval: 10000; onTriggered: devicePanel.latestError = "" }
     function dismissError() {
         errorExpiry.stop()
@@ -87,7 +98,7 @@ Item {
         {id:"storage", tag:"FILE", title:qsTr("Device storage"), detail:qsTr("Browse and manage storage the other device allows."), tone:"#68b6a5"},
         {id:"explorerLab", tag:"LAB", title:qsTr("Phone drive in File Explorer"), detail:qsTr("Mount a linked phone as a temporary Windows drive."), tone:"#68b6a5", shown: windows && !!device && device.device_type === "phone" && bridge.explorerLabAvailable === true},
         {id:"audio", tag:"AUDIO", title:qsTr("Playback audio"), detail:qsTr("Listen to audio from the other device."), tone:"#d19875"},
-        {id:"systemMic", tag:"MIC", title:qsTr("Phone microphone"), detail:qsTr("Send your live microphone to the paired PC’s selected VB-CABLE. Stops when you leave."), tone:"#d19875", shown: android && targetPc},
+        {id:"systemMic", tag:"MIC", title:qsTr("Phone microphone"), detail:qsTr("Send your live microphone to the paired PC’s selected VB-CABLE."), tone:"#d19875", shown: android && targetPc},
         {id:"shutdown", tag:"POWER", title:qsTr("Shut down PC"), detail:qsTr("Ask Windows to shut down without forcing apps closed."), tone:"#c88789", shown: android && targetPc},
         {id:"presenter", tag:"PRES", title:qsTr("Presentation"),
             detail:localPresentation ? qsTr("Set up and present a PDF on another display.") : qsTr("Control a presentation running on your PC."),
@@ -162,6 +173,9 @@ Item {
                 shutdownConfirmation.confirmDevice(selectedId, String(device.device_label || device.device_name || qsTr("this PC")))
             return
         }
+        // The media buttons do not navigate or put Device Tools in a busy state.
+        if (id === "audio") { if (!playbackActive) bridge.requestAudio(selectedId); return }
+        if (id === "systemMic") { if (!microphoneActive) bridge.requestSystemMic(selectedId); return }
         toolId = id
         let sent = false
         switch (id) {
@@ -172,8 +186,6 @@ Item {
         case "display": sent = bridge.requestExtendedDisplay(selectedId); break
         case "storage": sent = bridge.requestStorage(selectedId); break
         case "explorerLab": sent = bridge.mountExplorerLab(selectedId); break
-        case "audio": sent = bridge.requestAudio(selectedId); break
-        case "systemMic": sent = bridge.requestSystemMic(selectedId); break
         case "lock": sent = bridge.requestLock(selectedId); break
         }
         if (!sent) toolId = ""
@@ -181,7 +193,7 @@ Item {
     Connections {
         target: devicePanel.bridge
         function onChanged() {
-            devicePanel.captureError()
+            devicePanel.captureBridgeErrors()
             if (devicePanel.opened && devicePanel.bridge.state === "idle") {
                 devicePanel.ensureSelection()
                 if (!devicePanel.presenting) devicePanel.toolId = ""
@@ -445,6 +457,32 @@ Item {
             }
         }
 
+        Repeater {
+            model: [
+                { kind: "playback", active: devicePanel.playbackActive, message: devicePanel.bridge.playbackMessage || "" },
+                { kind: "microphone", active: devicePanel.microphoneActive, message: devicePanel.bridge.microphoneMessage || "" }
+            ]
+            delegate: RowLayout {
+                required property var modelData
+                objectName: "deviceMedia_" + modelData.kind
+                Layout.fillWidth: true
+                Layout.maximumWidth: 690
+                Layout.alignment: Qt.AlignHCenter
+                visible: modelData.active
+                Muted {
+                    Layout.fillWidth: true
+                    text: modelData.message
+                    textFormat: Text.PlainText
+                }
+                Action {
+                    objectName: "stopMedia_" + modelData.kind
+                    text: qsTr("Stop")
+                    Accessible.name: modelData.kind === "playback" ? qsTr("Stop Playback Audio") : qsTr("Stop Phone Microphone")
+                    onClicked: modelData.kind === "playback" ? devicePanel.bridge.stopPlayback() : devicePanel.bridge.stopMicrophone()
+                }
+            }
+        }
+
         ScrollView {
             id: toolsScroll
             Layout.fillWidth: true
@@ -554,8 +592,11 @@ Item {
                             implicitHeight: Math.max(devicePanel.android ? 48 : 40, implicitContentHeight + 2 * padding)
                             hoverEnabled: true
                             Accessible.name: modelData.title
-                            Accessible.description: modelData.detail + (enabled ? "" : " " + qsTr("Requires a connected device."))
-                            enabled: !!modelData.local || devicePanel.reachable
+                            Accessible.description: modelData.detail + (enabled ? "" : " " +
+                                (devicePanel.reachable ? qsTr("This tool already has an active session.") : qsTr("Requires a connected device.")))
+                            enabled: (!!modelData.local || devicePanel.reachable)
+                                     && (modelData.id !== "audio" || !devicePanel.playbackActive)
+                                     && (modelData.id !== "systemMic" || !devicePanel.microphoneActive)
                             opacity: enabled ? 1 : 0.62
                             onClicked: devicePanel.startTool(modelData.id)
                             background: Rectangle {

@@ -2142,14 +2142,17 @@ void PeerHub::receiveConnections() {
         // notifications before the rest of the same frame has been drained.
         // Keep both the Qt socket and parser bounded by the protocol limit.
         socket->setReadBufferSize(kMaxFrame + 2);
-        connect(socket, &QObject::destroyed, this, [this] { --activeInbound_; });
+        const auto inboundSlot = [this, held = std::make_shared<bool>(true)] {
+            if (std::exchange(*held, false)) --activeInbound_;
+        };
+        connect(socket, &QObject::destroyed, this, inboundSlot);
         connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
         QTimer::singleShot(kAttachmentTimeoutMs, socket, [this, socket] {
             if (socket->parent() != this) return;  // A handed-off pairing session has its own deadlines.
             socket->abort();
             socket->deleteLater();
         });
-        auto receive = [this, socket, pending = QByteArray{}, done = false]() mutable {
+        auto receive = [this, socket, inboundSlot, pending = QByteArray{}, done = false]() mutable {
             if (done || !active_) return;
             const auto result = readFrame(socket, pending, kMaxFrame);
             if (result == FrameStatus::Pending) return;
@@ -2206,7 +2209,13 @@ void PeerHub::receiveConnections() {
                         emit presenterSocketReceived(peerId, socket, hello);
                     else
                         emit deviceSessionSocketReceived(peerId, socket, hello);
-                    if (socket->parent() != this) return;
+                    if (socket->parent() != this) {
+                        // Only the bounded, authenticated Device Tools lanes
+                        // hand off their accepted sockets. They must not count
+                        // against the two short-lived Nearby ingress slots.
+                        if (socket->property("nearlineDedicatedToolSocket").toBool()) inboundSlot();
+                        return;
+                    }
                 }
                 socket->abort();
                 socket->deleteLater();

@@ -326,7 +326,8 @@ ApplicationWindow {
             mainNavigation.close()
             return
         }
-        if (canHostInTray && (deviceHost.active || (notices.backgroundDelivery && !win.needsProfile))) {
+        if (canHostInTray && (deviceHost.active || (notices.backgroundDelivery && !win.needsProfile)
+                || deviceCompanion.playbackState !== "idle" || deviceCompanion.microphoneState !== "idle")) {
             event.accepted = false
             hide()
             return
@@ -334,8 +335,9 @@ ApplicationWindow {
         if (Qt.platform.os === "android" && (compact || settings.opened || deviceConnections.opened) && canGoBack) {
             event.accepted = false
             goBack()
-        } else if (Qt.platform.os === "android" && notices.backgroundDelivery && !win.needsProfile
-                && notices.moveAppToBackground()) {
+        } else if (Qt.platform.os === "android"
+                && ((notices.backgroundDelivery && !win.needsProfile) || deviceCompanion.playbackState === "audioListening")
+                && notices.moveAppToBackground(deviceCompanion.playbackState === "audioListening")) {
             event.accepted = false
         }
     }

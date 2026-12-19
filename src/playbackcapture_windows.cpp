@@ -19,6 +19,7 @@ namespace Nearline {
 struct WindowsPlaybackCapture::State
 {
     Format output;
+    QString endpointId;
 #ifdef Q_OS_WIN
     IAudioClient *audioClient = nullptr;
     IAudioCaptureClient *captureClient = nullptr;
@@ -99,6 +100,10 @@ bool WindowsPlaybackCapture::start(bool localApproval, QString *error, StartFail
         return fail(QStringLiteral("Select a Windows playback output in Sound settings."), StartFailure::NoOutput);
     if (FAILED(result))
         return fail(QStringLiteral("Could not read the Windows playback devices."));
+    LPWSTR endpointId = nullptr;
+    if (SUCCEEDED(device->GetId(&endpointId)) && endpointId)
+        next->endpointId = QString::fromWCharArray(endpointId);
+    CoTaskMemFree(endpointId);
     result = device->Activate(__uuidof(IAudioClient), CLSCTX_INPROC_SERVER, nullptr,
                               reinterpret_cast<void **>(&next->audioClient));
     device->Release();
@@ -161,6 +166,10 @@ void WindowsPlaybackCapture::stop()
 WindowsPlaybackCapture::Format WindowsPlaybackCapture::format() const
 {
     return m_state ? m_state->output : Format {};
+}
+
+QString WindowsPlaybackCapture::endpointId() const {
+    return m_state ? m_state->endpointId : QString{};
 }
 
 WindowsPlaybackCapture::Read WindowsPlaybackCapture::read(Packet &packet, QString *error)

@@ -51,6 +51,10 @@ class DeviceCompanion final : public QObject {
     Q_PROPERTY(bool clipboardActive READ clipboardActive NOTIFY changed)
     Q_PROPERTY(QString clipboardStatus READ clipboardStatus NOTIFY changed)
     Q_PROPERTY(bool requestedAudio READ requestedAudio NOTIFY changed)
+    Q_PROPERTY(QString playbackState READ playbackState NOTIFY changed)
+    Q_PROPERTY(QString playbackMessage READ playbackMessage NOTIFY changed)
+    Q_PROPERTY(QString microphoneState READ microphoneState NOTIFY changed)
+    Q_PROPERTY(QString microphoneMessage READ microphoneMessage NOTIFY changed)
     Q_PROPERTY(QVariantList systemMicOutputs READ systemMicOutputs NOTIFY systemMicOutputsChanged)
     Q_PROPERTY(bool requestedLock READ requestedLock NOTIFY changed)
     Q_PROPERTY(bool androidLockAllowed READ androidLockAllowed NOTIFY changed)
@@ -133,6 +137,12 @@ public:
     Q_INVOKABLE QString accessDisplay(const QString &id) const;
     Q_INVOKABLE bool setAccessDisplay(const QString &id, const QString &token);
     Q_INVOKABLE bool requestAudio(const QString &id);
+    QString playbackState() const;
+    QString playbackMessage() const;
+    QString microphoneState() const;
+    QString microphoneMessage() const;
+    Q_INVOKABLE void stopPlayback();
+    Q_INVOKABLE void stopMicrophone();
     Q_INVOKABLE bool requestSystemMic(const QString &id);
     QVariantList systemMicOutputs() const;
     Q_INVOKABLE QString accessSystemMicOutput(const QString &id) const;
@@ -169,6 +179,9 @@ signals:
     void systemMicOutputsChanged();
     void storageComparisonChanged();
 private:
+    enum class Lane { Tools, Playback, Microphone };
+    DeviceCompanion(LocalPairing *, PeerHub *, Lane lane, QObject *parent);
+    void updateMediaTick();
     using Policy = NearlineDeviceSession::Policy;
     QString accessKey(const QString &id) const;
     void refreshTrustedAccess();
@@ -205,7 +218,9 @@ private:
     void rememberLockState(const QString &id, const QVariantMap &route, NearlineDeviceLock::State state);
     LocalPairing *pairing_;
     PeerHub *peerHub_;
+    const Lane lane_;
     DeviceSessionWire wire_, lockProbeWire_;
+    std::unique_ptr<DeviceCompanion> playbackLane_, microphoneLane_;
     struct LockRecord {
         QVariantMap route;
         NearlineDeviceLock::State state = NearlineDeviceLock::State::Unknown;
@@ -223,6 +238,10 @@ private:
     std::unique_ptr<QAudioSink> audioSink_;
     QIODevice *audioOutput_ = nullptr;
     qint64 audioSession_ = 0;
+#ifdef Q_OS_ANDROID
+    qint64 playbackListeningSession_ = 0;
+    void stopPlaybackListening();
+#endif
     QMediaDevices micDevices_;
     std::unique_ptr<QAudioSource> systemMicSource_;
     QIODevice *systemMicInput_ = nullptr;

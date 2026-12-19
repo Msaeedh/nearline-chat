@@ -795,20 +795,33 @@ int main(int argc, char **argv) {
         const auto open = [window] { showExistingWindow(window); };
         trayMenu.addAction(QObject::tr("Open Nearline"), window, open);
         trayMenu.addAction(QObject::tr("Stop hosting all local rooms"), &deviceHost, [&] { open(); deviceHost.stop(); });
+        auto *stopPlayback = trayMenu.addAction(QObject::tr("Stop Playback Audio"), &companion, &DeviceCompanion::stopPlayback);
+        auto *stopMicrophone = trayMenu.addAction(QObject::tr("Stop Phone Microphone"), &companion, &DeviceCompanion::stopMicrophone);
         trayMenu.addSeparator();
         trayMenu.addAction(QObject::tr("Quit Nearline"), &app, quitNearline);
         QObject::connect(&tray, &QSystemTrayIcon::activated, window, [&](QSystemTrayIcon::ActivationReason why) {
             if (why == QSystemTrayIcon::Trigger || why == QSystemTrayIcon::DoubleClick) open();
         });
-        const auto updateTray = [&, open] {
+        const auto updateTray = [&, open, stopPlayback, stopMicrophone] {
             const auto count = deviceHost.roomNames().size();
             tray.setToolTip(!count ? QObject::tr("Nearline · Receiving in background")
                 : count > 1 ? QObject::tr("Nearline · Hosting %n local room(s)", nullptr, int(count))
                             : QObject::tr("Nearline · Hosting %1").arg(deviceHost.room()));
             const bool background = notices.backgroundDelivery() && !mesh.displayName().isEmpty();
-            tray.setVisible(!quitting && (deviceHost.active() || background));
+            const bool playbackActive = companion.playbackState() != QStringLiteral("idle");
+            const bool micActive = companion.microphoneState() != QStringLiteral("idle");
+            stopPlayback->setVisible(playbackActive);
+            stopMicrophone->setVisible(micActive);
+            tray.setVisible(!quitting && (deviceHost.active() || background || playbackActive || micActive));
             if (!quitting && !tray.isVisible() && !window->isVisible()) open();
         };
+        QObject::connect(&companion, &DeviceCompanion::changed, &tray, [&, updateTray,
+                playbackState = companion.playbackState(), microphoneState = companion.microphoneState()]() mutable {
+            if (playbackState == companion.playbackState() && microphoneState == companion.microphoneState()) return;
+            playbackState = companion.playbackState();
+            microphoneState = companion.microphoneState();
+            updateTray();
+        });
         QObject::connect(&deviceHost, &DeviceHost::changed, &tray, updateTray);
         QObject::connect(&notices, &Notices::androidDeliveryChanged, &tray, updateTray);
         QObject::connect(&mesh, &PeerHub::displayNameChanged, &tray, updateTray);

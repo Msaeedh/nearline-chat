@@ -30,7 +30,7 @@ public:
     Q_INVOKABLE void setSystemAlerts(bool value);
     Q_INVOKABLE void setBackgroundDelivery(bool value);
     Q_INVOKABLE void requestDeliveryNotifications();
-    Q_INVOKABLE bool moveAppToBackground();
+    Q_INVOKABLE bool moveAppToBackground(bool keepForPlayback);
     Q_INVOKABLE void openFullScreenCallSettings();
     void setDeliveryProfileReady(bool ready);
     void stopBackgroundDeliveryForSession();

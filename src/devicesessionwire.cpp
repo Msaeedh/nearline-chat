@@ -107,15 +107,31 @@ void DeviceSessionWire::acceptNearby(const QString &id, QSslSocket *socket, cons
         respond({{"op", "schedule-v1-result"}, {"ack", ack}});
         return;
     }
-    if (socket_) {
-        respond({{"op", "reject"}, {"reason", int(Failure::Busy)}});
-        return;
-    }
-    if (op != "offer" || hello.size() != 2 || !validCaps(quint32(hello.value("caps").toInt()))) {
+    const auto caps = quint32(hello.value("caps").toInt());
+    if (op != "offer" || hello.size() != 2 || !validCaps(caps)) {
         respond({{"op", "reject"}, {"reason", int(Failure::Protocol)}});
         return;
     }
+    auto *lane = caps == Policy::Audio ? playbackLane_.data()
+                 : caps == Policy::SystemMic ? microphoneLane_.data() : nullptr;
+    (lane ? lane : this)->acceptOffer(id, socket, hello);
+}
+
+void DeviceSessionWire::acceptOffer(const QString &id, QSslSocket *socket, const QJsonObject &hello) {
+    // The listener has already checked pairing, readiness and the exact offer.
+    Q_UNUSED(id)
+    if (socket_) {
+        socket->setParent(this);
+        if (writeControl(socket, {{"op", "reject"}, {"reason", int(Failure::Busy)}})) {
+            connect(socket, &QSslSocket::disconnected, socket, &QObject::deleteLater);
+            socket->disconnectFromHost();
+            if (socket->state() == QAbstractSocket::UnconnectedState) socket->deleteLater();
+        } else { socket->abort(); socket->deleteLater(); }
+        return;
+    }
     if (!attachSocket(socket, true)) return;
+    if (playbackLane_ || microphoneLane_ || !incomingEndpoint_)
+        socket->setProperty("nearlineDedicatedToolSocket", true);
     onEncrypted();
     if (socket_ && !consume('C', QJsonDocument(hello).toJson(QJsonDocument::Compact))) finish(Failure::Protocol);
 }
@@ -307,7 +323,7 @@ bool DeviceSessionWire::consume(char kind, const QByteArray &payload) {
         case Failure::NoExtendedDisplay: case Failure::PermissionNotConfigured: case Failure::PermissionDisabled:
         case Failure::PlatformPermission: case Failure::DisplaySelectionRequired: case Failure::SystemMicOutputRequired:
         case Failure::WindowsPlaybackNeedsUnlockedPc: case Failure::WindowsPlaybackNoOutput:
-        case Failure::WindowsPlaybackCaptureFailed: case Failure::AndroidPlaybackPermission:
+        case Failure::WindowsPlaybackCaptureFailed: case Failure::AndroidPlaybackPermission: case Failure::SharedAudioOutputConflict:
             finish(reason);
             return true;
         default: return false;

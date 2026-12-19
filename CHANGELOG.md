@@ -1,5 +1,10 @@
 # Nearline Chat changelog
 
+## v1.6.13 Preview
+
+- Independent Playback Audio and Phone Microphone sessions, non-blocking controls, and Android background playback.
+- See [setup and paired-device checks](docs/releases/v1.6.13.md).
+
 ## v1.5.0
 
 - Actual-view unread tracking, jump to first unread, individual and bulk mark-read controls, private follow-up flags, conversation drafts, and full notification previews.

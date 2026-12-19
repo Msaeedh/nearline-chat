@@ -77,6 +77,8 @@ enum class Code : int {
     StorageRenameExists = 1355,
     StorageRenameUnsupported = 1356,
     StorageRenameFailed = 1357,
+    AndroidPlaybackBackgroundUnavailable = 1362,
+    SharedAudioOutputConflict = 1363,
     LocalRoomInviteIncomplete = 1401,
     LocalRoomInviteKeyMismatch = 1402,
     SavedLocalRoomHostUnavailable = 1403,

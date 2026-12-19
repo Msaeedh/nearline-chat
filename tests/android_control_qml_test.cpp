@@ -154,6 +154,14 @@ int main(int argc, char **argv)
     wait(80);
     CHECK(tap(item("saveTrustedDeviceAccess")) && window->property("savedAccess").toInt() == 639
           && !page->property("editingAccess").toBool());
-    CHECK(tap(back) && !page->isVisible());
+    CHECK(tap(item("deviceTool_audio")) && page->property("toolId").toString().isEmpty());
+    CHECK(window->property("playbackStage").toString() == "audioListening");
+    CHECK(item("deviceToolsGrid") && item("deviceTool_control")->isEnabled());
+    window->setProperty("microphoneStage", "systemMicReceiving");
+    wait(60);
+    CHECK(tap(item("deviceTool_view")) && window->property("stage").toString() == "connecting");
+    CHECK(tap(item("stopDeviceSession")) && window->property("playbackStage") == "audioListening");
+    CHECK(tap(item("stopMedia_playback")) && window->property("microphoneStage") == "systemMicReceiving");
+    CHECK(tap(back) && !page->isVisible() && window->property("microphoneStage") == "systemMicReceiving");
     return 0;
 }

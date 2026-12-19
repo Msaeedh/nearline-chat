@@ -11,6 +11,8 @@ Window {
     property int navigation: -1
     property bool enabledInput: true
     property alias stage: recorder.state
+    property alias playbackStage: recorder.playbackState
+    property alias microphoneStage: recorder.microphoneState
     property alias deviceRows: recorder.devices
     property alias offeredStorage: recorder.requestedStorage
     property int actions: 0
@@ -46,6 +48,15 @@ Window {
         property bool requestedClipboard: false
         property bool requestedStorage: false
         property bool requestedAudio: false
+        property string playbackState: "idle"
+        property string playbackMessage: "Listening to playback audio"
+        property string microphoneState: "idle"
+        property string microphoneMessage: "Phone microphone active"
+        onPlaybackStateChanged: changed()
+        onMicrophoneStateChanged: changed()
+        function requestAudio(id) { playbackState = "audioListening"; return true }
+        function stopPlayback() { playbackState = "idle" }
+        function stopMicrophone() { microphoneState = "idle" }
         property bool requestedWakeSetup: false
         property bool requestedLock: false
         property bool requestedPointer: false
