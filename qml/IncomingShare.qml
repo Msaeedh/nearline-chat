@@ -7,6 +7,8 @@ Popup {
     id: sheet
     required property var app
     required property var destinations
+    signal clipboardChosen(var urls, string plain)
+    property bool clipboardEnabled: false
     signal destinationChosen(var target, var urls, string plain)
     property var files: []
     property string plain: ""
@@ -103,7 +105,7 @@ Popup {
             clip: true
             spacing: 4
             model: sheet.files
-            ScrollBar.vertical: ScrollBar {}
+            ScrollBar.vertical: ScrollBar { LayoutMirroring.enabled: false; anchors.right: parent.right }
             delegate: AttachmentReviewRow {
                 required property var modelData
                 app: sheet.app
@@ -146,6 +148,12 @@ Popup {
                 onClicked: sheet.destinationChosen(sheet.destinations[sheet.destination], sheet.files.map(file => file.url), sheet.plain)
             }
             Action {
+                text: qsTr("Send to linked clipboards")
+                visible: sheet.clipboardEnabled && ((sheet.plain.length > 0 && !sheet.files.length)
+                          || (sheet.files.length === 1 && sheet.files[0].image))
+                onClicked: sheet.clipboardChosen(sheet.files.map(file => file.url), sheet.plain)
+            }
+            Action {
                 text: qsTr("Use as profile photo")
                 visible: String(sheet.photo).length > 0
                 onClicked: profileConfirm.open()
@@ -160,7 +168,13 @@ Popup {
         title: qsTr("Change profile photo?")
         standardButtons: Dialog.Ok | Dialog.Cancel
         palette: sheet.palette
+        // Popup sizing follows the wrapped text at the explicit dialog width.
+        // Do not feed the dialog's implicit content size back into the text.
+        contentWidth: Math.max(1, width - leftPadding - rightPadding)
+        contentHeight: photoCopy.contentHeight
         contentItem: Caption {
+            id: photoCopy
+            width: profileConfirm.contentWidth
             text: qsTr("This replaces the device profile photo visible to nearby peers and in joined Rooms. The photo will not be sent to a chat.")
         }
         onAccepted: {

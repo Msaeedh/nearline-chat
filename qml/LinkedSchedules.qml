@@ -9,13 +9,15 @@ Popup {
     required property var store
     required property var timeParser
     objectName: "linkedSchedulesSheet"
-    readonly property var actions: ["nearby", "rooms", "todo", "lock"]
+    readonly property var actions: ["nearby", "rooms", "todo", "lock", "reminder", "downloads"]
     property string editing: ""
     property var selected: ["local"]
     property string permissionId: ""
 
     function actionName(action) {
         switch (action) {
+        case "reminder": return qsTr("Show a reminder")
+        case "downloads": return qsTr("Open Downloads")
         case "nearby": return qsTr("Open Nearby")
         case "rooms": return qsTr("Open Rooms")
         case "todo": return qsTr("Open Private To-do")
@@ -68,6 +70,18 @@ Popup {
     palette.windowText: app.ink
     palette.base: app.raised
     palette.text: app.ink
+    palette.button: app.raised
+    palette.buttonText: app.ink
+    palette.highlight: app.accent
+    palette.highlightedText: app.accentInk
+    palette.placeholderText: app.hint
+
+    component ScheduleButton: NLButton {
+        base: sheet.app.raised
+        ink: sheet.app.ink
+        stroke: sheet.app.divider
+        focusColor: sheet.app.accent
+    }
     background: Rectangle { radius: 16; color: sheet.app.sidebar; border.color: sheet.app.divider }
     contentItem: ColumnLayout {
         spacing: 9
@@ -80,8 +94,8 @@ Popup {
                 font.pixelSize: 20
                 font.bold: true
             }
-            Button { objectName: "addLinkedSchedule"; text: qsTr("Add"); onClicked: sheet.edit(null) }
-            ToolButton { text: "×"; Accessible.name: qsTr("Close linked schedules"); onClicked: sheet.close() }
+            ScheduleButton { objectName: "addLinkedSchedule"; text: qsTr("Add"); onClicked: sheet.edit(null) }
+            ScheduleButton { text: "×"; Accessible.name: qsTr("Close linked schedules"); onClicked: sheet.close() }
         }
         TabBar {
             id: tabs
@@ -115,7 +129,7 @@ Popup {
             clip: true
             model: tabs.currentIndex === 0 ? sheet.store.outgoing
                  : tabs.currentIndex === 1 ? sheet.store.incoming : sheet.store.devices
-            ScrollBar.vertical: ScrollBar {}
+            ScrollBar.vertical: ScrollBar { LayoutMirroring.enabled: false; anchors.right: parent.right }
             Label {
                 anchors.centerIn: parent
                 visible: list.count === 0
@@ -203,11 +217,27 @@ Popup {
         width: Math.min(sheet.width - 12, 430)
         modal: true
         title: qsTr("Allow this paired device?")
+        palette: sheet.palette
+        background: Rectangle { radius: 12; color: sheet.app.sidebar; border.color: sheet.app.divider }
         standardButtons: Dialog.Yes | Dialog.No
         onAccepted: sheet.store.setAllowed(sheet.permissionId, true)
-        contentItem: Label {
-            text: qsTr("This device can schedule Nearline pages and lock your device without asking again. Turn this off in Permissions at any time.")
-            wrapMode: Text.Wrap
+        // A bounded confirmation body keeps wrapping out of dialog sizing.
+        contentWidth: Math.max(1, width - leftPadding - rightPadding)
+        contentHeight: 108
+        contentItem: Flickable {
+            id: permissionTextViewport
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            contentWidth: width
+            contentHeight: permissionText.implicitHeight
+            ScrollBar.vertical: ScrollBar { LayoutMirroring.enabled: false; anchors.right: parent.right }
+            Label {
+                id: permissionText
+                width: Math.max(1, permissionTextViewport.width - 12)
+                color: sheet.app.ink
+                text: qsTr("This device can schedule Nearline pages and lock your device without asking again. Turn this off in Permissions at any time.")
+                wrapMode: Text.Wrap
+            }
         }
     }
 
@@ -218,7 +248,8 @@ Popup {
         height: Math.min(500, sheet.height - 14)
         modal: true
         title: sheet.editing ? qsTr("Edit linked schedule") : qsTr("Schedule on selected devices")
-        standardButtons: Dialog.Cancel
+        palette: sheet.palette
+        background: Rectangle { radius: 12; color: sheet.app.sidebar; border.color: sheet.app.divider }
         contentItem: ColumnLayout {
             NLComboBox {
                 id: actionPicker
@@ -235,6 +266,13 @@ Popup {
                 maximumLength: 16
                 placeholderText: qsTr("Local time (YYYY-MM-DD HH:MM)")
                 Accessible.name: placeholderText
+                color: sheet.app.ink
+                placeholderTextColor: sheet.app.hint
+                background: Rectangle {
+                    radius: 8
+                    color: sheet.app.canvas
+                    border.color: when.activeFocus ? sheet.app.accent : sheet.app.divider
+                }
             }
             ListView {
                 id: targets
@@ -243,7 +281,7 @@ Popup {
                 Layout.fillHeight: true
                 clip: true
                 model: [{ "id": "local", "label": qsTr("This device") }].concat(sheet.store.devices)
-                ScrollBar.vertical: ScrollBar {}
+                ScrollBar.vertical: ScrollBar { LayoutMirroring.enabled: false; anchors.right: parent.right }
                 delegate: CheckBox {
                     id: targetBox
                     required property var modelData
@@ -275,7 +313,12 @@ Popup {
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
             }
-            Button {
+            RowLayout {
+                Layout.fillWidth: true
+                LayoutMirroring.enabled: false
+                Item { Layout.fillWidth: true }
+                ScheduleButton { text: qsTr("Cancel"); onClicked: editor.close() }
+                ScheduleButton {
                 id: saveButton
                 objectName: "saveLinkedSchedule"
                 text: qsTr("Save")
@@ -287,6 +330,7 @@ Popup {
                           : sheet.store.save(sheet.actions[actionPicker.currentIndex], timestamp, sheet.selected))
                         editor.close()
                 }
+            }
             }
         }
         onOpened: { lockConsent.checked = false; when.forceActiveFocus() }

@@ -23,6 +23,7 @@ class LocalPairing final : public QObject {
     Q_PROPERTY(QString peerName READ peerName NOTIFY changed)
     Q_PROPERTY(QVariantList candidates READ candidates NOTIFY candidatesChanged)
     Q_PROPERTY(QVariantList devices READ devices NOTIFY changed)
+    Q_PROPERTY(QVariantList knownDevices READ knownDevices NOTIFY changed)
 public:
     explicit LocalPairing(QObject *parent = nullptr);
 #ifdef NEARLINE_PAIRING_SMOKE
@@ -33,6 +34,13 @@ public:
     void setRoutes(const QVariantList &routes);
     QString verifiedPeer(const QByteArray &certificatePin) const;
     QVariantList devices() const;
+    QVariantList knownDevices() const;
+    QString rememberedPeer(const QByteArray &certificatePin) const;
+    Q_INVOKABLE bool setPairingNickname(const QString &name);
+    Q_INVOKABLE bool setDeviceNickname(const QString &peerId, const QString &name);
+    Q_INVOKABLE bool setDeviceDisabled(const QString &peerId, bool disabled);
+    Q_INVOKABLE int pairingTemplate() const;
+    Q_INVOKABLE bool savePairingTemplate(int permissions);
     QVariantList candidates() const;
     QString state() const { return state_; }
     QString message() const { return message_; }
@@ -57,7 +65,7 @@ signals:
 
 private:
     struct Route { QString id, name, type, address; QByteArray pin; quint16 port = 0; };
-    struct Pair { QString name, type; QByteArray pin; QString suffix; int permissions = -1; bool pending = false; QByteArray scope; };
+    struct Pair { QString name, type; QByteArray pin; QString suffix; int permissions = -1; bool pending = false; QByteArray scope; QString nickname; bool disabled = false; };
     enum class Phase { Idle, Ready, Tls, Hello, Commit, PcReveal, PhoneReveal, Enter,
                        Show, PhoneApprove, Done, Receipt };
     static QString normalizedType(const QString &platform);
@@ -89,7 +97,7 @@ private:
     QHash<QString, Pair> pairs_;
     QString selfId_, selfName_, selfType_, peerId_, peerName_;
     QString state_ = QStringLiteral("idle");
-    QString message_, visibleCode_, expectedCode_;
+    QString message_, visibleCode_, expectedCode_, pairingNickname_;
     QByteArray ownPin_, peerPin_, nonce_, peerNonce_, peerCommit_, buffer_;
     Phase phase_ = Phase::Idle;
     bool incoming_ = false;

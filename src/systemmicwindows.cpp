@@ -14,11 +14,11 @@
 # include <array>
 
 namespace {
-bool isCableInstance(const wchar_t *instanceId) {
-    if (!instanceId || !*instanceId) return false;
+QString cableInstance(const wchar_t *instanceId) {
+    if (!instanceId || !*instanceId) return {};
     DEVINST node = {};
     auto id = QString::fromWCharArray(instanceId).toStdWString();
-    if (CM_Locate_DevNodeW(&node, id.data(), CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS) return false;
+    if (CM_Locate_DevNodeW(&node, id.data(), CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS) return {};
     // Query hardware IDs on PnP ancestry, never a user-renamable display label.
     for (int i = 0; i != 5; ++i) {
         std::array<wchar_t, 4096> values{};
@@ -31,8 +31,12 @@ bool isCableInstance(const wchar_t *instanceId) {
                 if (values[pos]) continue;
                 if (first == pos) break;
                 if (NearlineSystemMic::allowedHardwareId(
-                         QString::fromWCharArray(values.data() + first, qsizetype(pos - first))))
-                    return true;
+                         QString::fromWCharArray(values.data() + first, qsizetype(pos - first)))) {
+                    std::array<wchar_t, MAX_DEVICE_ID_LEN> instance{};
+                    if (CM_Get_Device_IDW(node, instance.data(), ULONG(instance.size()), 0) == CR_SUCCESS)
+                        return QString::fromWCharArray(instance.data());
+                    return {};
+                }
                 first = pos + 1;
             }
         }
@@ -40,16 +44,16 @@ bool isCableInstance(const wchar_t *instanceId) {
         if (CM_Get_Parent(&parent, node, 0) != CR_SUCCESS || parent == node) break;
         node = parent;
     }
-    return false;
+    return {};
 }
-bool isCableEndpoint(IMMDeviceEnumerator *enumerator, const QByteArray &qtId) {
+QString cableEndpointInstance(IMMDeviceEnumerator *enumerator, const QByteArray &qtId) {
     const auto id = QString::fromUtf8(qtId).toStdWString();
     IMMDevice *endpoint = nullptr;
-    if (FAILED(enumerator->GetDevice(id.c_str(), &endpoint))) return false;
+    if (FAILED(enumerator->GetDevice(id.c_str(), &endpoint))) return {};
     IPropertyStore *properties = nullptr;
     const auto opened = endpoint->OpenPropertyStore(STGM_READ, &properties);
     endpoint->Release();
-    if (FAILED(opened)) return false;
+    if (FAILED(opened)) return {};
     static constexpr PROPERTYKEY instanceKey =
         {{0x78c34fc8, 0x104a, 0x4aca, {0x9e, 0xa4, 0x52, 0x4d, 0x52, 0x99, 0x6e, 0x57}}, 256}; // PKEY_Device_InstanceId
     // Some Windows builds return VT_EMPTY for PKEY_Device_InstanceId in
@@ -62,13 +66,13 @@ bool isCableEndpoint(IMMDeviceEnumerator *enumerator, const QByteArray &qtId) {
     const auto read = properties->GetValue(instanceKey, &value);
     const bool hasInstance = SUCCEEDED(read) && value.vt == VT_LPWSTR
         && value.pwszVal && *value.pwszVal;
-    bool match = hasInstance && isCableInstance(value.pwszVal);
+    QString match = hasInstance ? cableInstance(value.pwszVal) : QString{};
     PropVariantClear(&value);
     if (!hasInstance) {
         PROPVARIANT fallback{};
         const auto readFallback = properties->GetValue(interfaceInstanceKey, &fallback);
         match = SUCCEEDED(readFallback) && fallback.vt == VT_LPWSTR
-            && isCableInstance(fallback.pwszVal);
+            ? cableInstance(fallback.pwszVal) : QString{};
         PropVariantClear(&fallback);
     }
     properties->Release();
@@ -91,7 +95,7 @@ QList<QAudioDevice> NearlineSystemMic::cablePlaybackDevices() {
         format.setSampleFormat(QAudioFormat::Int16);
         for (const auto &device : QMediaDevices::audioOutputs()) {
             if (!device.id().isEmpty() && device.isFormatSupported(format)
-                    && isCableEndpoint(enumerator, device.id()))
+                    && !cableEndpointInstance(enumerator, device.id()).isEmpty())
                 result.append(device);
         }
         enumerator->Release();
@@ -99,4 +103,27 @@ QList<QAudioDevice> NearlineSystemMic::cablePlaybackDevices() {
     if (SUCCEEDED(initialized)) CoUninitialize();
 #endif
     return result;
+}
+
+
+bool NearlineSystemMic::samePlaybackPath(QStringView first, QStringView second) {
+    if (first.isEmpty() || second.isEmpty()) return false;
+    if (first.compare(second, Qt::CaseInsensitive) == 0) return true;
+#if defined(Q_OS_WIN)
+    const auto initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (FAILED(initialized) && initialized != RPC_E_CHANGED_MODE) return false;
+    IMMDeviceEnumerator *enumerator = nullptr;
+    bool same = false;
+    if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER,
+            __uuidof(IMMDeviceEnumerator), reinterpret_cast<void **>(&enumerator)))) {
+        const auto firstCable = cableEndpointInstance(enumerator, first.toString().toUtf8());
+        const auto secondCable = cableEndpointInstance(enumerator, second.toString().toUtf8());
+        same = !firstCable.isEmpty() && firstCable.compare(secondCable, Qt::CaseInsensitive) == 0;
+        enumerator->Release();
+    }
+    if (SUCCEEDED(initialized)) CoUninitialize();
+    return same;
+#else
+    return false;
+#endif
 }

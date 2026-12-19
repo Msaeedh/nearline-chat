@@ -24,7 +24,9 @@ int main(int argc, char **argv) {
     };
     {
         Notices fresh;
-        if (!fresh.backgroundDelivery()) return 2;
+        if (!fresh.backgroundDelivery() || !fresh.directMessageAlerts() || !fresh.roomMentionAlerts()) return 2;
+        fresh.setDirectMessageAlerts(false);
+        if (fresh.directMessageAlerts() || !fresh.roomMentionAlerts()) return 21;
         fresh.setEnabled(false);
         fresh.setSystemAlerts(false);
         if (!fresh.backgroundDelivery()) return 3;
@@ -34,7 +36,9 @@ int main(int argc, char **argv) {
     if (!remains(QStringLiteral("off"))) return 5;
     {
         Notices restarted;
-        if (restarted.backgroundDelivery()) return 5;
+        if (restarted.backgroundDelivery() || restarted.directMessageAlerts() || !restarted.roomMentionAlerts()) return 5;
+        restarted.setRoomMentionAlerts(false);
+        restarted.setDirectMessageAlerts(true);
         restarted.setBackgroundDelivery(true);
         if (!restarted.backgroundDelivery()) return 6;
         restarted.stopBackgroundDeliveryForSession();
@@ -47,7 +51,7 @@ int main(int argc, char **argv) {
         oldProfile.setValue(QStringLiteral("legacy/profileName"), QStringLiteral("Existing User"));
         oldProfile.sync();
         Notices migrated;
-        if (!migrated.backgroundDelivery()) return 9;
+        if (!migrated.backgroundDelivery() || !migrated.directMessageAlerts() || migrated.roomMentionAlerts()) return 9;
     }
     {
         Notices alerts;

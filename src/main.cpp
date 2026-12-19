@@ -4,6 +4,7 @@
 #include "deviceschedule.h"
 #include "linkedschedules.h"
 #include "devicecompanion.h"
+#include "linkedclipboard.h"
 #include "presenterhost.h"
 #include "windowsdriversetup.h"
 #include "presenterlink.h"
@@ -215,12 +216,15 @@ int main(int argc, char **argv) {
     QGuiApplication app(argc, argv);
 #endif
     const auto args = app.arguments();
+    const bool startInTray = args.contains(QStringLiteral("--start-in-tray"));
     const int captureArg = args.indexOf(QStringLiteral("--capture"));
     const bool capture = captureArg >= 0;
     const bool smoke = args.contains(QStringLiteral("--smoke"));
     const bool schedulePreview = smoke && args.contains(QStringLiteral("--device-schedule-preview"));
     const bool linkedSchedulePreview = smoke && args.contains(QStringLiteral("--linked-schedule-preview"));
     const bool appearancePreview = smoke && args.contains(QStringLiteral("--appearance-preview"));
+    const bool persianRoomPreview = smoke && args.contains(QStringLiteral("--persian-room-preview"));
+    const bool chatLayoutSmoke = smoke && args.contains(QStringLiteral("--chat-layout-preview"));
     const bool accountUiPreview = smoke && args.contains(QStringLiteral("--account-ui-preview"));
     const bool profilePreview = capture && args.contains(QStringLiteral("--profile-preview"));
     const bool fileDropPreview = smoke && args.contains(QStringLiteral("--file-drop-preview"));
@@ -230,7 +234,11 @@ int main(int argc, char **argv) {
         || ((capture || smoke) && args.contains(QStringLiteral("--room-preview")));
     const bool invitePreview = (capture || smoke) && args.contains(QStringLiteral("--invite-preview"));
     QCoreApplication::setOrganizationName(QStringLiteral("SaeedSamples"));
+    // These fixtures assert particular strings or set and persist a test
+    // locale. Keep them out of the shared preview profile and each other.
     QCoreApplication::setApplicationName(appearancePreview ? QStringLiteral("NearlineChatAppearanceTest")
+        : persianRoomPreview ? QStringLiteral("NearlineChatPersianRoomTest")
+        : chatLayoutSmoke ? QStringLiteral("NearlineChatLayoutTest")
         : (capture || smoke ? QStringLiteral("NearlineChatPreview") : QStringLiteral("NearlineChat")));
     QCoreApplication::setApplicationVersion(QStringLiteral(NEARLINE_APP_VERSION));
 #ifdef Q_OS_WIN
@@ -263,7 +271,7 @@ int main(int argc, char **argv) {
             QElapsedTimer retry;
             retry.start();
             do {
-                if (requestActivation(activationName, *profileOwner)) return 0;
+                if (startInTray || requestActivation(activationName, *profileOwner)) return 0;
                 // The old instance can quit while we're waiting, or a fresh
                 // owner can still be loading its QML window. Don't start a
                 // second live owner in either case.
@@ -371,7 +379,8 @@ int main(int argc, char **argv) {
     QObject::connect(&rooms, &RoomHub::activeChanged, &voice, [&] { voice.setRelay(rooms.active()); });
     const auto notifyMessage = [&](const QString &roomId, const QString &roomName,
                                    const QString &sender, const QString &payloadKind, const QString &body = {},
-                                   const QString &messageKey = {}, bool fullPreview = false) {
+                                   const QString &messageKey = {}, bool fullPreview = false,
+                                   bool system = true) {
         const auto kind = payloadKind == QStringLiteral("text") ? QStringLiteral("message") : payloadKind;
         const auto title = kind == QStringLiteral("voice") ? QObject::tr("Voice note from %1").arg(sender)
             : kind == QStringLiteral("file") ? QObject::tr("File from %1").arg(sender)
@@ -380,7 +389,7 @@ int main(int argc, char **argv) {
             : QObject::tr("Message from %1").arg(sender);
         const auto preview = body.trimmed().isEmpty() ? roomName : body;
         notices.post(kind.startsWith(QStringLiteral("shared-")) ? QStringLiteral("file") : kind,
-                     title, preview, roomId, true, messageKey, fullPreview);
+                     title, preview, roomId, system, messageKey, fullPreview);
     };
     const auto linkedNoticeKey = [&](const QString &sender, const QString &id) {
         return QStringLiteral("account:") + accountClient.accountId() + ':' + sender + ':' + id;
@@ -392,7 +401,7 @@ int main(int argc, char **argv) {
         const auto kind = msg.value(QStringLiteral("kind")).toString();
         notifyMessage({}, QObject::tr("Linked account"), sender.isEmpty() ? QObject::tr("a contact") : sender,
                       kind, msg.value(kind == QStringLiteral("text") ? "text" : "filename").toString(),
-                      linkedNoticeKey(from, msg.value("id").toString()), true);
+                      linkedNoticeKey(from, msg.value("id").toString()), true, notices.directMessageAlerts());
     });
     QObject::connect(&accountClient, &AccountClient::receivedMessageRead, &notices,
                      [&](const QString &from, const QString &id) { notices.dismissMessage(linkedNoticeKey(from, id)); });
@@ -403,7 +412,7 @@ int main(int argc, char **argv) {
     QObject::connect(&mesh, &PeerHub::incomingMessageDetail, &notices,
                      [&](const auto &peer, const auto &name, const auto &kind, const auto &body) {
         if (!preferences.conversationMuted(QStringLiteral("peer:") + peer))
-            notifyMessage({}, QObject::tr("Nearby"), name, kind, body, {}, true);
+            notifyMessage({}, QObject::tr("Nearby"), name, kind, body, {}, true, notices.directMessageAlerts());
     });
     QObject::connect(&mesh, &PeerHub::deliveryFailed, &notices, [&](const auto &name) {
         notices.post(QStringLiteral("connection"), QObject::tr("Message not delivered"),
@@ -418,7 +427,11 @@ int main(int argc, char **argv) {
                          const auto &kind, const auto &body) {
         if (peer != QStringLiteral("@room")
             && preferences.conversationMuted(QStringLiteral("roomPeer:") + roomId + ':' + peer)) return;
-        notifyMessage(roomId, title, name, kind, body, {}, true);
+        const bool alert = peer == QStringLiteral("@room")
+            ? notices.roomMentionAlerts() && kind == QStringLiteral("text")
+                && RoomHub::mentionsName(body, mesh.displayName())
+            : notices.directMessageAlerts();
+        notifyMessage(roomId, title, name, kind, body, {}, true, alert);
     });
     QSet<QString> offlineRooms;
     QObject::connect(&rooms, &RoomHub::connectionChanged, &notices, [&](const auto &id, const auto &room, const auto &state) {
@@ -584,6 +597,34 @@ int main(int argc, char **argv) {
 #endif
     refreshTaskNotificationState();
     DeviceCompanion companion(&localPairing, &mesh);
+    LinkedClipboard linkedClipboard(&localPairing, &mesh,
+        [&companion] { return companion.clipboardEnabled(); },
+        [&companion](const QString &id) { return companion.accessPermissions(id); },
+        [] {
+#ifdef Q_OS_WIN
+            return DeviceCompanion::localLockState() == NearlineDeviceLock::State::Unlocked;
+#else
+            return true;
+#endif
+        },
+#ifdef Q_OS_ANDROID
+        false,
+#else
+        true,
+#endif
+        [&localPairing] {
+            auto owner = QSettings().value(QStringLiteral("linkedDevices/profileOwner")).toString();
+            QString first;
+            for (const auto &item : localPairing.devices()) {
+                const auto row = item.toMap();
+                if (row.value("device_type") != "pc") continue;
+                const auto id = row.value("device_id").toString();
+                if (id == owner) return id;
+                if (first.isEmpty() || id < first) first = id;
+            }
+            return first;
+        });
+    QObject::connect(&companion, &DeviceCompanion::changed, &linkedClipboard, &LinkedClipboard::syncPolicy);
     LinkedSchedules linkedSchedules(&localPairing, &mesh, &companion,
         linkedSchedulePreview && scheduleFixture && scheduleFixture->isValid() ? scheduleFixture->path()
         : capture || smoke ? QString() : scheduleBase);
@@ -651,6 +692,23 @@ int main(int argc, char **argv) {
         refreshLinkedProfile();
     }
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &companion, &DeviceCompanion::disable);
+    QObject::connect(&companion, &DeviceCompanion::changed, &notices, [&, lastStorage = false, lastControl = false]() mutable {
+        const auto *storage = companion.deviceStorageLane();
+        const bool sharingStorage = storage && storage->state() == QStringLiteral("storageSharing");
+        const auto state = companion.state();
+        const bool sharingControl = companion.servingRemoteTool()
+            && (state == QStringLiteral("sharing") || state == QStringLiteral("pointerSharing"));
+        const bool newStorage = sharingStorage && !lastStorage;
+        const bool newControl = sharingControl && !lastControl;
+        lastStorage = sharingStorage;
+        lastControl = sharingControl;
+        if (newStorage)
+            notices.post(QStringLiteral("tool-access"), QObject::tr("Device storage in use"),
+                         QObject::tr("A linked device has access. You can stop this in Device Tools."), {}, true);
+        if (newControl)
+            notices.post(QStringLiteral("tool-access"), QObject::tr("Remote screen session in use"),
+                         QObject::tr("A linked device is using your screen or input. You can stop this in Device Tools."), {}, true);
+    });
     WindowsDriverSetup driverSetup;
     NearlinePresenter::Host localPresenter;
     NearlinePresenter::Link presenterRemote(&localPairing, &mesh, &localPresenter);
@@ -683,6 +741,7 @@ int main(int argc, char **argv) {
     engine.rootContext()->setContextProperty(QStringLiteral("linkedSchedules"), &linkedSchedules);
     engine.rootContext()->setContextProperty(QStringLiteral("localPairing"), &localPairing);
     engine.rootContext()->setContextProperty(QStringLiteral("deviceCompanion"), &companion);
+    engine.rootContext()->setContextProperty(QStringLiteral("linkedClipboard"), &linkedClipboard);
     engine.rootContext()->setContextProperty(QStringLiteral("localPresenter"), &localPresenter);
     engine.rootContext()->setContextProperty(QStringLiteral("windowsDriverSetup"), &driverSetup);
     engine.rootContext()->setContextProperty(QStringLiteral("presenterRemote"), &presenterRemote);
@@ -703,7 +762,11 @@ int main(int argc, char **argv) {
 #else
     const bool canTray = false;
 #endif
+    notices.setWindowsStartupAvailable(canTray);
+    const bool launchInTray = startInTray && canTray && notices.windowsStartAtSignIn()
+        && notices.backgroundDelivery() && !mesh.displayName().isEmpty();
     engine.rootContext()->setContextProperty(QStringLiteral("canHostInTray"), canTray);
+    engine.rootContext()->setContextProperty(QStringLiteral("launchInTray"), launchInTray);
     engine.rootContext()->setContextProperty(QStringLiteral("windowsTaskReminderOptions"), &windowsTaskReminders);
     engine.load(QUrl(QStringLiteral("qrc:/nearline/qml/Main.qml")));
     if (engine.rootObjects().isEmpty()) return 1;
@@ -722,6 +785,11 @@ int main(int argc, char **argv) {
     deviceScheduleTimer.setTimerType(Qt::PreciseTimer);
     const auto executeSchedule = [&](const QString &action) -> QString {
         if (quitting) return QStringLiteral("blocked");
+        if (action == "reminder") {
+            notices.post(QStringLiteral("scheduled-reminder"), QObject::tr("Nearline reminder"),
+                         QObject::tr("Your scheduled Nearline reminder is due."), {}, true);
+            return QStringLiteral("completed");
+        }
         if (action == "lock") {
 #ifdef Q_OS_WIN
             using namespace NearlineDeviceSession;
@@ -843,7 +911,10 @@ int main(int argc, char **argv) {
         });
         QObject::connect(&notices, &Notices::systemPreviewRequested, &tray,
                          [&](const QString &title, const QString &body) {
-            if (tray.isVisible() && !window->isActive()) tray.showMessage(title, body);
+            Q_UNUSED(title);
+            Q_UNUSED(body);
+            if (tray.isVisible() && !window->isActive())
+                tray.showMessage(QObject::tr("Nearline"), QObject::tr("New Nearline activity"));
         });
         updateTray();
     }
@@ -1187,6 +1258,13 @@ int main(int argc, char **argv) {
             QFile file(path);
             if (!file.open(QIODevice::WriteOnly) || file.write(contents) != contents.size()) return 32;
         }
+        QList<QUrl> tenFiles;
+        for (int i = 0; i < 10; ++i) {
+            const auto path = fixture.filePath(QStringLiteral("staged-%1.txt").arg(i));
+            QFile file(path);
+            if (!file.open(QIODevice::WriteOnly) || file.write(contents) != contents.size()) return 32;
+            tenFiles.append(QUrl::fromLocalFile(path));
+        }
         LocalTransfers recipient(previewPeer.get(), fixture.filePath(QStringLiteral("received")), false);
         RelayClient guest(true);
         const auto findVisual = [&](auto &&self, QQuickItem *parent, const QString &name) -> QQuickItem * {
@@ -1240,6 +1318,39 @@ int main(int argc, char **argv) {
                 ++step;
             } else if (step == 1) {
                 if (!window->property("canAttach").toBool()) return;
+                if (!click(QStringLiteral("conversationActions"))) return fail(u"could not open themed conversation options");
+                step = 15;
+            } else if (step == 15) {
+                auto *menu = window->findChild<QObject *>(QStringLiteral("conversationOverflowMenu"));
+                if (!menu || !menu->property("opened").toBool()) return;
+                if (menu->property("count").toInt() != 7 || !QMetaObject::invokeMethod(menu, "close"))
+                    return fail(u"conversation overflow did not expose all seven actions");
+                step = 16;
+            } else if (step == 16) {
+                auto *menu = window->findChild<QObject *>(QStringLiteral("conversationOverflowMenu"));
+                if (menu && menu->property("visible").toBool()) return;
+                if (drop(tenFiles + QList<QUrl>{first})
+                    || !drop(tenFiles) || window->property("fileBatchCount").toInt() != 10
+                    || !click(QStringLiteral("expandStagedFiles")))
+                    return fail(u"attachment staging did not enforce ten files or open review");
+                step = 17;
+            } else if (step == 17) {
+                auto *checkbox = control(QStringLiteral("selectStagedFile_0"));
+                auto *firstRow = control(QStringLiteral("reviewFile_0"));
+                if (!checkbox || !firstRow || !checkbox->isVisible()) return;
+                if (firstRow->property("sizeLabel").toString().isEmpty()
+                    || !checkbox->setProperty("checked", true) || !QMetaObject::invokeMethod(checkbox, "toggled")
+                    || !click(QStringLiteral("removeStagedFiles"))
+                    || window->property("fileBatchCount").toInt() != 9
+                    || draft().value("name").toString() != QStringLiteral("staged-1.txt")
+                    || !localTransfers.tasks().isEmpty() || !recipient.downloads().isEmpty()
+                    || !click(QStringLiteral("cancelBatchSend")))
+                    return fail(u"removing one staged file did not keep the other nine unsent");
+                step = 18;
+            } else if (step == 18) {
+                auto *close = control(QStringLiteral("cancelBatchSend"));
+                if (close && close->isVisible()) return;
+                if (!click(QStringLiteral("discardAttachmentButton"))) return fail(u"could not discard remaining staged files");
                 if (drop({QUrl(QStringLiteral("https://example.invalid/file"))})
                     || drop({QUrl::fromLocalFile(fixture.path())})
                     || drop({first, QUrl::fromLocalFile(fixture.path())})
@@ -1364,6 +1475,7 @@ int main(int argc, char **argv) {
         return app.exec();
     }
     if (roomPreview) {
+        if (persianRoomPreview) preferences.setLanguage(QStringLiteral("fa"));
         window->resize(desktopRoomPreview ? 1120 : 420, 820);
         RelayClient guest(true);
         QTimer scenario;
@@ -1406,6 +1518,19 @@ int main(int argc, char **argv) {
                 const auto cardName = (desktopRoomPreview ? QStringLiteral("sidebarRoomCard_") : QStringLiteral("internetRoomCard_")) + id;
                 auto *card = control(cardName);
                 if (!card || !card->isVisible()) return;
+                if (persianRoomPreview) {
+                    const auto *home = control(QStringLiteral("homePages"));
+                    const auto current = home ? home->property("currentItem").value<QObject *>() : nullptr;
+                    const auto *bar = control(QStringLiteral("homeRoomsScrollbar"));
+                    if (!window->property("rtl").toBool() || !current
+                        || current->objectName() != QStringLiteral("homeRoomsPage") || !bar || !bar->parentItem()
+                        || qAbs(bar->x() + bar->width() - bar->parentItem()->width()) > 1) {
+                        qCritical() << "Persian Rooms geometry:" << window->property("rtl") << current << (current ? current->objectName() : QString())
+                                    << bar << (bar ? bar->x() : -1) << (bar ? bar->width() : -1)
+                                    << (bar && bar->parentItem() ? bar->parentItem()->width() : -1);
+                        app.exit(7); return;
+                    }
+                }
                 if (!click(cardName)
                     || !client->updateRoomOptions(QStringLiteral("Weekend crew"), QStringLiteral("Plan Saturday’s hike together."))
                     || !guest.sendRoomText(guestText)) { app.exit(8); return; }
@@ -1760,7 +1885,8 @@ int main(int argc, char **argv) {
                 if (!capture) {
                     auto *presence = control("chatHeaderPresence");
                     if (!presence || presence->property("text").toString() != QStringLiteral("Online")) {
-                        qCritical("Chat header: an online peer should only show Online");
+                        qCritical() << "Chat header: an online peer should only show Online"
+                                    << (presence ? presence->property("text").toString() : QString());
                         app.exit(88); return;
                     }
                     const auto lastSeen = mesh.nearbyLastSeenMilliseconds(mesh.selectedPeerId());
@@ -1940,6 +2066,28 @@ int main(int argc, char **argv) {
             if (!sketchImage.save(sketch) || !localTransfers.addShares({QUrl::fromLocalFile(notes), QUrl::fromLocalFile(sketch)})
                 || localTransfers.shares().size() != 2) {
                 app.exit(17); return;
+            }
+            if (smoke && !capture) {
+                auto *add = sheet->findChild<QObject *>(QStringLiteral("addSharedFiles"));
+                auto *all = sheet->findChild<QObject *>(QStringLiteral("bulkFileAll"));
+                auto *remove = sheet->findChild<QObject *>(QStringLiteral("bulkFileDelete"));
+                auto *confirm = sheet->findChild<QObject *>(QStringLiteral("bulkFileConfirm"));
+                auto ids = [&] { return sheet->property("selection").toList(); };
+                const auto firstId = localTransfers.shares().first().toMap().value("id");
+                if (!add || !all || !remove || !confirm || !add->property("visible").toBool()
+                    || all->property("visible").toBool()
+                    || !QMetaObject::invokeMethod(sheet, "toggleSelection", Q_ARG(QVariant, firstId), Q_ARG(QVariant, QVariant(true)))
+                    || ids().size() != 1
+                    || !QMetaObject::invokeMethod(all, "clicked") || ids().size() != 2
+                    || !QMetaObject::invokeMethod(all, "clicked") || !ids().isEmpty()
+                    || !QMetaObject::invokeMethod(sheet, "toggleSelection", Q_ARG(QVariant, firstId), Q_ARG(QVariant, QVariant(true)))
+                    || !QMetaObject::invokeMethod(remove, "clicked")
+                    || !QMetaObject::invokeMethod(confirm, "accept")
+                    || localTransfers.shares().size() != 1 || !ids().isEmpty()
+                    || !QFileInfo::exists(notes) || !QFileInfo::exists(sketch)) {
+                    qCritical("Shared Area selection, All toggle, or original preservation failed");
+                    app.exit(18); return;
+                }
             }
             return;
         }

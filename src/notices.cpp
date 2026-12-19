@@ -51,6 +51,8 @@ void platformAlert(const QByteArray &method, const QString &kind = {}, const QSt
 
 Notices::Notices(QObject *parent) : QObject(parent) {
     backgroundDelivery_ = settings_.value(QStringLiteral("notices/backgroundDelivery"), true).toBool();
+    directMessageAlerts_ = settings_.value(QStringLiteral("notices/directMessageAlerts"), true).toBool();
+    roomMentionAlerts_ = settings_.value(QStringLiteral("notices/roomMentionAlerts"), true).toBool();
     enabled_ = settings_.value(QStringLiteral("notices/enabled"), true).toBool();
 #ifdef Q_OS_ANDROID
     systemAlerts_ = settings_.value(QStringLiteral("notices/androidSystem"), true).toBool();
@@ -64,6 +66,62 @@ Notices::Notices(QObject *parent) : QObject(parent) {
     });
     updateAndroidDelivery();
 #endif
+}
+
+namespace {
+#ifdef Q_OS_WIN
+constexpr auto windowsRunKey = "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+constexpr auto windowsRunName = "NearlineChat";
+QString windowsStartupCommand() {
+    auto executable = QCoreApplication::applicationFilePath();
+    executable.replace(u'/', u'\\');
+    return QStringLiteral("\"%1\" --start-in-tray").arg(executable);
+}
+#endif
+}
+bool Notices::windowsStartAtSignIn() const {
+#ifdef Q_OS_WIN
+    if (!windowsStartupAvailable_) return false;
+    const QSettings run(QString::fromLatin1(windowsRunKey), QSettings::NativeFormat);
+    return run.value(QString::fromLatin1(windowsRunName)).toString() == windowsStartupCommand();
+#else
+    return false;
+#endif
+}
+bool Notices::windowsStartupChoiceMade() const {
+    return settings_.value(QStringLiteral("notices/windowsStartupChoiceMade"), false).toBool();
+}
+void Notices::setWindowsStartAtSignIn(bool value) {
+#ifdef Q_OS_WIN
+    if (!windowsStartupAvailable_) return;
+    QSettings run(QString::fromLatin1(windowsRunKey), QSettings::NativeFormat);
+    const auto key = QString::fromLatin1(windowsRunName);
+    if (value) run.setValue(key, windowsStartupCommand());
+    else run.remove(key);
+    run.sync();
+    if (run.status() != QSettings::NoError || windowsStartAtSignIn() != value) {
+        windowsStartupStatus_ = tr("Windows startup could not be changed. Try again in Alerts settings.");
+    } else {
+        settings_.setValue(QStringLiteral("notices/windowsStartupChoiceMade"), true);
+        if (value) setBackgroundDelivery(true);
+        windowsStartupStatus_.clear();
+    }
+    emit windowsStartupChanged();
+#else
+    Q_UNUSED(value);
+#endif
+}
+void Notices::setDirectMessageAlerts(bool value) {
+    if (directMessageAlerts_ == value) return;
+    directMessageAlerts_ = value;
+    settings_.setValue(QStringLiteral("notices/directMessageAlerts"), value);
+    emit chatAlertsChanged();
+}
+void Notices::setRoomMentionAlerts(bool value) {
+    if (roomMentionAlerts_ == value) return;
+    roomMentionAlerts_ = value;
+    settings_.setValue(QStringLiteral("notices/roomMentionAlerts"), value);
+    emit chatAlertsChanged();
 }
 
 int Notices::unreadCount() const {

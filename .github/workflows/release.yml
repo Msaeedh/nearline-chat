@@ -1,8 +1,8 @@
-name: "Test-only: Nearline 1.6.13"
+name: "Test-only: Nearline 1.7.0"
 
 on:
   push:
-    branches: [work/nearline-1.6.13]
+    branches: [work/nearline-1.7.0]
   workflow_dispatch:
 
 permissions:
@@ -23,7 +23,7 @@ jobs:
     steps:
       - id: version
         shell: bash
-        run: echo "label=v1.6.13" >> "$GITHUB_OUTPUT"
+        run: echo "label=v1.7.0" >> "$GITHUB_OUTPUT"
 
   windows:
     needs: version
@@ -165,11 +165,19 @@ jobs:
         shell: bash
         env:
           PACKAGE_VERSION: ${{ needs.version.outputs.label }}
-          NEARLINE_ANDROID_PACKAGE_KIND: preview
+          NEARLINE_ANDROID_PACKAGE_KIND: unsigned
           NEARLINE_EXPLORER_EXPERIMENT: "ON"
           QT_ANDROID_ROOT: ${{ steps.qt.outputs.qt-root-dir }}
           QT_HOST_PATH: ${{ steps.qt.outputs.qt-host-path }}
         run: bash packaging/AndroidPreview.sh "$PACKAGE_VERSION"
+      - name: Sign the APK with the compatible Preview-only key
+        shell: bash
+        env:
+          PACKAGE_VERSION: ${{ needs.version.outputs.label }}
+          NEARLINE_PREVIEW_KEYSTORE_B64: ${{ secrets.NEARLINE_PREVIEW_KEYSTORE_B64 }}
+          NEARLINE_PREVIEW_KEYSTORE_PASSWORD: ${{ secrets.NEARLINE_PREVIEW_KEYSTORE_PASSWORD }}
+          NEARLINE_PREVIEW_CERT_SHA256: ${{ vars.NEARLINE_PREVIEW_CERT_SHA256 }}
+        run: bash packaging/SignAndroidPreview.sh "$PACKAGE_VERSION"
       - name: Install and launch the exact Android ARM64 preview
         shell: bash
         env:

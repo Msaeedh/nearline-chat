@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(NearlineChat VERSION 1.6.13 LANGUAGES CXX)
+project(NearlineChat VERSION 1.7.0 LANGUAGES CXX)
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network Multimedia QuickDialogs2)
 qt_standard_project_setup(REQUIRES 6.8)
@@ -43,6 +43,7 @@ qt_add_executable(NearlineChat MANUAL_FINALIZATION src/main.cpp src/deviceschedu
     src/linkedschedules.cpp src/linkedschedules.h src/linkedscheduleinbox.cpp src/linkedscheduleoutbox.cpp src/preferences.h src/attachments.cpp src/attachments.h
     src/accountclient.cpp src/accountclient.h
     src/localpairing.cpp src/localpairing.h src/localtasksync.cpp src/localtasksync.h
+    src/linkedclipboard.cpp src/linkedclipboard.h
     src/devicesessionwire.cpp src/devicesessionwire.h src/devicecompanion.cpp src/devicecompanion.h src/devicecontrol_windows.cpp src/devicecontrol_windows.h src/taskstore.cpp src/taskstore.h
     src/playbackcapture_windows.cpp src/playbackcapture_windows.h
     src/linkedstoragehost.cpp src/linkedstoragehost.h
@@ -119,7 +120,7 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
     add_test(NAME nearline-explorer-storage-protocol COMMAND NearlineExplorerStorageProtocolTest)
     add_executable(NearlineDriverSetupTest tests/windowsdriversetup_test.cpp src/windowsdriversetup.cpp src/windowsdriversetup.h)
     target_include_directories(NearlineDriverSetupTest PRIVATE src)
-    target_link_libraries(NearlineDriverSetupTest PRIVATE Qt6::Core)
+    target_link_libraries(NearlineDriverSetupTest PRIVATE Qt6::Core Qt6::Network)
     if(WIN32)
         target_link_libraries(NearlineDriverSetupTest PRIVATE Shell32 Wintrust)
     endif()
@@ -149,7 +150,7 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
     add_executable(NearlineAndroidControlUiTest tests/android_control_qml_test.cpp)
     target_link_libraries(NearlineAndroidControlUiTest PRIVATE Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::QuickDialogs2)
     qt_add_resources(NearlineAndroidControlUiTest nearline_android_control_test_qml PREFIX "/nearline" FILES
-        tests/AndroidControlFixture.qml qml/DeviceConnections.qml qml/LinkedStorageBrowser.qml qml/FileDropTarget.qml qml/NearbyPairing.qml
+        tests/AndroidControlFixture.qml qml/DeviceConnections.qml qml/DriverSetupPanel.qml qml/LinkedStorageBrowser.qml qml/FileDropTarget.qml qml/NearbyPairing.qml
         qml/PhoneTouchpad.qml qml/TouchpadGesture.qml qml/NLButton.qml qml/NLComboBox.qml qml/PresenterHost.qml qml/PresenterPhone.qml qml/wallpapers/dark.png)
     add_test(NAME nearline-qml-android-control COMMAND NearlineAndroidControlUiTest)
     set_tests_properties(nearline-qml-android-control PROPERTIES TIMEOUT 20
@@ -201,6 +202,10 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
     target_include_directories(NearlineSystemMicFormatTest PRIVATE src)
     target_link_libraries(NearlineSystemMicFormatTest PRIVATE Qt6::Core)
     add_test(NAME nearline-system-mic-format COMMAND NearlineSystemMicFormatTest)
+    add_executable(NearlinePlaybackJitterTest tests/playbackjitter_test.cpp)
+    target_include_directories(NearlinePlaybackJitterTest PRIVATE src)
+    target_link_libraries(NearlinePlaybackJitterTest PRIVATE Qt6::Core)
+    add_test(NAME nearline-playback-jitter COMMAND NearlinePlaybackJitterTest)
     add_executable(NearlineTrustedDeviceAccessTest tests/trusteddeviceaccess_test.cpp)
     target_link_libraries(NearlineTrustedDeviceAccessTest PRIVATE Qt6::Core)
     add_test(NAME nearline-trusted-device-access COMMAND NearlineTrustedDeviceAccessTest)
@@ -350,7 +355,11 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 15)
     add_test(NAME nearline-qml-room-workspace COMMAND NearlineChat --smoke --room-preview)
     add_test(NAME nearline-qml-desktop-room-workspace COMMAND NearlineChat --smoke --desktop-room-preview)
-    set_tests_properties(nearline-qml-room-workspace nearline-qml-desktop-room-workspace PROPERTIES
+    add_test(NAME nearline-qml-persian-room-workspace COMMAND NearlineChat --smoke --desktop-room-preview --persian-room-preview)
+    add_test(NAME nearline-qml-shared-area-selection COMMAND NearlineChat --smoke --shared-files-preview)
+    set_tests_properties(nearline-qml-shared-area-selection PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 20)
+    set_tests_properties(nearline-qml-room-workspace nearline-qml-desktop-room-workspace nearline-qml-persian-room-workspace PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 20
         RESOURCE_LOCK nearline-device-host-port)
     set_tests_properties(nearline-qml-window PROPERTIES
@@ -370,13 +379,14 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             add_executable(NearlineLocalPairingSmoke tests/localpairing_smoke.cpp
                 src/localpairing.cpp src/localpairing.h src/localtasksync.cpp src/localtasksync.h
+                src/linkedclipboard.cpp src/linkedclipboard.h
                 src/devicesessionwire.cpp src/devicesessionwire.h src/linkedscheduleinbox.cpp src/linkedscheduleinbox.h
                 src/taskstore.cpp src/taskstore.h src/accountclient.cpp src/accountclient.h
                 src/presenterlink.cpp src/presenterlink.h src/presenterhost.h
                 src/presenterstaging.cpp src/presenterstaging.h tests/presenter_link_host_fixture.cpp)
             target_compile_definitions(NearlineLocalPairingSmoke PRIVATE NEARLINE_PRESENTER_LINK_FIXTURE)
             target_compile_definitions(NearlineLocalPairingSmoke PRIVATE NEARLINE_PAIRING_LOOPBACK_FIXTURE)
-            target_link_libraries(NearlineLocalPairingSmoke PRIVATE nearline-network)
+            target_link_libraries(NearlineLocalPairingSmoke PRIVATE nearline-network Qt6::Gui)
             target_compile_definitions(NearlineLocalPairingSmoke PRIVATE NEARLINE_PAIRING_SMOKE)
             add_test(NAME nearline-local-pairing-two-process COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/localpairing_smoke.py" "$<TARGET_FILE:NearlineLocalPairingSmoke>")

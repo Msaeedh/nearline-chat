@@ -15,7 +15,6 @@ Popup {
     onPageChanged: {
         openFeedbackRequested = false
         bulkFeedback = ""
-        selecting = false
         selection = []
         bulkIds = []
     }
@@ -28,19 +27,23 @@ Popup {
     property string renameShareId: ""
     property string renameSuffix: ""
     property string bulkFeedback: ""
-    property bool selecting: false
+    readonly property bool selecting: selection.length > 0
     property var selection: []
     property var bulkIds: []
     property bool bulkKeepCopies: false
     readonly property bool canSelect: page === "own" || page === "downloads"
     readonly property var selectableRows: canSelect ? (page === "own" ? transferStore.shares : transferStore.downloads) : []
-    onClosed: { selecting = false; selection = [] }
-    function toggleSelection(id, checked) {
-        selection = checked ? [...selection, id] : selection.filter(value => value !== id)
+    onSelectableRowsChanged: {
+        const ids = selectableRows.map(row => row.id)
+        selection = selection.filter(id => ids.includes(id))
     }
-    function askBulk(all, keepCopies) {
+    onClosed: selection = []
+    function toggleSelection(id, checked) {
+        selection = checked ? (selection.includes(id) ? selection : [...selection, id]) : selection.filter(value => value !== id)
+    }
+    function askBulk(keepCopies) {
         bulkFeedback = ""
-        bulkIds = selectableRows.filter(row => all || selection.includes(row.id)).map(row => row.id)
+        bulkIds = selectableRows.filter(row => selection.includes(row.id)).map(row => row.id)
         bulkKeepCopies = keepCopies
         if (bulkIds.length) bulkConfirm.open()
     }
@@ -186,8 +189,8 @@ Popup {
         }
         FileAction {
             objectName: "addSharedFiles"
-            text: sheet.page === "own" ? qsTr("Add files") : qsTr("Reload shared list")
-            visible: sheet.page === "own" || sheet.page === "remote"
+            text: sheet.page === "own" ? qsTr("Add") : qsTr("Reload shared list")
+            visible: (sheet.page === "own" && !sheet.selecting) || sheet.page === "remote"
             onClicked: if (sheet.page === "own") picker.open(); else sheet.transferStore.browse(sheet.peerId)
         }
         Caption {
@@ -204,7 +207,7 @@ Popup {
             visible: sheet.page === "downloads" && Qt.platform.os !== "ios"
             FileAction {
                 objectName: "chooseDownloadsFolder"
-                text: qsTr("Choose folder")
+                text: qsTr("Choose download folder")
                 onClicked: {
                     if (Qt.platform.os === "android") sheet.transferStore.chooseAndroidDownloadsFolder()
                     else {
@@ -219,7 +222,7 @@ Popup {
                 onClicked: sheet.transferStore.resetDownloadsFolder()
             }
             FileAction {
-                text: qsTr("Open folder")
+                text: qsTr("Open download folder")
                 visible: Qt.platform.os !== "android"
                 onClicked: {
                     const folder = sheet.transferStore.downloadsFolder()
@@ -241,33 +244,29 @@ Popup {
             Layout.fillWidth: true
             Layout.preferredHeight: childrenRect.height
             spacing: 5
-            visible: sheet.canSelect && sheet.selectableRows.length > 0
+            visible: sheet.canSelect && sheet.selecting
             FileAction {
-                text: sheet.selecting ? qsTr("Cancel selection") : qsTr("Select")
+                objectName: "bulkFileDelete"
+                text: sheet.page === "own" ? qsTr("Remove") : qsTr("Delete")
+                onClicked: sheet.askBulk(false)
+            }
+            FileAction {
+                objectName: "bulkFileAll"
+                text: qsTr("All")
                 onClicked: {
-                    sheet.selecting = !sheet.selecting
-                    sheet.selection = []
+                    const ids = sheet.selectableRows.map(row => row.id)
+                    sheet.selection = ids.every(id => sheet.selection.includes(id)) ? [] : ids
                 }
             }
             FileAction {
-                visible: sheet.selecting
-                text: qsTr("Select all")
-                onClicked: sheet.selection = sheet.selectableRows.map(row => row.id)
+                objectName: "bulkFileCancel"
+                text: qsTr("Cancel")
+                onClicked: sheet.selection = []
             }
             FileAction {
-                visible: sheet.selecting && sheet.selection.length > 0
-                text: sheet.page === "own" ? qsTr("Unshare selected") : qsTr("Delete selected")
-                onClicked: sheet.askBulk(false, false)
-            }
-            FileAction {
-                visible: sheet.selecting
-                text: sheet.page === "own" ? qsTr("Unshare all") : qsTr("Delete all files")
-                onClicked: sheet.askBulk(true, false)
-            }
-            FileAction {
-                visible: sheet.selecting && sheet.page === "downloads"
-                text: sheet.selection.length ? qsTr("Clear selected entries") : qsTr("Clear all entries")
-                onClicked: sheet.askBulk(!sheet.selection.length, true)
+                visible: sheet.page === "downloads"
+                text: qsTr("Clear selected entries")
+                onClicked: sheet.askBulk(true)
             }
         }
         Caption {
@@ -300,6 +299,8 @@ Popup {
             ScrollBar.vertical: ScrollBar {
                 id: fileScroll
                 objectName: "sharedFilesScrollbar"
+                LayoutMirroring.enabled: false
+                anchors.right: parent.right
                 width: 14
                 padding: 2
                 minimumSize: 0.08
@@ -326,7 +327,8 @@ Popup {
                         && task.peer === sheet.peerId && task.share === modelData.id)
                     : null
                 width: fileRows.width - (fileScroll.policy === ScrollBar.AlwaysOn ? 16 : 0)
-                x: sheet.appWindow.rtl && fileScroll.policy === ScrollBar.AlwaysOn ? 16 : 0
+                x: 0
+                HoverHandler { id: fileHover }
                 height: rowBody.implicitHeight + 20
                 color: sheet.appWindow.canvas
                 border.color: sheet.appWindow.divider
@@ -339,10 +341,13 @@ Popup {
                     anchors.margins: 10
                     RowLayout {
                         Layout.fillWidth: true
+                        LayoutMirroring.enabled: false
                         CheckBox {
                             id: fileCheck
                             objectName: "sharedFileSelection"
-                            visible: sheet.canSelect && sheet.selecting
+                            visible: sheet.canSelect
+                            opacity: sheet.appWindow.handheld || fileHover.hovered || hovered || checked || activeFocus ? 1 : 0
+                            activeFocusOnTab: true
                             Layout.preferredWidth: sheet.appWindow.handheld ? 44 : 30
                             Layout.preferredHeight: sheet.appWindow.handheld ? 44 : 30
                             padding: 0
@@ -404,7 +409,7 @@ Popup {
                         }
                         FileAction {
                             visible: sheet.page === "own" && !sheet.selecting
-                            text: qsTr("Rename shared label")
+                            text: qsTr("Rename")
                             onClicked: {
                                 const current = fileRow.modelData.name
                                 const extensionStart = current.lastIndexOf(".")
@@ -418,9 +423,9 @@ Popup {
                             }
                         }
                         FileAction {
-                            visible: sheet.page === "own"
+                            visible: sheet.page === "own" && !sheet.selecting
                             objectName: "removeSharedFile"
-                            text: qsTr("Remove from sharing")
+                            text: qsTr("Remove")
                             onClicked: {
                                 sheet.confirmUnshare = {"id": fileRow.modelData.id, "name": fileRow.modelData.name}
                                 removeShareDialog.open()
@@ -483,6 +488,7 @@ Popup {
     }
     FileConfirmation {
         id: bulkConfirm
+        objectName: "bulkFileConfirm"
         contentHeight: 84
         title: sheet.page === "own" ? qsTr("Unshare files?") : qsTr("Remove downloads?")
         contentItem: Label {
@@ -506,7 +512,6 @@ Popup {
                 .arg(ids.length - failures).arg(failures) : ""
             sheet.selection = []
             sheet.bulkIds = []
-            sheet.selecting = false
         }
         onRejected: sheet.bulkIds = []
     }

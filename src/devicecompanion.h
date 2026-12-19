@@ -15,6 +15,7 @@
 #include <QUrl>
 #include "linkedstoragehost.h"
 #include "playbackcapture_windows.h"
+#include "playbackjitter.h"
 #include <QString>
 #include <QTimer>
 #include <QVariantList>
@@ -33,6 +34,9 @@ class DeviceCompanion final : public QObject {
     Q_PROPERTY(QVariantList devices READ devices NOTIFY changed)
     Q_PROPERTY(bool requestedStorage READ requestedStorage NOTIFY changed)
     Q_PROPERTY(bool explorerLabAvailable READ explorerLabAvailable CONSTANT)
+    Q_PROPERTY(DeviceCompanion *deviceStorageLane READ deviceStorageLane CONSTANT)
+    Q_PROPERTY(bool servingRemoteTool READ servingRemoteTool NOTIFY changed)
+    Q_PROPERTY(QString sessionDeviceId READ sessionDeviceId NOTIFY changed)
     Q_PROPERTY(QVariantList storageRows READ storageRows NOTIFY changed)
     Q_PROPERTY(bool storageListingPartial READ storageListingPartial NOTIFY changed)
     Q_PROPERTY(QString storageLocation READ storageLocation NOTIFY changed)
@@ -48,11 +52,12 @@ class DeviceCompanion final : public QObject {
     Q_PROPERTY(QString storageComparisonState READ storageComparisonState NOTIFY storageComparisonChanged)
     Q_PROPERTY(bool requestedClipboard READ requestedClipboard NOTIFY changed)
     Q_PROPERTY(bool clipboardEnabled READ clipboardEnabled WRITE setClipboardEnabled NOTIFY changed)
-    Q_PROPERTY(bool clipboardActive READ clipboardActive NOTIFY changed)
-    Q_PROPERTY(QString clipboardStatus READ clipboardStatus NOTIFY changed)
     Q_PROPERTY(bool requestedAudio READ requestedAudio NOTIFY changed)
     Q_PROPERTY(QString playbackState READ playbackState NOTIFY changed)
     Q_PROPERTY(QString playbackMessage READ playbackMessage NOTIFY changed)
+    Q_PROPERTY(QVariantList windowsPlaybackDevices READ windowsPlaybackOutputs NOTIFY systemMicOutputsChanged)
+    Q_PROPERTY(QString playbackPeer READ playbackPeer NOTIFY changed)
+    Q_PROPERTY(QString microphonePeer READ microphonePeer NOTIFY changed)
     Q_PROPERTY(QString microphoneState READ microphoneState NOTIFY changed)
     Q_PROPERTY(QString microphoneMessage READ microphoneMessage NOTIFY changed)
     Q_PROPERTY(QVariantList systemMicOutputs READ systemMicOutputs NOTIFY systemMicOutputsChanged)
@@ -72,6 +77,9 @@ public:
     bool supported() const;
     void setScheduleReceiver(DeviceSessionWire::ScheduleReceiver receiver) { wire_.setScheduleReceiver(std::move(receiver)); }
     bool requestedStorage() const { return requested_ == Policy::Storage; }
+    DeviceCompanion *deviceStorageLane() const { return storageLane_.get(); }
+    bool servingRemoteTool() const { return incomingTrustedSession_ && state_ != "idle"; }
+    QString sessionDeviceId() const { return requestedDevice_; }
     QVariantList storageRows() const { return storageRows_; }
     bool storageListingPartial() const { return storageListingPartial_; }
     QString storageLocation() const { return storageLocation_; }
@@ -113,11 +121,8 @@ public:
     QVariantList devices() const;
     bool requestedClipboard() const { return (requested_ & Policy::Clipboard) != 0; }
     bool clipboardEnabled() const { return clipboardEnabled_; }
+    static NearlineDeviceLock::State localLockState();
     void setClipboardEnabled(bool value);
-    bool clipboardActive() const { return clipboardEnabled_ && (granted_ & Policy::Clipboard); }
-    QString clipboardStatus() const { return clipboardStatus_; }
-    Q_INVOKABLE bool startClipboard(const QString &id);
-    Q_INVOKABLE bool sendCopiedText();
     bool requestedAudio() const { return requested_ == Policy::Audio; }
     bool requestedLock() const { return requested_ == Policy::Lock; }
     bool requestedPointer() const { return (requested_ & Policy::Pointer) != 0; }
@@ -131,6 +136,7 @@ public:
     Q_INVOKABLE bool requestExtendedDisplay(const QString &id);
     Q_INVOKABLE void approveExtendedDisplay(const QString &token);
     Q_INVOKABLE bool enableIncoming();
+    Q_INVOKABLE int pairingCapabilityMask() const;
     Q_INVOKABLE int accessPermissions(const QString &id) const;
     Q_INVOKABLE bool setAccessPermissions(const QString &id, int permissions);
     Q_INVOKABLE QVariantList availableExtendedDisplays() const;
@@ -139,6 +145,12 @@ public:
     Q_INVOKABLE bool requestAudio(const QString &id);
     QString playbackState() const;
     QString playbackMessage() const;
+    QString playbackPeer() const;
+    QString microphonePeer() const;
+    Q_INVOKABLE QVariantList windowsPlaybackOutputs() const;
+    Q_INVOKABLE QString accessPlaybackOutput(const QString &id) const;
+    Q_INVOKABLE bool setAccessPlaybackOutput(const QString &id, const QString &token);
+    Q_INVOKABLE void refreshSystemMicOutputs() { emit systemMicOutputsChanged(); }
     QString microphoneState() const;
     QString microphoneMessage() const;
     Q_INVOKABLE void stopPlayback();
@@ -179,7 +191,7 @@ signals:
     void systemMicOutputsChanged();
     void storageComparisonChanged();
 private:
-    enum class Lane { Tools, Playback, Microphone };
+    enum class Lane { Tools, Playback, Microphone, Storage };
     DeviceCompanion(LocalPairing *, PeerHub *, Lane lane, QObject *parent);
     void updateMediaTick();
     using Policy = NearlineDeviceSession::Policy;
@@ -188,9 +200,6 @@ private:
     bool startSession(const QString &id, quint32 caps);
     void receive(quint32 cap, const QJsonObject &args);
     bool sendTouchpad(const QJsonObject &args);
-    bool clipboardForeground() const;
-    bool sendClipboard(bool explicitRequest);
-    void flushClipboard();
     void tick();
     void audioTick();
     void beginStorageHost(qint64 android = 0);
@@ -205,13 +214,13 @@ private:
     void pollStorageComparisonFolder(quint64 token);
     void finishStorageComparison(quint64 token, const QVariantList &local, bool partial, bool available);
     void playAudio(const QByteArray &pcm, int rate, int channels);
+    void drainPlayback();
     bool startSystemMicCable(const QString &peer);
     void startSystemMicCapture();
     void tickSystemMic();
     void playSystemMic(const QByteArray &pcm);
     void resetSystemMic();
     void setState(const QString &state, const QString &message);
-    static NearlineDeviceLock::State localLockState();
     QVariantMap statusRoute(const QString &id) const;
     NearlineDeviceLock::State remoteLockState(const QString &id, const QVariantMap &route) const;
     void pollLockStates();
@@ -220,7 +229,7 @@ private:
     PeerHub *peerHub_;
     const Lane lane_;
     DeviceSessionWire wire_, lockProbeWire_;
-    std::unique_ptr<DeviceCompanion> playbackLane_, microphoneLane_;
+    std::unique_ptr<DeviceCompanion> playbackLane_, microphoneLane_, storageLane_;
     struct LockRecord {
         QVariantMap route;
         NearlineDeviceLock::State state = NearlineDeviceLock::State::Unknown;
@@ -237,6 +246,8 @@ private:
     Nearline::WindowsPlaybackCapture audioCapture_;
     std::unique_ptr<QAudioSink> audioSink_;
     QIODevice *audioOutput_ = nullptr;
+    Nearline::PlaybackJitter playbackJitter_;
+    QElapsedTimer playbackClock_;
     qint64 audioSession_ = 0;
 #ifdef Q_OS_ANDROID
     qint64 playbackListeningSession_ = 0;
@@ -246,6 +257,7 @@ private:
     std::unique_ptr<QAudioSource> systemMicSource_;
     QIODevice *systemMicInput_ = nullptr;
     QByteArray systemMicPartial_;
+    bool systemMicNative_ = false;
     QByteArray systemMicEndpoint_;
     QElapsedTimer systemMicLastPacket_;
     quint64 systemMicConsentEpoch_ = 0;
@@ -310,9 +322,7 @@ private:
     bool wantsListener_ = false;
     bool androidInputEnabled_ = false, androidTarget_ = false, androidWantsControl_ = false;
     bool androidStarted_ = false;
-    bool clipboardEnabled_ = true, applyingClipboard_ = false;
-    QString lastClipboardText_, pendingClipboardText_, clipboardStatus_;
-    bool clipboardPending_ = false;
+    bool clipboardEnabled_ = false;
     qint64 androidSession_ = 0;
     QString state_ = QStringLiteral("idle");
     QString message_;

@@ -3,6 +3,10 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QSharedPointer>
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -80,7 +84,56 @@ void WindowsDriverSetup::installVbCable(const QUrl &archive) {
         setState(false, tr("Could not read the selected driver ZIP."));
         return;
     }
-    const auto bytes = file.read(2 * 1024 * 1024 + 1);
+    installVerifiedArchive(file.read(2 * 1024 * 1024 + 1));
+#else
+    Q_UNUSED(archive)
+#endif
+}
+
+void WindowsDriverSetup::downloadAndInstallVbCable() {
+#if defined(Q_OS_WIN) && defined(Q_PROCESSOR_X86_64)
+    if (busy_) return;
+    constexpr qint64 limit = 2 * 1024 * 1024;
+    QNetworkRequest request(QUrl(QStringLiteral("https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip")));
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+    request.setTransferTimeout(15000);
+    auto *network = new QNetworkAccessManager(this);
+    auto *reply = network->get(request);
+    reply->setReadBufferSize(64 * 1024);
+    auto *deadline = new QTimer(reply);
+    deadline->setSingleShot(true);
+    auto data = QSharedPointer<QByteArray>::create();
+    auto tooLarge = QSharedPointer<bool>::create(false);
+    const auto read = [reply, data, tooLarge, limit] {
+        data->append(reply->readAll());
+        if (data->size() > limit) {
+            *tooLarge = true;
+            if (!reply->isFinished()) reply->abort();
+        }
+    };
+    QObject::connect(deadline, &QTimer::timeout, reply, &QNetworkReply::abort);
+    QObject::connect(reply, &QNetworkReply::readyRead, reply, read);
+    QObject::connect(reply, &QNetworkReply::finished, this, [this, network, reply, deadline, data, tooLarge, read] {
+        deadline->stop();
+        read();
+        const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const auto ok = reply->error() == QNetworkReply::NoError && status == 200;
+        network->deleteLater();
+        if (*tooLarge) {
+            setState(false, tr("The VB-Audio download exceeded the allowed size. Nothing was run."));
+        } else if (!ok) {
+            setState(false, tr("Could not download VB-CABLE from VB-Audio. Try again or choose the official local ZIP."));
+        } else {
+            installVerifiedArchive(*data);
+        }
+    });
+    setState(true, tr("Downloading VB-CABLE from VB-Audio…"));
+    deadline->start(45000);
+#endif
+}
+
+void WindowsDriverSetup::installVerifiedArchive(const QByteArray &bytes) {
+#if defined(Q_OS_WIN) && defined(Q_PROCESSOR_X86_64)
     // Exact archive verified independently in CI; never launch a path supplied
     // by the user or accept an updated ZIP simply because it has the same name.
     if (QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex() !=
@@ -154,7 +207,14 @@ void WindowsDriverSetup::installVbCable(const QUrl &archive) {
                 if (WaitForSingleObject(job->handle, 0) == WAIT_TIMEOUT) return;
                 watch->stop();
                 watch->deleteLater();
-                setState(false, tr("VB-Audio setup closed. Check for CABLE Input and CABLE Output in Windows Sound settings; restart if the installer asks."));
+                DWORD result = 0;
+                if (!GetExitCodeProcess(job->handle, &result)) {
+                    setState(false, tr("Could not confirm the VB-Audio installer result. Check Windows Sound settings."));
+                } else if (result != 0 && result != ERROR_SUCCESS_REBOOT_REQUIRED) {
+                    setState(false, tr("VB-Audio setup did not report success. Retry or check the installer’s message."));
+                } else {
+                    setState(false, tr("VB-Audio setup finished. Restart Windows if requested, then check the microphone route."));
+                }
             });
             watch->start(750);
         });
@@ -162,6 +222,6 @@ void WindowsDriverSetup::installVbCable(const QUrl &archive) {
     extract->start(tar, {QStringLiteral("-xf"), pinnedPath, QStringLiteral("-C"), extractPath});
     timeout->start(20000);
 #else
-    Q_UNUSED(archive)
+    Q_UNUSED(bytes)
 #endif
 }

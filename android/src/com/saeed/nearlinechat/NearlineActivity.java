@@ -91,6 +91,8 @@ public final class NearlineActivity extends QtActivity {
     @Override
     public void onCreate(Bundle state) {
         application = getApplicationContext();
+        NearlineClipboard.attach(application);
+        NearlineClipboard.accept(getIntent());
         stageInvite(getIntent());
         NearlineIncomingShare.stage(application, getIntent());
         NearlineNotifications.acceptCallLaunch(getIntent());
@@ -101,6 +103,7 @@ public final class NearlineActivity extends QtActivity {
     public void onResume() {
         super.onResume();
         resumed.set(this);
+        NearlineClipboard.refreshShortcut();
         applyViewerOrientation();
         maybeStartDeliveryFromVisibleActivity();
         updateNearbyMulticast();
@@ -277,6 +280,7 @@ public final class NearlineActivity extends QtActivity {
 
     @Override
     public void onNewIntent(Intent intent) {
+        NearlineClipboard.accept(intent);
         stageInvite(intent);
         NearlineIncomingShare.stage(application, intent);
         NearlineNotifications.acceptCallLaunch(intent);

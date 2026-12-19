@@ -33,6 +33,9 @@ bool matchedReceipt(const QJsonObject &plan, const QJsonObject &ack) {
 DeviceSessionWire::DeviceSessionWire(LocalPairing *pairing, PeerHub *hub, bool incomingEndpoint, QObject *parent)
     : QObject(parent), pairing_(pairing), hub_(hub), incomingEndpoint_(incomingEndpoint) {
     if (incomingEndpoint_) connect(hub_, &PeerHub::deviceSessionSocketReceived, this, &DeviceSessionWire::acceptNearby);
+    connect(pairing_, &LocalPairing::changed, this, [this] {
+        if (socket_ && phase_ != WaitingTls && !samePeer()) finish(Failure::PairingRemoved);
+    });
     watchdog_.setInterval(500);
     connect(&watchdog_, &QTimer::timeout, this, [this] {
         if (!socket_) return;
@@ -113,7 +116,8 @@ void DeviceSessionWire::acceptNearby(const QString &id, QSslSocket *socket, cons
         return;
     }
     auto *lane = caps == Policy::Audio ? playbackLane_.data()
-                 : caps == Policy::SystemMic ? microphoneLane_.data() : nullptr;
+                 : caps == Policy::SystemMic ? microphoneLane_.data()
+                 : caps == Policy::Storage ? storageLane_.data() : nullptr;
     (lane ? lane : this)->acceptOffer(id, socket, hello);
 }
 

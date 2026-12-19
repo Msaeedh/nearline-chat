@@ -186,7 +186,7 @@ Popup {
             clip: true
             spacing: 6
             model: sheet.shownRows
-            ScrollBar.vertical: ScrollBar {}
+            ScrollBar.vertical: ScrollBar { LayoutMirroring.enabled: false; anchors.right: parent.right }
             delegate: Rectangle {
                 id: card
                 required property var modelData
@@ -297,7 +297,13 @@ Popup {
         title: qsTr("Remove received files?")
         standardButtons: Dialog.Ok | Dialog.Cancel
         palette: sheet.palette
+        // Popup sizing follows the wrapped text at the explicit dialog width.
+        // Do not feed the dialog's implicit content size back into the text.
+        contentWidth: Math.max(1, width - leftPadding - rightPadding)
+        contentHeight: deleteCopy.contentHeight
         contentItem: Caption {
+            id: deleteCopy
+            width: deletion.contentWidth
             readonly property string total: attachments.displaySize({size: sheet.pending.reduce((sum, item) => sum + sheet.bytes(item), 0)})
             text: qsTr("Remove %1 received file(s) from this conversation on this device? Messages and separately saved copies will be kept.")
                 .arg(sheet.pending.length) + (total.length ? "\n" + qsTr("File size: %1").arg(total) : "")

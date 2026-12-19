@@ -1,5 +1,13 @@
 # Nearline Chat changelog
 
+## v1.7.0 Preview
+
+- Linked-device tabs, saved names and short IDs, permission presets, and pause/forget controls.
+- Explicit linked clipboard sharing, combined phone speaker and mic, and optional on-demand VB-CABLE setup.
+- Non-blocking Device Storage, Windows tray and sign-in setup, and separate direct-message and Room-mention alerts.
+- Compact file selection, ten-file staging, themed chat menus, Persian layout fixes, and improved scheduled actions.
+- See [release and Android migration notes](docs/releases/v1.7.0.md).
+
 ## v1.6.13 Preview
 
 - Independent Playback Audio and Phone Microphone sessions, non-blocking controls, and Android background playback.

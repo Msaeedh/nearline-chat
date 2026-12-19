@@ -39,8 +39,8 @@ The 1.0 release candidate adds a room Invite layout that keeps the complete QR c
 
 ## Downloads and release history
 
-**Preview: [v1.6.9](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.6.9).**
-Adds optional Android screen-off access for active linked-storage sessions, fixes Back navigation in Settings, and improves pairing and reminder coverage. This preview does not replace stable.
+**Preview: [v1.7.0](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.7.0).**
+Adds tabs and permission presets for linked devices, explicit clipboard sharing, **Phone as PC Speaker & Mic**, and improvements to Windows background delivery, file selection, schedules and Persian layout. See the [release notes](docs/releases/v1.7.0.md). This Preview does not replace Stable.
 
 **Latest stable release: v1.5.1.** The Windows ZIP is portable. The Android APK uses debug signing, so a differently signed version may need to be uninstalled before upgrading.
 
@@ -313,8 +313,8 @@ If CMake can’t locate Qt, set `CMAKE_PREFIX_PATH` to the Qt installation for y
 
 ### دانلود و تاریخچهٔ نسخه‌ها
 
-**پیش‌نمایش: [v1.6.9](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.6.9).**
-این نسخه ادامهٔ اختیاری دسترسی به حافظهٔ اندروید با صفحهٔ خاموش را برای اتصال فعال اضافه می‌کند، عملکرد دکمهٔ بازگشت در تنظیمات را اصلاح می‌کند و پوشش تست جفت‌سازی و یادآوری را گسترش می‌دهد. این نسخه جایگزین نسخهٔ پایدار نیست.
+**پیش‌نمایش: [v1.7.0](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.7.0).**
+تب‌ها و الگوهای دسترسی دستگاه‌های متصل، ارسال کلیپ‌بورد، استفاده از گوشی به‌عنوان بلندگو و میکروفون کامپیوتر، و بهبود دریافت در پس‌زمینه، انتخاب فایل‌ها، زمان‌بندی و چیدمان فارسی. این نسخه جای نسخهٔ پایدار را نمی‌گیرد.
 
 **آخرین انتشار پایدار گیت‌هاب: v1.5.1**
 

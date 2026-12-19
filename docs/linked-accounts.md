@@ -41,3 +41,13 @@ The linked-account connection uses HTTPS. The trusted administrator can access s
 برای اتصال گوشی نزدیک، روی کامپیوتر متصل به حساب از **Your profile → Add a device** استفاده کنید. برنامهٔ گوشی باید باز باشد و نام پروفایل هر دو دستگاه و نام حساب کامپیوتر یکسان باشد. دستگاه و سرور را بررسی و درخواست را روی گوشی تأیید کنید؛ کد شش‌رقمی نمایش‌داده‌شده در گوشی را روی کامپیوتر وارد کنید. درخواست بعد از سه دقیقه منقضی و پس از پنج ورود اشتباه قفل می‌شود. در **Devices** می‌توانید اتصال گوشی را لغو کنید. خروج از حساب روی گوشی فقط همان دستگاه را جدا می‌کند. در **Saved messages** می‌توانید نوشته و فایل‌های کوچک خودتان را بین دستگاه‌ها همگام کنید.
 
 HTTPS از ارتباط محافظت می‌کند، ولی مدیر مورداعتماد سرور می‌تواند دادهٔ ذخیره‌شده را بخواند. این قابلیت رمزنگاری سرتاسری ندارد. سقف فایل یا پیام صوتی در چت حساب ۴ MiB است و سرور پیام‌ها را حداکثر هفت روز نگه می‌دارد. کد ورود، کد اتصال دستگاه و نسخهٔ پشتیبان حساب را عمومی نکنید.
+
+## Remembering a Nearby link after an update
+
+Nearby uses the same saved per-installation identity and authenticated pairing across compatible in-place updates. The PC-assigned name and four-digit display label distinguish devices in the UI; neither grants access. The phone's Android firmware build ID is not a device identity.
+
+Keep the existing installation and install a higher-version APK with the same Android package and signing identity. Do not uninstall just to resolve an update error: that can erase the profile, history, and pairing keys. If your installation cannot be upgraded in place, keep your data until you have a recoverable copy. Restoring to a different signing identity is not silent; use the local pairing confirmation again.
+
+In **Settings → Connection → Linked Device Settings**, use the linked-device tabs to set a nickname, disable or reactivate a device, edit its permissions, or unpair. Disabling preserves its saved permissions but revokes linked tools until reactivated. Unpairing removes the saved link and its local access. If the other device still remembers a stale link, forget it there before starting the six-digit pairing again.
+
+Set **Settings → Connection → Custom pairing permissions** once to save a template for future pairings. Minimum grants chat and only supported playback and lock, plus clipboard if selected. Maximum available lists what can be granted now. Routes requiring further setup, such as a PC microphone endpoint or an extended display, can be finished in Device Settings after pairing.

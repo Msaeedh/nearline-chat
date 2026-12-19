@@ -470,7 +470,7 @@ ColumnLayout {
         model: visible ? browser.bridge.storageComparisonRows : []
         spacing: 4
         clip: true
-        ScrollBar.vertical: ScrollBar {}
+        ScrollBar.vertical: ScrollBar { LayoutMirroring.enabled: false; anchors.right: parent.right }
 
         Label {
             anchors.centerIn: parent
@@ -701,7 +701,7 @@ ColumnLayout {
         clip: true
         visible: browser.comparisonState === ""
         model: visible && browser.visible ? browser.visualRows : []
-        ScrollBar.vertical: ScrollBar {}
+        ScrollBar.vertical: ScrollBar { LayoutMirroring.enabled: false; anchors.right: parent.right }
 
         Label {
             anchors.centerIn: parent

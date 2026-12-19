@@ -12,12 +12,37 @@ Popup {
     signal openLinked()
     property string editing: ""
     property string error: ""
-    readonly property var kinds: ["nearby", "rooms", "todo", "lock"]
+    property var roomsForScheduling: []
+    property var chatsForScheduling: []
+    property var tasksForScheduling: []
+    readonly property var kinds: ["nearby", "rooms", "todo", "reminder", "downloads", "room", "chat", "task"]
+        .concat(canLock ? ["lock"] : [])
     property bool canLock: Qt.platform.os === "windows" || Qt.platform.os === "android"
+    readonly property string currentKind: kinds[actionPicker.currentIndex] || ""
+    readonly property bool needsTarget: ["room", "chat", "task"].includes(currentKind)
+    property string targetId: ""
+    readonly property var currentTargets: targetsFor(currentKind)
+
+    function targetsFor(kind) {
+        const rows = kind === "room" ? roomsForScheduling : kind === "chat" ? chatsForScheduling
+            : kind === "task" ? tasksForScheduling : []
+        return rows.filter(row => row.id && /^[a-fA-F0-9-]{36}$/.test(row.id) && !row.draftConflict)
+            .map(row => ({ id: row.id, label: row.title || row.name || row.room || qsTr("Untitled") }))
+    }
     readonly property double timestamp: Number(timeParser.parseReminder(when.text.trim()))
 
     function label(action) {
+        const parts = action.split(":")
+        if (parts.length === 2) {
+            const row = targetsFor(parts[0]).find(item => item.id === parts[1])
+            return label(parts[0]) + " · " + (row ? row.label : qsTr("Unavailable"))
+        }
         switch (action) {
+        case "reminder": return qsTr("Show a reminder")
+        case "downloads": return qsTr("Open Downloads")
+        case "room": return qsTr("Open a specific Room")
+        case "chat": return qsTr("Open a specific Nearby chat")
+        case "task": return qsTr("Open a specific to-do")
         case "nearby": return qsTr("Open Nearby")
         case "rooms": return qsTr("Open Rooms")
         case "todo": return qsTr("Open Private To-do")
@@ -42,13 +67,16 @@ Popup {
     function edit(entry) {
         editing = entry ? String(entry.id) : ""
         error = ""
-        actionPicker.currentIndex = entry ? Math.max(0, kinds.indexOf(String(entry.action))) : 0
+        const parts = entry ? String(entry.action).split(":") : []
+        actionPicker.currentIndex = entry ? Math.max(0, kinds.indexOf(parts[0])) : 0
+        targetId = parts[1] || ""
         when.text = entry ? Qt.formatDateTime(new Date(Number(entry.at)), "yyyy-MM-dd HH:mm") : ""
         editor.open()
     }
 
     function save() {
-        if (store.save(editing, kinds[actionPicker.currentIndex], timestamp)) editor.close()
+        const action = needsTarget ? currentKind + ":" + targetId : currentKind
+        if (store.save(editing, action, timestamp)) editor.close()
         else error = store.error || qsTr("Choose a future time and try again.")
     }
 
@@ -62,6 +90,18 @@ Popup {
     palette.windowText: app.ink
     palette.base: app.raised
     palette.text: app.ink
+    palette.button: app.raised
+    palette.buttonText: app.ink
+    palette.highlight: app.accent
+    palette.highlightedText: app.accentInk
+    palette.placeholderText: app.hint
+
+    component ScheduleButton: NLButton {
+        base: sheet.app.raised
+        ink: sheet.app.ink
+        stroke: sheet.app.divider
+        focusColor: sheet.app.accent
+    }
 
     background: Rectangle {
         radius: 16
@@ -80,8 +120,8 @@ Popup {
                 font.pixelSize: 20
                 font.bold: true
             }
-            Button { text: qsTr("Add"); onClicked: sheet.edit(null) }
-            ToolButton { text: "×"; Accessible.name: qsTr("Close schedules"); onClicked: sheet.close() }
+            ScheduleButton { text: qsTr("Add"); onClicked: sheet.edit(null) }
+            ScheduleButton { text: "×"; Accessible.name: qsTr("Close schedules"); onClicked: sheet.close() }
         }
         Button { objectName: "openLinkedSchedules"; text: qsTr("Linked devices"); onClicked: sheet.openLinked() }
         Label {
@@ -106,7 +146,7 @@ Popup {
             clip: true
             spacing: 7
             model: sheet.store.entries.slice().sort((a, b) => Number(a.at) - Number(b.at))
-            ScrollBar.vertical: ScrollBar {}
+            ScrollBar.vertical: ScrollBar { LayoutMirroring.enabled: false; anchors.right: parent.right }
             Label {
                 anchors.centerIn: parent
                 visible: schedules.count === 0
@@ -175,14 +215,36 @@ Popup {
         width: Math.min(sheet.width - 12, 405)
         modal: true
         title: sheet.editing ? qsTr("Edit schedule") : qsTr("Schedule on this device")
-        standardButtons: Dialog.Cancel
+        palette: sheet.palette
+        background: Rectangle { radius: 12; color: sheet.app.sidebar; border.color: sheet.app.divider }
         contentItem: ColumnLayout {
             NLComboBox {
                 id: actionPicker
                 theme: sheet.app
                 Layout.fillWidth: true
                 Accessible.name: qsTr("Scheduled action")
-                model: sheet.kinds.slice(0, sheet.canLock ? 4 : 3).map(action => sheet.label(action))
+                model: sheet.kinds.map(action => sheet.label(action))
+                onActivated: sheet.targetId = ""
+            }
+            NLComboBox {
+                id: targetPicker
+                theme: sheet.app
+                Layout.fillWidth: true
+                visible: sheet.needsTarget && count > 0
+                model: sheet.currentTargets
+                textRole: "label"
+                valueRole: "id"
+                currentIndex: sheet.currentTargets.findIndex(row => row.id === sheet.targetId)
+                displayText: currentIndex < 0 ? qsTr("Choose an item") : currentText
+                Accessible.name: qsTr("Scheduled action target")
+                onActivated: sheet.targetId = currentValue
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: sheet.needsTarget && !sheet.currentTargets.length
+                text: qsTr("No saved items are available for this action.")
+                color: sheet.app.hint
+                wrapMode: Text.Wrap
             }
             TextField {
                 id: when
@@ -191,16 +253,23 @@ Popup {
                 maximumLength: 16
                 placeholderText: qsTr("Local time (YYYY-MM-DD HH:MM)")
                 Accessible.name: placeholderText
+                color: sheet.app.ink
+                placeholderTextColor: sheet.app.hint
+                background: Rectangle {
+                    radius: 8
+                    color: sheet.app.canvas
+                    border.color: when.activeFocus ? sheet.app.accent : sheet.app.divider
+                }
             }
             CheckBox {
                 id: confirmLock
                 Layout.fillWidth: true
-                visible: actionPicker.currentIndex === 3
+                visible: sheet.currentKind === "lock"
                 text: qsTr("I want this device to lock at that time")
             }
             Label {
                 Layout.fillWidth: true
-                visible: actionPicker.currentIndex === 3
+                visible: sheet.currentKind === "lock"
                 text: qsTr("Lock runs only if the operating system has granted Nearline permission.")
                 wrapMode: Text.Wrap
                 color: sheet.app.hint
@@ -213,11 +282,18 @@ Popup {
                 textFormat: Text.PlainText
                 color: sheet.app.hint
             }
-            Button {
+            RowLayout {
+                Layout.fillWidth: true
+                LayoutMirroring.enabled: false
+                Item { Layout.fillWidth: true }
+                ScheduleButton { text: qsTr("Cancel"); onClicked: editor.close() }
+                ScheduleButton {
                 objectName: "deviceScheduleSave"
                 text: qsTr("Save")
-                enabled: sheet.timestamp > 0 && (actionPicker.currentIndex !== 3 || confirmLock.checked)
+                enabled: sheet.timestamp > 0 && (sheet.currentKind !== "lock" || confirmLock.checked)
+                    && (!sheet.needsTarget || sheet.currentTargets.some(row => row.id === sheet.targetId))
                 onClicked: sheet.save()
+            }
             }
         }
         onOpened: { confirmLock.checked = false; when.forceActiveFocus() }

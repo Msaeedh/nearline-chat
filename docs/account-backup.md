@@ -12,3 +12,9 @@ On a **fresh** installation, use **Restore from backup** on the profile setup sc
 - Available linked-account journal data. Reauthenticate to the same account on the same HTTPS service before Nearline can adopt the archive. It does not replace an already existing journal.
 
 The backup excludes **Shared Area listings and files**, credentials, active sessions, private keys, Room access and ownership secrets, and live transfers. It never replays old queued sends. Old membership or ownership rights are not recovered by importing a file. The archive is limited to 1.5 GiB and requires free private storage for a verified restore preview.
+
+## Moving from an older debug Preview on Android
+
+Android only installs an update over the same package if the signing identity is compatible. Older Nearline previews used temporary debug keys, so a newer APK may report an incompatible package even when the version number and package name are correct. A stored Nearline device ID cannot change Android’s installer decision.
+
+If Android rejects the update, keep the current app installed until you have saved a password-protected backup **outside** Nearline’s private storage and confirmed you can locate the file. On a clean install, restore the backup before entering a new profile name. Re-pair with your PC after restoring: the archive deliberately excludes pairing private keys and per-device access grants. If there is no verified backup, do not uninstall the copy that holds your data. An in-place compatible update normally keeps these files and does not require this migration.

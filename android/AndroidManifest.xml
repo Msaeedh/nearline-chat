@@ -80,6 +80,11 @@
             android:turnScreenOn="true"
             android:theme="@style/NearlineTheme" />
         <provider
+            android:name="com.saeed.nearlinechat.NearlineClipboardImage"
+            android:authorities="${applicationId}.clipboardimage"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+        <provider
             android:name="com.saeed.nearlinechat.NearlineInviteShare"
             android:authorities="${applicationId}.invitefiles"
             android:exported="false"

@@ -47,7 +47,7 @@ struct WindowsPlaybackCapture::State
 WindowsPlaybackCapture::WindowsPlaybackCapture() = default;
 WindowsPlaybackCapture::~WindowsPlaybackCapture() = default;
 
-bool WindowsPlaybackCapture::start(bool localApproval, QString *error, StartFailure *failure)
+bool WindowsPlaybackCapture::start(bool localApproval, QString *error, StartFailure *failure, const QString &selectedEndpoint)
 {
     stop();
     if (error)
@@ -64,6 +64,7 @@ bool WindowsPlaybackCapture::start(bool localApproval, QString *error, StartFail
     if (!localApproval)
         return fail(QStringLiteral("Playback sharing needs local approval."));
 #ifndef Q_OS_WIN
+    Q_UNUSED(selectedEndpoint)
     return fail(QStringLiteral("Windows playback capture is unavailable on this device."));
 #else
     auto next = std::make_unique<State>();
@@ -79,21 +80,32 @@ bool WindowsPlaybackCapture::start(bool localApproval, QString *error, StartFail
         return fail(QStringLiteral("Could not open Windows audio devices."));
     IMMDevice *device = nullptr;
     const HRESULT noEndpoint = HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
-    result = enumerator->GetDefaultAudioEndpoint(eRender, eMultimedia, &device);
-    if (result == noEndpoint || (SUCCEEDED(result) && !device))
-        result = enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device);
-    if (result == noEndpoint || (SUCCEEDED(result) && !device)) {
-        // A virtual or newly connected output can be active even before a
-        // default is selected. Use it only when there is no ambiguity; never
-        // pick an arbitrary device and relay the wrong output.
-        IMMDeviceCollection *outputs = nullptr;
-        result = enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &outputs);
-        if (SUCCEEDED(result) && outputs) {
-            UINT count = 0;
-            result = outputs->GetCount(&count);
-            if (SUCCEEDED(result)) result = count == 1 ? outputs->Item(0, &device) : noEndpoint;
+    if (!selectedEndpoint.isEmpty()) {
+        const auto endpointId = selectedEndpoint.toStdWString();
+        result = enumerator->GetDevice(endpointId.c_str(), &device);
+        DWORD state = 0;
+        if (FAILED(result) || !device || FAILED(device->GetState(&state)) || state != DEVICE_STATE_ACTIVE) {
+            if (device) device->Release();
+            enumerator->Release();
+            return fail(QStringLiteral("The saved Windows playback output is unavailable."), StartFailure::NoOutput);
         }
-        if (outputs) outputs->Release();
+    } else {
+        result = enumerator->GetDefaultAudioEndpoint(eRender, eMultimedia, &device);
+        if (result == noEndpoint || (SUCCEEDED(result) && !device))
+            result = enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device);
+        if (result == noEndpoint || (SUCCEEDED(result) && !device)) {
+            // A virtual or newly connected output can be active even before a
+            // default is selected. Use it only when there is no ambiguity; never
+            // pick an arbitrary device and relay the wrong output.
+            IMMDeviceCollection *outputs = nullptr;
+            result = enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &outputs);
+            if (SUCCEEDED(result) && outputs) {
+                UINT count = 0;
+                result = outputs->GetCount(&count);
+                if (SUCCEEDED(result)) result = count == 1 ? outputs->Item(0, &device) : noEndpoint;
+            }
+            if (outputs) outputs->Release();
+        }
     }
     enumerator->Release();
     if (result == noEndpoint || (SUCCEEDED(result) && !device))

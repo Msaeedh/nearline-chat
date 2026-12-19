@@ -49,6 +49,22 @@ int main(int argc, char **argv)
     store.tick(now + 90000);
     CHECK(executed.size() == 2 && status(store, 2) == "missed");
 
+    {
+        DeviceSchedule scoped(folder.filePath("scoped.json"));
+        scoped.start(now);
+        const auto room = QStringLiteral("room:12345678-4321-4321-8321-000000000001");
+        const auto task = QStringLiteral("task:12345678-4321-4321-8321-000000000002");
+        CHECK(!scoped.save({}, "room:https://example.invalid", now + 120000));
+        CHECK(!scoped.save({}, "lock:12345678-4321-4321-8321-000000000001", now + 120000));
+        CHECK(scoped.save({}, room, now + 120000));
+        CHECK(scoped.save({}, task, now + 180000));
+        CHECK(scoped.save({}, "reminder", now + 240000));
+        CHECK(scoped.save({}, "downloads", now + 300000));
+        DeviceSchedule restored(folder.filePath("scoped.json"));
+        CHECK(restored.entries().size() == 4);
+        CHECK(restored.entries().at(0).toMap().value("action").toString() == room);
+    }
+
     // A lock due before startup never runs even just milliseconds late.
     CHECK(store.save({}, "lock", now + 110000));
     DeviceSchedule restarted(path);

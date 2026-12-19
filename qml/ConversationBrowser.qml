@@ -212,7 +212,7 @@ Popup {
             clip: true
             spacing: 3
             model: browser.matches
-            ScrollBar.vertical: ScrollBar {}
+            ScrollBar.vertical: ScrollBar { LayoutMirroring.enabled: false; anchors.right: parent.right }
             delegate: NLButton {
                 id: result
                 required property var modelData

@@ -7,6 +7,7 @@ Item {
     id: root
     required property var app
     required property var bridge
+    property var toolsBridge: null
 
     // The host can route a peer directly into its device controls. The modal
     // remains instantiated even when My Devices is closed so a phone can
@@ -24,9 +25,10 @@ Item {
     readonly property bool ready: phase === "ready"
     property bool phone: Qt.platform.os === "android"
     readonly property bool opened: panel.visible || history.visible || forgetConfirm.visible
-                                    || unpair.visible || deviceConfirm.visible || challenge.visible
+                                    || unpair.visible || deviceConfirm.visible || challenge.visible || templateEditor.visible
     function back() {
         if (challenge.visible) bridge.cancel()
+        else if (templateEditor.visible) templateEditor.close()
         else if (forgetConfirm.visible) forgetConfirm.close()
         else if (unpair.visible) unpair.close()
         else if (deviceConfirm.visible) deviceConfirm.close()
@@ -35,6 +37,15 @@ Item {
     }
     function open() { panel.open() }
     function openHistory() { history.open() }
+    function requestUnpair(id, name) {
+        unpair.peerId = id
+        unpair.peerName = name
+        unpair.open()
+    }
+    function openTemplate() {
+        templateEditor.draft = typeof bridge.pairingTemplate === "function" ? bridge.pairingTemplate() : 0
+        templateEditor.open()
+    }
     function forgetInactive(id) {
         if (inactiveDevices.some(row => rowId(row) === id)) bridge.forget(id)
     }
@@ -56,10 +67,41 @@ Item {
             return String(point >= 0x06f0 ? point - 0x06f0 : point - 0x0660)
         })
     }
-    property int permissionDraft: 0
+    property int presetIndex: 0
+    property bool minimumClipboard: false
+    readonly property int availableGrants: toolsBridge && typeof toolsBridge.pairingCapabilityMask === "function"
+        && (phase === "enterCode" || phase === "confirmPhone") ? toolsBridge.pairingCapabilityMask() : 0
+    readonly property var permissionChoices: [
+        { bit: 1, title: qsTr("View screen") }, { bit: 2, title: qsTr("Control device") },
+        { bit: 4, title: qsTr("Share clipboard") }, { bit: 8, title: qsTr("Listen to playback audio") },
+        { bit: 16, title: qsTr("Lock device") }, { bit: 32, title: qsTr("Read and change files") },
+        { bit: 64, title: qsTr("Phone touchpad and keyboard"), desktop: true },
+        { bit: 512, title: qsTr("View an extended display"), desktop: true },
+        { bit: 1024, title: qsTr("Shut down this PC"), desktop: true },
+        { bit: 2048, title: qsTr("Use the phone microphone"), desktop: true },
+        { bit: 4096, title: qsTr("File access with the screen off"), mobile: true },
+        { bit: 8192, title: qsTr("Control presentations"), desktop: true }
+    ].filter(option => (!option.desktop || !phone) && (!option.mobile || phone))
+    function allowedGrants(requested) {
+        let grants = requested & availableGrants
+        if (!(grants & 1)) grants &= ~2
+        if (!(grants & 32)) grants &= ~4096
+        return grants
+    }
+    function requestedGrants() {
+        return presetIndex === 2 ? permissionChoices.reduce((mask, row) => mask | row.bit, 0)
+            : presetIndex === 1 && typeof bridge.pairingTemplate === "function" ? bridge.pairingTemplate()
+            : 24 | (minimumClipboard ? 4 : 0)
+    }
+    function summary(mask) {
+        const labels = permissionChoices.filter(option => !!(mask & option.bit)).map(option => option.title)
+        return labels.length ? labels.join(", ") : qsTr("Chat only")
+    }
     function submit(code) {
         const digits = asciiCode(code)
-        if (/^[0-9]{6}$/.test(digits)) bridge.confirm(digits, permissionDraft)
+        if (!/^[0-9]{6}$/.test(digits)) return
+        if (typeof bridge.setPairingNickname === "function" && !bridge.setPairingNickname(newNickname.text)) return
+        bridge.confirm(digits, allowedGrants(requestedGrants()))
     }
 
     component Copy: Label {
@@ -302,29 +344,27 @@ Item {
                 Heading { Layout.fillWidth: true; text: qsTr("Connected Devices") }
                 Action { text: qsTr("Back"); onClicked: history.close() }
             }
-            Muted { Layout.fillWidth: true; text: qsTr("Saved pairings. Only devices that are not nearby can be forgotten here.") }
+            Muted { Layout.fillWidth: true; text: qsTr("Saved pairings. Forget a device to remove its local trust and tools access.") }
             ListView {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
                 model: root.devices
-                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                ScrollBar.vertical: ScrollBar { LayoutMirroring.enabled: false; anchors.right: parent.right; policy: ScrollBar.AsNeeded }
                 delegate: RowLayout {
                     id: saved
                     required property var modelData
                     width: ListView.view.width
                     Copy {
                         Layout.fillWidth: true
-                        text: root.rowName(saved.modelData) + " · " +
-                              (root.rowOnline(saved.modelData) ? qsTr("Nearby") : qsTr("Not nearby"))
+                        text: String(saved.modelData.device_name || root.rowName(saved.modelData)) + " · "
+                              + String(saved.modelData.device_suffix || "") + " · "
+                              + (saved.modelData.device_disabled ? qsTr("Disabled")
+                                  : root.rowOnline(saved.modelData) ? qsTr("Nearby") : qsTr("Not nearby"))
                     }
                     Action {
                         text: qsTr("Forget")
-                        enabled: !root.rowOnline(saved.modelData)
-                        onClicked: {
-                            forgetConfirm.ids = [root.rowId(saved.modelData)]
-                            forgetConfirm.open()
-                        }
+                        onClicked: root.requestUnpair(root.rowId(saved.modelData), root.rowName(saved.modelData))
                     }
                 }
             }
@@ -387,7 +427,7 @@ Item {
             Heading { Layout.fillWidth: true; text: qsTr("Unpair %1?").arg(unpair.peerName) }
             Muted {
                 Layout.fillWidth: true
-                text: qsTr("This removes its permission to request device tools or sync Nearby tasks.")
+                text: qsTr("This removes the device from Connected Devices, revokes its access, and ends any tools sessions. To pair again, forget the old link on the other device too.")
             }
             RowLayout {
                 Layout.fillWidth: true
@@ -419,7 +459,7 @@ Item {
         onOpened: {
             if (root.phase === "enterCode") enteredCode.forceActiveFocus()
         }
-        onClosed: { enteredCode.clear(); root.permissionDraft = 0 }
+        onClosed: { enteredCode.clear(); newNickname.clear(); root.presetIndex = 0; root.minimumClipboard = false }
         background: Rectangle {
             radius: 12
             color: root.app.sidebar
@@ -472,37 +512,51 @@ Item {
                     border.color: enteredCode.activeFocus ? root.app.accent : root.app.divider
                 }
             }
+            TextField {
+                id: newNickname
+                objectName: "nearbyPairingNickname"
+                Layout.fillWidth: true
+                visible: root.phase === "enterCode"
+                maximumLength: 60
+                placeholderText: qsTr("Optional device nickname")
+                Accessible.name: placeholderText
+                color: root.app.ink
+                placeholderTextColor: root.app.hint
+                background: Rectangle {
+                    radius: 8
+                    color: root.app.raised
+                    border.color: newNickname.activeFocus ? root.app.accent : root.app.divider
+                }
+            }
+            NLComboBox {
+                objectName: "nearbyPairingPermissionPreset"
+                Layout.fillWidth: true
+                theme: root.app
+                visible: root.phase === "enterCode" || root.phase === "confirmPhone"
+                model: [qsTr("Minimum"), qsTr("Custom"), qsTr("Maximum available")]
+                currentIndex: root.presetIndex
+                onActivated: function(index) { root.presetIndex = index }
+                Accessible.name: qsTr("Pairing permission preset")
+            }
+            CheckBox {
+                Layout.fillWidth: true
+                visible: (root.phase === "enterCode" || root.phase === "confirmPhone")
+                    && root.presetIndex === 0 && !!(root.availableGrants & 4)
+                text: qsTr("Include clipboard permission")
+                checked: root.minimumClipboard
+                onToggled: root.minimumClipboard = checked
+                palette.windowText: root.app.ink
+                palette.highlight: root.app.accent
+            }
             Muted {
                 Layout.fillWidth: true
                 visible: root.phase === "enterCode" || root.phase === "confirmPhone"
-                text: qsTr("Choose what the other device can do on this device. Leaving every option off still allows chat. Other tools can be configured later.")
-            }
-            Flow {
-                Layout.fillWidth: true
-                visible: root.phase === "enterCode" || root.phase === "confirmPhone"
-                spacing: 4
-                Repeater {
-                    model: [
-                        { bit: 1, title: qsTr("View screen") },
-                        { bit: 2, title: qsTr("Control device") },
-                        { bit: 16, title: qsTr("Lock device") },
-                        { bit: 32, title: qsTr("Read and change files") }
-                    ].concat(root.phone ? [] : [
-                        { bit: 4, title: qsTr("Sync text clipboard") },
-                        { bit: 64, title: qsTr("Phone touchpad and keyboard") }
-                    ])
-                    delegate: CheckBox {
-                        required property var modelData
-                        text: modelData.title
-                        palette.windowText: root.app.ink
-                        palette.highlight: root.app.accent
-                        enabled: modelData.bit !== 2 || !!(root.permissionDraft & 1)
-                        checked: !!(root.permissionDraft & modelData.bit)
-                        onToggled: {
-                            if (checked) root.permissionDraft |= modelData.bit
-                            else root.permissionDraft &= ~(modelData.bit === 1 ? 3 : modelData.bit)
-                        }
-                    }
+                text: {
+                    const requested = root.requestedGrants()
+                    const allowed = root.allowedGrants(requested)
+                    const omitted = requested & ~allowed
+                    return qsTr("Allowed here: %1. Chat is always available.").arg(root.summary(allowed))
+                        + (omitted ? "\n" + qsTr("Not enabled: %1. These need platform support, OS permission, or a driver or display selected in Device Settings.").arg(root.summary(omitted)) : "")
                 }
             }
             RowLayout {
@@ -524,7 +578,68 @@ Item {
                     objectName: "approveNearbyPairingOnPhone"
                     visible: root.phase === "confirmPhone"
                     text: qsTr("Save permissions and approve")
-                    onClicked: root.bridge.approvePhone(root.permissionDraft)
+                    onClicked: root.bridge.approvePhone(root.allowedGrants(root.requestedGrants()))
+                }
+            }
+        }
+    }
+
+    Popup {
+        id: templateEditor
+        objectName: "pairingPermissionTemplate"
+        parent: Overlay.overlay
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(510, root.app.width - 22)
+        height: Math.min(590, root.app.height - 22)
+        padding: 14
+        modal: true
+        focus: true
+        property int draft: 0
+        property string error: ""
+        onClosed: error = ""
+        background: Rectangle { radius: 12; color: root.app.sidebar; border.color: root.app.divider }
+        contentItem: ColumnLayout {
+            Heading { Layout.fillWidth: true; text: qsTr("Custom pairing permissions") }
+            Muted {
+                Layout.fillWidth: true
+                text: qsTr("This template is offered for future pairings. Actual access depends on this device’s capabilities and permissions.")
+            }
+            ScrollView {
+                id: templateScroll
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                contentWidth: availableWidth
+                clip: true
+                ColumnLayout {
+                    width: templateScroll.availableWidth
+                    Repeater {
+                        model: root.permissionChoices
+                        delegate: CheckBox {
+                            required property var modelData
+                            text: modelData.title
+                            palette.windowText: root.app.ink
+                            palette.highlight: root.app.accent
+                            enabled: modelData.bit !== 2 || !!(templateEditor.draft & 1)
+                            checked: !!(templateEditor.draft & modelData.bit)
+                            onToggled: {
+                                if (checked) templateEditor.draft |= modelData.bit
+                                else templateEditor.draft &= ~(modelData.bit === 1 ? 3 : modelData.bit)
+                            }
+                        }
+                    }
+                }
+            }
+            Muted { Layout.fillWidth: true; visible: text.length > 0; text: templateEditor.error }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                Action { text: qsTr("Cancel"); onClicked: templateEditor.close() }
+                Action {
+                    text: qsTr("Save template")
+                    onClicked: {
+                        if (root.bridge.savePairingTemplate(templateEditor.draft)) templateEditor.close()
+                        else templateEditor.error = qsTr("Could not save the permission template.")
+                    }
                 }
             }
         }

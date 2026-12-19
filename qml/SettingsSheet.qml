@@ -15,6 +15,8 @@ Popup {
     property var host: null
     property bool deviceToolsAvailable: false
     signal deviceToolsRequested()
+    signal deviceSettingsRequested()
+    signal pairingTemplateRequested()
 
     property int category: -1
     property string connectionPage: "main"
@@ -723,6 +725,18 @@ Popup {
                                 sheet.deviceToolsRequested()
                             }
                         }
+                        Destination {
+                            visible: sheet.deviceToolsAvailable
+                            text: qsTr("Linked Device Settings")
+                            detail: qsTr("Edit access or disable a paired device.")
+                            onClicked: { sheet.close(); sheet.deviceSettingsRequested() }
+                        }
+                        Destination {
+                            visible: sheet.deviceToolsAvailable
+                            text: qsTr("Custom pairing permissions")
+                            detail: qsTr("Save a permission preset for future pairings.")
+                            onClicked: { sheet.close(); sheet.pairingTemplateRequested() }
+                        }
                         Eyebrow { text: qsTr("LOCAL ROOMS") }
                         Destination {
                             objectName: "settingsJoinLocalRoom"
@@ -1169,6 +1183,27 @@ Popup {
                             testName: "androidBackgroundDelivery"
                             checked: sheet.alertCenter.backgroundDelivery
                             onToggled: value => sheet.alertCenter.backgroundDelivery = value
+                        }
+                        ToggleRow {
+                            visible: Qt.platform.os === "windows" && canHostInTray
+                            text: qsTr("Start Nearline when I sign in to Windows")
+                            testName: "windowsStartAtSignIn"
+                            checked: sheet.alertCenter.windowsStartAtSignIn
+                            onToggled: value => sheet.alertCenter.setWindowsStartAtSignIn(value)
+                        }
+                        Helper {
+                            visible: Qt.platform.os === "windows" && sheet.alertCenter.windowsStartupStatus.length > 0
+                            text: sheet.alertCenter.windowsStartupStatus
+                        }
+                        ToggleRow {
+                            text: qsTr("Notify me about direct messages")
+                            checked: sheet.alertCenter.directMessageAlerts
+                            onToggled: value => sheet.alertCenter.directMessageAlerts = value
+                        }
+                        ToggleRow {
+                            text: qsTr("Notify me when mentioned in a Room")
+                            checked: sheet.alertCenter.roomMentionAlerts
+                            onToggled: value => sheet.alertCenter.roomMentionAlerts = value
                         }
                         Helper {
                             visible: Qt.platform.os === "windows"

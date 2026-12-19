@@ -20,7 +20,7 @@ constexpr qint64 earliest = 946684800000LL;
 constexpr qint64 latest = 4102444800000LL;
 constexpr qint64 maxRevision = 2147483647;
 constexpr int maxFile = 65536;
-const QSet<QString> actions{"nearby", "rooms", "todo", "lock"};
+const QSet<QString> actions{"nearby", "rooms", "todo", "lock", "reminder", "downloads"};
 const QSet<QString> states{"scheduled", "running", "completed", "requested", "blocked",
     "canceled", "missed", "unconfirmed", "deferred"};
 

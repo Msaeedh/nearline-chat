@@ -9,6 +9,7 @@ ColumnLayout {
     property var backend: null
     property var app: null
     property url candidate
+    property bool fetchOnline: true
     visible: !!backend && backend.available
     spacing: 5
     Label {
@@ -18,20 +19,20 @@ ColumnLayout {
     }
     Label {
         Layout.fillWidth: true
-        text: qsTr("Phone microphone: use the official VB-CABLE Pack46. The separate virtual display driver is not available for in-app installation in this preview.")
+        text: qsTr("You can add a virtual audio route with VB-CABLE. If already installed, restart Windows if requested and check the route again.")
         wrapMode: Text.Wrap
         color: card.app.hint
     }
     RowLayout {
         NLButton {
             base: card.app.raised; ink: card.app.ink; stroke: card.app.divider; focusColor: card.app.accent
-            text: qsTr("Get official VB-CABLE")
+            text: qsTr("Download and install VB-CABLE")
             enabled: !card.backend.busy
-            onClicked: Qt.openUrlExternally("https://vb-audio.com/Cable/")
+            onClicked: { card.fetchOnline = true; confirmation.open() }
         }
         NLButton {
             base: card.app.raised; ink: card.app.ink; stroke: card.app.divider; focusColor: card.app.accent
-            text: qsTr("Install from ZIP…")
+            text: qsTr("Use local ZIP…")
             enabled: !card.backend.busy
             onClicked: picker.open()
         }
@@ -49,6 +50,7 @@ ColumnLayout {
         fileMode: FileDialog.OpenFile
         nameFilters: [qsTr("Driver archive (*.zip)")]
         onAccepted: {
+            card.fetchOnline = false
             card.candidate = selectedFile
             confirmation.open()
         }
@@ -62,10 +64,15 @@ ColumnLayout {
         anchors.centerIn: parent
         width: Math.min(430, parent.width - 24)
         contentItem: Label {
-            text: qsTr("Nearline checks the official ZIP and installer signature. If verified, Windows will ask for administrator approval. Continue in the VB-Audio installer and restart only if it asks.")
+            text: card.fetchOnline
+                ? qsTr("Nearline will download VB-CABLE Pack46 from VB-Audio and check the ZIP and installer signature. Windows will ask for administrator approval. Follow the vendor setup and restart if requested.")
+                : qsTr("Nearline checks the ZIP and installer signature. Windows will ask for administrator approval. Follow the vendor setup and restart if requested.")
             wrapMode: Text.Wrap
         }
-        onAccepted: card.backend.installVbCable(card.candidate)
+        onAccepted: {
+            if (card.fetchOnline) card.backend.downloadAndInstallVbCable()
+            else card.backend.installVbCable(card.candidate)
+        }
         onClosed: card.candidate = ""
     }
 }

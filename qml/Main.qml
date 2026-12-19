@@ -14,7 +14,7 @@ ApplicationWindow {
     readonly property bool handheld: Qt.platform.os === "android" || Qt.platform.os === "ios"
     minimumWidth: handheld ? 320 : 840
     minimumHeight: handheld ? 120 : 520
-    visible: true
+    visible: !launchInTray
     title: qsTr("Nearline Chat")
 
     readonly property bool compact: handheld || width < 730
@@ -25,7 +25,7 @@ ApplicationWindow {
     readonly property bool mainNavigationAvailable: !needsProfile && (!compact || !conversationPageOpen)
         && (!compact || !mobileConversation) && !settings.opened && !localFiles.opened
         && !helpAbout.opened && !noticeSheet.opened && !nameSheet.opened
-    readonly property int directFileCountLimit: Qt.platform.os === "android" ? 10 : 5
+    readonly property int directFileCountLimit: 10
     readonly property bool needsProfile: lanMesh.displayName.length === 0
     property int homeTab: 0
     property string rememberedDesktopRoom: ""
@@ -34,11 +34,12 @@ ApplicationWindow {
     property bool selectingHomeChats: false
     property var selectedHomeChats: []
     readonly property var pairedNearbyIds: (localPairing.devices || []).map(device => device.device_id)
+    readonly property var knownLinkedIds: (localPairing.knownDevices || localPairing.devices || []).map(device => device.device_id)
     readonly property var ownNearbyDevices: (deviceCompanion.devices || [])
     // Device IDs still address their individual chats and linked tools. Only
     // fold the public list on a reciprocally verified live profile claim.
     readonly property var sortedNearby: sortedChats(lanMesh.peers, "peer:")
-        .filter(peer => !pairedNearbyIds.includes(peer.id) && !shownLinkedOwner(peer))
+        .filter(peer => !knownLinkedIds.includes(peer.id) && !shownLinkedOwner(peer))
     readonly property int nearbyOnlineContactCount: lanMesh.peers.filter(peer => peer.online && !shownLinkedOwner(peer)).length
     function shownLinkedOwner(peer) {
         const ownerId = peer.linkedProfileOwner || ""
@@ -47,7 +48,7 @@ ApplicationWindow {
         return owner && owner.online && !(owner.linkedProfileOwner || "") ? ownerId : ""
     }
     function linkedNearbyChats(ownerId) {
-        return lanMesh.peers.filter(peer => !pairedNearbyIds.includes(peer.id) && shownLinkedOwner(peer) === ownerId)
+        return lanMesh.peers.filter(peer => !knownLinkedIds.includes(peer.id) && shownLinkedOwner(peer) === ownerId)
     }
     readonly property var nearbyById: {
         const byId = Object.create(null)
@@ -320,6 +321,37 @@ ApplicationWindow {
             restoreDraft()
         }
     }
+    property bool windowsStartupPromptShown: false
+    Dialog {
+        id: windowsStartupPrompt
+        title: qsTr("Receive messages after you sign in?")
+        modal: true
+        anchors.centerIn: parent
+        standardButtons: Dialog.Yes | Dialog.No
+        palette.window: win.raised
+        palette.windowText: win.ink
+        palette.text: win.ink
+        palette.button: win.sidebar
+        palette.buttonText: win.ink
+        background: Rectangle { radius: 11; color: win.raised; border.color: win.divider }
+        Label {
+            width: Math.min(290, win.width - 80)
+            wrapMode: Text.WordWrap
+            color: win.ink
+            text: qsTr("Nearline can start in the system tray when you sign in to Windows. You can change this later in Alerts settings.")
+        }
+        onAccepted: notices.setWindowsStartAtSignIn(true)
+        onRejected: notices.setWindowsStartAtSignIn(false)
+    }
+    Timer {
+        interval: 650
+        running: Qt.platform.os === "windows" && canHostInTray && win.active && !win.needsProfile
+                 && !nameSheet.visible && !notices.windowsStartupChoiceMade && !win.windowsStartupPromptShown
+        onTriggered: {
+            win.windowsStartupPromptShown = true
+            windowsStartupPrompt.open()
+        }
+    }
     onClosing: function(event) {
         if (Qt.platform.os === "android" && mainNavigation.visible) {
             event.accepted = false
@@ -485,6 +517,20 @@ ApplicationWindow {
         if (deviceSchedules.opened) deviceSchedules.close()
         if (linkedScheduleSheet.opened) linkedScheduleSheet.close()
         if (action === "todo") { privateTasks.open(); return true }
+        if (action === "downloads") { localFiles.openDownloads(); return true }
+        if (action.startsWith("room:")) {
+            const id = action.slice(5)
+            return rooms.roomList.some(room => room.id === id) && switchRoom(id)
+        }
+        if (action.startsWith("chat:")) {
+            const id = action.slice(5)
+            if (!lanMesh.peers.some(peer => peer.id === id) || !chooseNetwork(false)) return false
+            enterNearby(id)
+            return true
+        }
+        if (action.startsWith("task:")) {
+            return privateTasks.openScheduledTask(action.slice(5))
+        }
         if (action === "rooms") return openRooms()
         if (action !== "nearby" || !chooseNetwork(false)) return false
         mobileConversation = false
@@ -1552,10 +1598,16 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
                                 clip: true
+                                // Keep the content order and swipe direction independent of RTL mirroring.
+                                LayoutMirroring.enabled: false
+                                LayoutMirroring.childrenInherit: false
                                 currentIndex: win.homeTab
                                 onCurrentIndexChanged: if (win.compact && currentIndex >= 0 && win.homeTab !== currentIndex) win.homeTab = currentIndex
                                 interactive: win.compact && !win.selectingHomeChats
                                 Item {
+                                    objectName: "homeNearbyPage"
+                                    LayoutMirroring.enabled: win.rtl
+                                    LayoutMirroring.childrenInherit: true
                                     ColumnLayout {
                                         anchors.fill: parent
                                         spacing: 5
@@ -1571,7 +1623,7 @@ ApplicationWindow {
                                                     clip: true
                                                     spacing: 3
                                                     model: localPairingSheet.activeDevices
-                                                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                                                    ScrollBar.vertical: ScrollBar { LayoutMirroring.enabled: false; anchors.right: parent.right; policy: ScrollBar.AsNeeded }
                                                     delegate: Action {
                                                         required property var modelData
                                                         width: connectedList.width - 6
@@ -1703,7 +1755,7 @@ ApplicationWindow {
                                                         }
                                                     }
 
-                                                    ScrollBar.vertical: ScrollBar {}
+                                                    ScrollBar.vertical: ScrollBar { LayoutMirroring.enabled: false; anchors.right: parent.right }
                                                     delegate: Button {
                                                         id: peerRow
                                                         required property string nearbyPeerId
@@ -1740,13 +1792,14 @@ ApplicationWindow {
                                                         }
                                                         TapHandler {
                                                             acceptedButtons: Qt.RightButton
-                                                            onTapped: { peerRowContext.popup() }
+                                                            onTapped: { peerRowContext.openFor(peerRow, peoplePane) }
                                                         }
-                                                        Menu {
+                                                        NLConversationMenu {
                                                             id: peerRowContext
-                                                            MenuItem { text: qsTr("Mark as read"); onTriggered: win.markChatsRead([peerRow.chatKey]
+                                                            theme: win
+                                                            NLConversationMenuItem { theme: win; text: qsTr("Mark as read"); onTriggered: win.markChatsRead([peerRow.chatKey]
                                                                 .concat(peerRow.linkedChats.map(peer => "peer:" + peer.id))) }
-                                                            MenuItem { text: qsTr("Mark as unread"); onTriggered: win.flagUnread(peerRow.chatKey) }
+                                                            NLConversationMenuItem { theme: win; text: qsTr("Mark as unread"); onTriggered: win.flagUnread(peerRow.chatKey) }
                                                         }
                                                         background: Rectangle {
                                                             radius: 13
@@ -1785,6 +1838,14 @@ ApplicationWindow {
                                                             ConversationPin { visible: peerRow.pinned; ink: win.accent }
                                                             SmallText { text: "●"; color: win.accent; visible: !!win.chatState(peerRow.chatKey).unread; Accessible.name: qsTr("Marked unread") }
                                                             CountBadge { count: peerRow.contactUnread }
+                                                            AppIconAction {
+                                                                id: nearbyChatMenuButton
+                                                                visible: !win.selectingHomeChats
+                                                                faceSize: 28
+                                                                glyph: "menu"
+                                                                Accessible.name: qsTr("Conversation options")
+                                                                onClicked: peerRowContext.openFor(nearbyChatMenuButton, peoplePane)
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -1817,6 +1878,9 @@ ApplicationWindow {
                                     }
                                 }
                                 Item {
+                                    objectName: "homeRoomsPage"
+                                    LayoutMirroring.enabled: win.rtl
+                                    LayoutMirroring.childrenInherit: true
                                     ColumnLayout {
                                         anchors.fill: parent
                                         spacing: 5
@@ -1856,7 +1920,7 @@ ApplicationWindow {
                                                     clip: true
                                                     spacing: 1
                                                     model: win.sortedRooms
-                                                    ScrollBar.vertical: ScrollBar {}
+                                                    ScrollBar.vertical: ScrollBar { objectName: "homeRoomsScrollbar"; LayoutMirroring.enabled: false; anchors.right: parent.right }
                                                     delegate: Button {
                                                         id: sidebarRoom
                                                         required property var modelData
@@ -1875,11 +1939,12 @@ ApplicationWindow {
                                                                 win.chooseHomeChat(chatKey)
                                                             }
                                                         }
-                                                        TapHandler { acceptedButtons: Qt.RightButton; onTapped: sidebarRoomContext.popup() }
-                                                        Menu {
+                                                        TapHandler { acceptedButtons: Qt.RightButton; onTapped: sidebarRoomContext.openFor(sidebarRoom, peoplePane) }
+                                                        NLConversationMenu {
                                                             id: sidebarRoomContext
-                                                            MenuItem { text: qsTr("Mark as read"); onTriggered: win.markChatsRead([sidebarRoom.chatKey]) }
-                                                            MenuItem { text: qsTr("Mark as unread"); onTriggered: win.flagUnread(sidebarRoom.chatKey) }
+                                                            theme: win
+                                                            NLConversationMenuItem { theme: win; text: qsTr("Mark as read"); onTriggered: win.markChatsRead([sidebarRoom.chatKey]) }
+                                                            NLConversationMenuItem { theme: win; text: qsTr("Mark as unread"); onTriggered: win.flagUnread(sidebarRoom.chatKey) }
                                                         }
                                                         background: Rectangle {
                                                             radius: 11
@@ -1914,6 +1979,14 @@ ApplicationWindow {
                                                             SmallText { text: "◆"; visible: sidebarRoom.pinned; color: win.accent; Accessible.ignored: true }
                                                             SmallText { text: "●"; color: win.accent; visible: !!win.chatState(sidebarRoom.chatKey).unread; Accessible.name: qsTr("Marked unread") }
                                                             CountBadge { count: sidebarRoom.modelData.homeUnread || 0 }
+                                                            AppIconAction {
+                                                                id: roomChatMenuButton
+                                                                visible: !win.selectingHomeChats
+                                                                faceSize: 28
+                                                                glyph: "menu"
+                                                                Accessible.name: qsTr("Conversation options")
+                                                                onClicked: sidebarRoomContext.openFor(roomChatMenuButton, peoplePane)
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -2184,25 +2257,26 @@ ApplicationWindow {
                                         visible: win.selected && (!win.internetMode || mesh.messages.length > 0)
                                         glyph: "menu"
                                         Accessible.name: qsTr("Conversation options")
-                                        onClicked: conversationMenu.open()
-                                        Menu {
+                                        onClicked: conversationMenu.openFor(conversationActions, directConversationPane)
+                                        NLConversationMenu {
                                             id: conversationMenu
-                                            y: conversationActions.height
-                                            MenuItem { text: qsTr("Mark as read"); onTriggered: win.markChatsRead([win.directChatStateKey]) }
-                                            MenuItem { text: qsTr("Mark as unread"); onTriggered: { win.flagUnread(win.directChatStateKey); win.goBack() } }
-                                            MenuItem {
+                                            objectName: "conversationOverflowMenu"
+                                            theme: win
+                                            NLConversationMenuItem { theme: win; text: qsTr("Mark as read"); onTriggered: win.markChatsRead([win.directChatStateKey]) }
+                                            NLConversationMenuItem { theme: win; text: qsTr("Mark as unread"); onTriggered: { win.flagUnread(win.directChatStateKey); win.goBack() } }
+                                            NLConversationMenuItem { theme: win
                                                 text: qsTr("Search in chat")
                                                 onTriggered: directSearch.open()
                                             }
-                                            MenuItem {
+                                            NLConversationMenuItem { theme: win
                                                 text: qsTr("Pinned messages")
                                                 onTriggered: directPins.open()
                                             }
-                                            MenuItem {
+                                            NLConversationMenuItem { theme: win
                                                 text: qsTr("Received files")
                                                 onTriggered: win.openConversationFiles(false)
                                             }
-                                            MenuItem {
+                                            NLConversationMenuItem { theme: win
                                                 text: qsTr("Clear chat…")
                                                 enabled: mesh.messages.length > 0
                                                 onTriggered: {
@@ -2212,7 +2286,7 @@ ApplicationWindow {
                                                     deleteChatSheet.open()
                                                 }
                                             }
-                                            MenuItem {
+                                            NLConversationMenuItem { theme: win
                                                 text: qsTr("Delete chat…")
                                                 onTriggered: {
                                                     deleteChatSheet.peerId = win.activePeerId
@@ -2274,7 +2348,7 @@ ApplicationWindow {
                                     model: directHistoryScroll.historyModel
                                     clip: true
                                     boundsBehavior: Flickable.StopAtBounds
-                                    ScrollBar.vertical: ScrollBar {}
+                                    ScrollBar.vertical: ScrollBar { LayoutMirroring.enabled: false; anchors.right: parent.right }
 
                                     delegate: Item {
                                         id: messageRow
@@ -2681,8 +2755,16 @@ ApplicationWindow {
                                             visible: !!win.activeAttachment
                                             Layout.fillWidth: true
                                             text: !win.activeAttachment ? "" : win.fileBatch.length > 1
-                                                  ? win.fileBatch.length + " files staged" :
+                                                  ? qsTr("%1 files staged").arg(win.fileBatch.length) :
                                                   win.activeAttachment.kind === "voice" ? qsTr("Voice note") : win.activeAttachment.name
+                                        }
+                                        Action {
+                                            objectName: "expandStagedFiles"
+                                            visible: win.fileBatch.length > 0 && !!win.activeAttachment
+                                                && win.activeAttachment.kind !== "voice"
+                                            text: "⌄"
+                                            Accessible.name: qsTr("Review staged files")
+                                            onClicked: directBatchReview.present(win.fileBatch, win.conversationKey, true)
                                         }
                                         AppIconAction {
                                             visible: !!win.activeAttachment && win.activeAttachment.kind === "voice"
@@ -3188,6 +3270,8 @@ ApplicationWindow {
         anchors.centerIn: Overlay.overlay
         property var peerDetails: ({})
         property bool nearby: false
+        readonly property var linkedDevice: !nearby ? null
+            : win.ownNearbyDevices.find(row => row.device_id === peerDetails.id) || null
         readonly property string contactId: !nearby ? "" : (win.shownLinkedOwner(peerDetails) || peerDetails.id || "")
         readonly property var linkedChats: !contactId ? [] : win.linkedNearbyChats(contactId)
         readonly property var deviceChats: linkedChats.length ? [win.nearbyById[contactId]].concat(linkedChats) : []
@@ -3225,12 +3309,20 @@ ApplicationWindow {
                 live: !!peerProfileSheet.peerDetails.online
             }
             LabelText {
-                text: peerProfileSheet.peerDetails.name || ""
+                text: peerProfileSheet.linkedDevice ? peerProfileSheet.linkedDevice.device_label
+                    : peerProfileSheet.peerDetails.name || ""
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.Wrap
                 font.pixelSize: 22
                 font.weight: Font.DemiBold
+            }
+            SmallText {
+                visible: !!peerProfileSheet.linkedDevice && !!peerProfileSheet.linkedDevice.device_nickname
+                text: peerProfileSheet.linkedDevice
+                    ? qsTr("Original name: %1").arg(peerProfileSheet.linkedDevice.device_name) : ""
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignHCenter
             }
             SmallText {
                 text: peerProfileSheet.loading ? qsTr("Loading shared photo…")
@@ -3449,17 +3541,9 @@ ApplicationWindow {
         id: localPairingSheet
         app: win
         bridge: localPairing
+        toolsBridge: deviceCompanion
         devices: win.ownNearbyDevices
         onControlsRequested: function(peerId) { deviceConnections.open(peerId) }
-    }
-    Connections {
-        target: deviceCompanion
-        function onChanged() {
-            if (deviceCompanion.state === "offer" && !deviceConnections.opened) {
-                if (mainNavigation.visible) mainNavigation.close()
-                deviceConnections.open()
-            }
-        }
     }
     PrivateTasks { id: privateTasks; appWindow: win; taskStore: privateTaskStore; taskSync: privateTaskSync; windowsReminders: windowsTaskReminderOptions }
     DeviceSchedules {
@@ -3467,6 +3551,9 @@ ApplicationWindow {
         app: win
         store: deviceSchedule
         timeParser: privateTaskStore
+        roomsForScheduling: rooms.roomList
+        chatsForScheduling: lanMesh.peers
+        tasksForScheduling: privateTaskStore.tasks
         onOpenLinked: { linkedScheduleSheet.open() }
     }
     LinkedSchedules { id: linkedScheduleSheet; app: win; store: linkedSchedules; timeParser: privateTaskStore }
@@ -3476,6 +3563,8 @@ ApplicationWindow {
         anchors.bottomMargin: win.keyboardLift
         app: win
         bridge: deviceCompanion
+        pairingBridge: localPairing
+        onUnpairRequested: function(peerId, name) { localPairingSheet.requestUnpair(peerId, name) }
         presenter: typeof localPresenter === "undefined" ? null : localPresenter
         presenterLink: typeof presenterRemote === "undefined" ? null : presenterRemote
         driverSetup: typeof windowsDriverSetup === "undefined" ? null : windowsDriverSetup
@@ -3492,7 +3581,9 @@ ApplicationWindow {
         inviteTools: invites
         host: typeof deviceHost !== "undefined" ? deviceHost : null
         deviceToolsAvailable: deviceCompanion.supported
-        onDeviceToolsRequested: deviceConnections.open()
+        onDeviceToolsRequested: deviceConnections.open("", false)
+        onDeviceSettingsRequested: deviceConnections.open("", true)
+        onPairingTemplateRequested: localPairingSheet.openTemplate()
     }
 
     InviteScanner {
@@ -3780,7 +3871,7 @@ ApplicationWindow {
                     clip: true
                     spacing: 6
                     model: notices.entries
-                    ScrollBar.vertical: ScrollBar {}
+                    ScrollBar.vertical: ScrollBar { LayoutMirroring.enabled: false; anchors.right: parent.right }
                     delegate: Button {
                         id: noticeRow
                         required property var modelData
@@ -3844,6 +3935,7 @@ ApplicationWindow {
                 choices.push({kind: "room", id: room.id, name: qsTr("Room · %1").arg(room.title || room.room)})
         }
         for (const device of ownNearbyDevices) {
+            if (device.device_disabled) continue
             if (nearbyById[device.device_id] && nearbyById[device.device_id].online)
                 choices.push({kind: "nearby", id: device.device_id, name: qsTr("Me · %1").arg(device.device_name)})
         }
@@ -3880,10 +3972,100 @@ ApplicationWindow {
         }
         if (ok) incomingShare.staged()
     }
+    function openLinkedClipboard(copyMode) {
+        clipboardDialog.copyMode = copyMode === true
+        clipboardDialog.open()
+    }
+    Dialog {
+        id: clipboardDialog
+        objectName: "linkedClipboardDialog"
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(390, win.width - 22)
+        modal: true
+        focus: true
+        property bool copyMode: false
+        title: copyMode ? qsTr("Received clipboard") : qsTr("Share clipboard")
+        palette.window: win.sidebar
+        palette.windowText: win.ink
+        palette.text: win.ink
+        palette.button: win.raised
+        palette.buttonText: win.ink
+        contentItem: ColumnLayout {
+            spacing: 8
+            SmallText {
+                Layout.fillWidth: true
+                text: clipboardDialog.copyMode
+                    ? qsTr("Copy the received item to paste it on this device.")
+                    : qsTr("Send the current text or image to eligible nearby devices on this account.")
+                wrapMode: Text.WordWrap
+            }
+            SmallText {
+                Layout.fillWidth: true
+                text: linkedClipboard.status
+                wrapMode: Text.WordWrap
+                visible: text.length > 0
+            }
+            ListView {
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(contentHeight, 140)
+                visible: !clipboardDialog.copyMode && count > 0
+                clip: true
+                model: linkedClipboard.deliveries
+                ScrollBar.vertical: ScrollBar {}
+                delegate: SmallText {
+                    required property var modelData
+                    width: ListView.view.width - 10
+                    text: qsTr("%1: %2").arg(modelData.name).arg(modelData.status)
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WordWrap
+                }
+            }
+            Flow {
+                Layout.fillWidth: true
+                Layout.preferredHeight: childrenRect.height
+                spacing: 6
+                Action {
+                    text: qsTr("Send clipboard")
+                    visible: !clipboardDialog.copyMode
+                    enabled: deviceCompanion.clipboardEnabled && !linkedClipboard.sending
+                    onClicked: linkedClipboard.sendClipboard()
+                }
+                Action {
+                    text: qsTr("Copy to clipboard")
+                    visible: linkedClipboard.pending
+                    onClicked: linkedClipboard.copyReceived()
+                }
+                Action { text: qsTr("Done"); onClicked: clipboardDialog.close() }
+            }
+        }
+    }
+    Timer {
+        interval: 250
+        repeat: true
+        running: Qt.platform.os === "android" && deviceCompanion.clipboardEnabled
+            && !win.needsProfile && Qt.application.state === Qt.ApplicationActive
+        onTriggered: {
+            const action = linkedClipboard.takeShortcut()
+            if (action === 1) {
+                linkedClipboard.sendClipboard()
+                win.openLinkedClipboard(false)
+            } else if (action === 2) {
+                linkedClipboard.copyReceived()
+                win.openLinkedClipboard(true)
+            }
+        }
+    }
     IncomingShare {
         id: incomingShare
         app: win
         destinations: win.incomingShareTargets
+        clipboardEnabled: deviceCompanion.clipboardEnabled
+        onClipboardChosen: (urls, plain) => {
+            if (linkedClipboard.sendShared(urls, plain)) {
+                incomingShare.close()
+                win.openLinkedClipboard(false)
+            } else incomingShare.problem = linkedClipboard.status
+        }
         onDestinationChosen: (target, urls, plain) => win.stageIncomingShare(target, urls, plain)
     }
     Timer {
@@ -3932,6 +4114,11 @@ ApplicationWindow {
     AttachmentBatchReview {
         id: directBatchReview
         app: win
+        onFilesChanged: draft => {
+            if (draft.owner !== win.conversationKey || !win.ownsDirectAttachment) return
+            if (draft.files.length) win.fileBatch = draft.files
+            else win.clearAttachment()
+        }
         onConfirmed: draft => {
             if (draft.owner === win.conversationKey && !win.roomWorkspaceVisible) win.sendAttachment()
         }

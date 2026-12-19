@@ -1,3 +1,4 @@
+#include <QSettings>
 #include "trusteddeviceaccess.h"
 #include "localpairing.h"
 #include "peerhub.h"
@@ -96,7 +97,7 @@ void LocalPairing::acceptNearby(const QString &id, QSslSocket *socket, const QJs
     const auto route = routes_.value(id);
     if (phase_ != Phase::Ready || socket_ || route.type != "pc"
             || route.pin != NearlineSecurity::fingerprint(socket->peerCertificate())
-            || pairs_.contains(id) || !verifiedPeer(route.pin).isEmpty()) return;
+            || pairs_.contains(id) || !rememberedPeer(route.pin).isEmpty()) return;
     peerId_ = id;
     attach(socket, true);
     encrypted();
@@ -136,11 +137,17 @@ void LocalPairing::setRoutes(const QVariantList &routes) {
     if (previous != candidates()) emit candidatesChanged();
 }
 
-QString LocalPairing::verifiedPeer(const QByteArray &pin) const {
+QString LocalPairing::rememberedPeer(const QByteArray &pin) const {
     if (pin.size() != 32) return {};
     for (auto it = pairs_.cbegin(); it != pairs_.cend(); ++it)
         if (!it->pending && it->pin == pin) return it.key();
     return {};
+}
+
+QString LocalPairing::verifiedPeer(const QByteArray &pin) const {
+    const auto id = rememberedPeer(pin);
+    const auto it = pairs_.constFind(id);
+    return it != pairs_.cend() && !it->disabled ? id : QString{};
 }
 
 QString LocalPairing::label(const QString &name, const QString &type, const QString &suffix) {
@@ -159,7 +166,7 @@ QString LocalPairing::freeSuffix(const QString &id, const QHash<QString, Pair> &
     return {};
 }
 
-QVariantList LocalPairing::devices() const {
+QVariantList LocalPairing::knownDevices() const {
     QVariantList rows;
     auto ids = pairs_.keys();
     ids.sort();
@@ -168,9 +175,64 @@ QVariantList LocalPairing::devices() const {
         if (pair.pending) continue;
         rows.push_back(QVariantMap{{"device_id", id}, {"device_name", pair.name},
             {"device_type", pair.type}, {"fingerprint", pair.pin}, {"device_suffix", pair.suffix},
-            {"device_label", label(pair.name, pair.type, pair.suffix)}});
+            {"device_nickname", pair.nickname}, {"device_disabled", pair.disabled},
+            {"device_label", label(pair.nickname.isEmpty() ? pair.name : pair.nickname, pair.type, pair.suffix)}});
     }
     return rows;
+}
+
+QVariantList LocalPairing::devices() const {
+    auto rows = knownDevices();
+    rows.removeIf([](const QVariant &entry) {
+        return entry.toMap().value("device_disabled").toBool();
+    });
+    return rows;
+}
+
+bool LocalPairing::setPairingNickname(const QString &name) {
+    const auto value = name.trimmed();
+    if (selfType_ != "pc" || phase_ != Phase::Enter || value.size() > 60) return false;
+    pairingNickname_ = value;
+    return true;
+}
+
+bool LocalPairing::setDeviceNickname(const QString &id, const QString &name) {
+    const auto value = name.trimmed();
+    const auto it = pairs_.constFind(id);
+    if (selfType_ != "pc" || it == pairs_.cend() || it->pending || value.size() > 60) return false;
+    if (it->nickname == value) return true;
+    auto next = pairs_;
+    next[id].nickname = value;
+    if (!persist(next)) return false;
+    pairs_ = next;
+    emit changed();
+    return true;
+}
+
+bool LocalPairing::setDeviceDisabled(const QString &id, bool disabled) {
+    const auto it = pairs_.constFind(id);
+    if (selfType_ != "pc" || it == pairs_.cend() || it->pending) return false;
+    if (it->disabled == disabled) return true;
+    auto next = pairs_;
+    next[id].disabled = disabled;
+    if (!persist(next)) return false;
+    pairs_ = next;
+    emit changed();
+    return true;
+}
+
+int LocalPairing::pairingTemplate() const {
+    bool valid = false;
+    const auto value = QSettings().value(QStringLiteral("linkedDevices/pairingTemplate"), 0).toUInt(&valid);
+    return valid && !(value & ~NearlineDeviceAccess::Permissions) ? int(value) : 0;
+}
+
+bool LocalPairing::savePairingTemplate(int permissions) {
+    if (permissions < 0 || (quint32(permissions) & ~NearlineDeviceAccess::Permissions)) return false;
+    QSettings settings;
+    settings.setValue(QStringLiteral("linkedDevices/pairingTemplate"), permissions);
+    settings.sync();
+    return settings.status() == QSettings::NoError;
 }
 
 QVariantList LocalPairing::candidates() const {
@@ -180,7 +242,7 @@ QVariantList LocalPairing::candidates() const {
     ids.sort();
     for (const auto &id : ids) {
         const auto &route = routes_[id];
-        if (route.type != "phone" || !route.port || pairs_.contains(id) || !verifiedPeer(route.pin).isEmpty()) continue;
+        if (route.type != "phone" || !route.port || pairs_.contains(id) || !rememberedPeer(route.pin).isEmpty()) continue;
         rows.push_back(QVariantMap{{"id", id}, {"name", route.name}, {"device_type", route.type},
                                    {"online", true}, {"address", route.address}});
     }
@@ -203,7 +265,7 @@ bool LocalPairing::enablePhonePairing() {
 bool LocalPairing::begin(const QString &id) {
     if (phase_ != Phase::Idle || selfType_ != "pc" || selfId_.isEmpty() || selfName_.isEmpty()) return false;
     const auto route = routes_.value(id);
-    if (pairs_.size() >= pairLimit || pairs_.contains(id) || !verifiedPeer(route.pin).isEmpty()
+    if (pairs_.size() >= pairLimit || pairs_.contains(id) || !rememberedPeer(route.pin).isEmpty()
             || route.type != "phone" || !route.port) {
         clear(error(1102, tr("On the phone, open My Devices and turn on pairing mode.")));
         return false;
@@ -281,7 +343,7 @@ bool LocalPairing::matchIncoming(const QString &id, const QString &name) const {
     return validId(id) && id == peerId_ && id != selfId_ && !name.trimmed().isEmpty() && name.size() <= 100
         && route.type == "pc" && route.pin == peerPin_ && socket_
         && !pairs_.contains(id)
-        && verifiedPeer(peerPin_).isEmpty() && pairs_.size() < pairLimit;
+        && rememberedPeer(peerPin_).isEmpty() && pairs_.size() < pairLimit;
 }
 
 QByteArray LocalPairing::commitment(const QByteArray &nonce, bool pc) const {
@@ -456,7 +518,7 @@ void LocalPairing::clear(const QString &message, bool paired, bool graceful) {
     message_ = resultMessage;
     visibleCode_.clear();
     expectedCode_.clear();
-    peerName_.clear(); peerId_.clear(); peerPin_.clear(); ownPin_.clear();
+    peerName_.clear(); peerId_.clear(); pairingNickname_.clear(); peerPin_.clear(); ownPin_.clear();
     nonce_.clear(); peerNonce_.clear(); peerCommit_.clear(); buffer_.clear();
     attempts_ = 0;
     watchdog_.stop();
@@ -466,9 +528,9 @@ void LocalPairing::clear(const QString &message, bool paired, bool graceful) {
 
 bool LocalPairing::remember() {
     if (pendingPermissions_ < 0 || !validId(peerId_) || peerId_ == selfId_ || peerPin_.size() != 32
-            || pairs_.contains(peerId_) || !verifiedPeer(peerPin_).isEmpty() || pairs_.size() >= pairLimit) return false;
+            || pairs_.contains(peerId_) || !rememberedPeer(peerPin_).isEmpty() || pairs_.size() >= pairLimit) return false;
     auto next = pairs_;
-    next.insert(peerId_, {peerName_, incoming_ ? QStringLiteral("pc") : QStringLiteral("phone"), peerPin_, freeSuffix(peerId_, pairs_), pendingPermissions_, true, randomNonce()});
+    next.insert(peerId_, {peerName_, incoming_ ? QStringLiteral("pc") : QStringLiteral("phone"), peerPin_, freeSuffix(peerId_, pairs_), pendingPermissions_, true, randomNonce(), incoming_ ? QString{} : pairingNickname_, false});
     if (!persist(next)) return false;
     pairs_ = next;
     savedDuringHandshake_ = true;
@@ -512,7 +574,8 @@ bool LocalPairing::persist(const QHash<QString, Pair> &rows) const {
     QJsonArray list;
     for (auto it = rows.cbegin(); it != rows.cend(); ++it)
         list.append(QJsonObject{{"id", it.key()}, {"name", it->name}, {"type", it->type},
-                                 {"pin", QString::fromLatin1(it->pin.toHex())}, {"suffix", it->suffix}, {"permissions", it->permissions}, {"pending", it->pending}, {"scope", QString::fromLatin1(it->scope.toHex())}});
+                                 {"pin", QString::fromLatin1(it->pin.toHex())}, {"suffix", it->suffix}, {"permissions", it->permissions}, {"pending", it->pending}, {"scope", QString::fromLatin1(it->scope.toHex())},
+                                 {"nickname", it->nickname}, {"disabled", it->disabled}});
     const auto bytes = QJsonDocument(QJsonObject{{"self", selfId_}, {"pin", QString::fromLatin1(pin.toHex())},
                                                    {"devices", list}}).toJson(QJsonDocument::Compact);
     QSaveFile file(path);
@@ -535,7 +598,7 @@ void LocalPairing::load() {
         const auto type = normalizedType(o.value("type").toString());
         const auto peerPin = decode32(o.value("pin"));
         if (!validId(id) || id == selfId_ || name.isEmpty() || name.size() > 100 || type.isEmpty()
-                || peerPin.isEmpty() || peerPin == pin || pairs_.contains(id) || !verifiedPeer(peerPin).isEmpty()) continue;
+                || peerPin.isEmpty() || peerPin == pin || pairs_.contains(id) || !rememberedPeer(peerPin).isEmpty()) continue;
         auto suffix = o.value("suffix").toString();
         static const QRegularExpression digits(QStringLiteral("^[0-9]{4}$"));
         bool duplicate = false;
@@ -549,7 +612,9 @@ void LocalPairing::load() {
         // rather than falling back to an older permission namespace.
         if (!scopeField.isUndefined() && (!scopeField.isString()
                 || (scope.isEmpty() && !scopeField.toString().isEmpty()))) continue;
-        pairs_.insert(id, {name, type, peerPin, suffix, permissions, false, scope});
+        const auto nickname = o.value("nickname").toString().trimmed();
+        pairs_.insert(id, {name, type, peerPin, suffix, permissions, false, scope,
+                           nickname.size() <= 60 ? nickname : QString{}, o.value("disabled").toBool()});
         if (pairs_.size() >= pairLimit) break;
     }
 }

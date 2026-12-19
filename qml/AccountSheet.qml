@@ -434,7 +434,7 @@ Popup {
             }
             model: (sheet.account.contactDetails || {}).devices || []
             spacing: 6
-            ScrollBar.vertical: ScrollBar {}
+            ScrollBar.vertical: ScrollBar { LayoutMirroring.enabled: false; anchors.right: parent.right }
             delegate: Column {
                 id: offeredDevice
                 required property var modelData
@@ -1203,7 +1203,7 @@ Popup {
                     clip: true
                     spacing: 2
                     model: sheet.sortedContacts
-                    ScrollBar.vertical: ScrollBar {}
+                    ScrollBar.vertical: ScrollBar { LayoutMirroring.enabled: false; anchors.right: parent.right }
                     delegate: Action {
                         id: contactRow
                         required property var modelData
@@ -1336,7 +1336,7 @@ Popup {
                     boundsBehavior: Flickable.StopAtBounds
                     opacity: linkedHistoryScroll.canShowTimeline ? 1 : 0
                     model: linkedHistoryScroll.historyModel
-                    ScrollBar.vertical: ScrollBar {}
+                    ScrollBar.vertical: ScrollBar { LayoutMirroring.enabled: false; anchors.right: parent.right }
                     delegate: Item {
                         id: message
                         required property var messageRowData

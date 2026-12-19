@@ -77,6 +77,12 @@ int main(int argc, char **argv)
         wait(30);
         return true;
     };
+    auto *pcTab = item("linkedDeviceTab_fixture-pc");
+    auto *phoneTab = item("linkedDeviceTab_fixture-phone");
+    CHECK(item("deviceConnectionsTabs") && pcTab && phoneTab);
+    CHECK(tap(phoneTab) && page->property("selectedId").toString() == "fixture-phone");
+    CHECK(item("deviceDisconnectedBanner") && tap(pcTab)
+          && page->property("selectedId").toString() == "fixture-pc");
     window->resize(320, 570);
     wait(80);
     auto *viewTool = item("deviceTool_view");
@@ -84,6 +90,8 @@ int main(int argc, char **argv)
     CHECK(page->property("toolId").toString() == "view" && !clipboard->isVisible());
     CHECK(window->property("actions").toInt() == 1
           && window->property("target").toString() == "fixture-pc" && window->property("stage").toString() == "connecting");
+    CHECK(tap(back) && item("deviceToolsGrid") && window->property("stage").toString() == "connecting");
+    CHECK(tap(item("resumeBackgroundDeviceTool")) && item("stopDeviceSession"));
     auto *stop = item("stopDeviceSession");
     CHECK(tap(stop) && window->property("stage").toString() == "idle");
     CHECK(page->property("toolId").toString().isEmpty() && page->isVisible());
@@ -169,5 +177,21 @@ int main(int argc, char **argv)
     CHECK(tap(item("stopDeviceSession")) && window->property("playbackStage") == "audioListening");
     CHECK(tap(item("stopMedia_playback")) && window->property("microphoneStage") == "systemMicReceiving");
     CHECK(tap(back) && !page->isVisible() && window->property("microphoneStage") == "systemMicReceiving");
+    window->setProperty("microphoneStage", "idle");
+    window->setProperty("deviceRows", QVariantList{QVariantMap{{"device_id", "fixture-pc"},
+        {"device_name", "Studio PC"}, {"device_type", "pc"}, {"localSessionAvailable", true}}});
+    page->setProperty("platformName", "android");
+    CHECK(QMetaObject::invokeMethod(window, "openFromSettings") && page->isVisible());
+    wait(120);
+    CHECK(!item("deviceTool_audio"));
+    CHECK(tap(item("deviceTool_phonePcAudio")) && item("phoneAsPcSpeakerMic"));
+    CHECK(tap(item("enablePhoneSpeakerAndMic")));
+    CHECK(window->property("playbackStage") == "audioListening"
+          && window->property("microphoneStage") == "systemMicSending");
+    CHECK(tap(item("phonePcSpeakerSwitch")));
+    CHECK(window->property("playbackStage") == "idle"
+          && window->property("microphoneStage") == "systemMicSending");
+    CHECK(tap(item("phonePcSpeakerSwitch")) && tap(item("stopPhoneSpeakerAndMic")));
+    CHECK(window->property("playbackStage") == "idle" && window->property("microphoneStage") == "idle");
     return 0;
 }

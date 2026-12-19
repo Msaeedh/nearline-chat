@@ -59,6 +59,7 @@ constexpr auto activity = "com/saeed/nearlinechat/NearlineActivity";
 constexpr auto lockAdmin = "com/saeed/nearlinechat/NearlineLockAdmin";
 constexpr auto input = "com/saeed/nearlinechat/NearlineApprovedInput";
 constexpr auto playback = "com/saeed/nearlinechat/NearlinePlaybackCapture";
+constexpr auto callMicrophone = "com/saeed/nearlinechat/NearlineCallMicrophone";
 constexpr auto storageApi = "com/saeed/nearlinechat/NearlineLinkedStorage";
 constexpr auto projection = "com/saeed/nearlinechat/NearlineProjection";
 #endif
@@ -140,10 +141,10 @@ QString sessionFailureText(SessionFailure failure, bool receiving = false, quint
     case SessionFailure::DisplaySelectionRequired: text = DeviceCompanion::tr("Choose an extended display in the PC’s saved access settings first."); break;
     case SessionFailure::SystemMicOutputRequired: text = DeviceCompanion::tr("Choose a verified VB-CABLE playback output on the PC in this phone’s Device Connections permissions."); break;
     case SessionFailure::WindowsPlaybackNeedsUnlockedPc: text = DeviceCompanion::tr("Unlock the Windows PC, then try Playback Audio again."); break;
-    case SessionFailure::WindowsPlaybackNoOutput: text = DeviceCompanion::tr("Windows has no usable default output. In Windows Settings → System → Sound → Output, select an output (speakers, headphones, or a virtual audio cable) and try again."); break;
+    case SessionFailure::WindowsPlaybackNoOutput: text = DeviceCompanion::tr("Windows has no usable playback output for this session. Choose an active output in the paired device’s access settings or in Windows Sound settings."); break;
     case SessionFailure::WindowsPlaybackCaptureFailed: text = DeviceCompanion::tr("Windows could not capture playback audio. Check that sound plays through the selected Windows output, then try again."); break;
     case SessionFailure::AndroidPlaybackPermission: text = DeviceCompanion::tr("Open Nearline on the phone and retry. On the phone, allow screen casting and microphone access when asked."); break;
-    case SessionFailure::SharedAudioOutputConflict: text = DeviceCompanion::tr("Playback Audio and Phone Microphone cannot use the same Windows output at once. Set the Windows default to a different output to avoid echo."); break;
+    case SessionFailure::SharedAudioOutputConflict: text = DeviceCompanion::tr("Playback Audio and Phone Microphone cannot use the same Windows output at once. On the PC, pick a separate Windows playback output in this phone’s access settings, then route the call’s speaker to that output."); break;
     case SessionFailure::PairingRemoved: text = DeviceCompanion::tr("The connection ended because the pairing is no longer valid."); break;
     }
     return withCode(static_cast<DiagnosticCode>(int(failure)), text);
@@ -160,6 +161,9 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, Lane lane, 
         playbackLane_.reset(new DeviceCompanion(store, mesh, Lane::Playback, this));
         microphoneLane_.reset(new DeviceCompanion(store, mesh, Lane::Microphone, this));
         wire_.setAudioLanes(&playbackLane_->wire_, &microphoneLane_->wire_);
+        storageLane_.reset(new DeviceCompanion(store, mesh, Lane::Storage, this));
+        wire_.setStorageLane(&storageLane_->wire_);
+        connect(storageLane_.get(), &DeviceCompanion::changed, this, &DeviceCompanion::changed);
         connect(playbackLane_.get(), &DeviceCompanion::changed, this, &DeviceCompanion::changed);
         connect(microphoneLane_.get(), &DeviceCompanion::changed, this, &DeviceCompanion::changed);
         wire_.setLockStateProvider([] { return localLockState(); });
@@ -170,6 +174,8 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, Lane lane, 
             lockProbeId_.clear();
             lockProbeRoute_.clear();
         });
+    }
+    if (lane_ == Lane::Storage) {
         storageWorker_ = new QObject;
         storageWorker_->moveToThread(&storageThread_);
         connect(&storageThread_, &QThread::finished, storageWorker_, &QObject::deleteLater);
@@ -177,38 +183,14 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, Lane lane, 
         storageThread_.start();
         connect(&wire_, &DeviceSessionWire::storageRequestReceived, this, &DeviceCompanion::serveStorage);
         connect(&wire_, &DeviceSessionWire::storageReplyReceived, this, &DeviceCompanion::receiveStorage);
-#ifdef Q_OS_WIN
-        clipboardEnabled_ = QSettings().value(QStringLiteral("linkedDevices/syncClipboardText"), true).toBool();
-#endif
-        connect(QGuiApplication::clipboard(), &QClipboard::dataChanged, this, [this] {
-            if (!applyingClipboard_) (void)sendClipboard(false);
-        });
-        connect(&wire_, &DeviceSessionWire::clipboardTextReceived, this, [this](const QString &text) {
-            if (!clipboardActive() || localLockState() != LockState::Unlocked) return;
-            // Only the latest inbound value is retained in memory until Android
-            // regains focus. It is never kept across a session or written to disk.
-            pendingClipboardText_ = text;
-            clipboardPending_ = true;
-            flushClipboard();
-        });
-#ifdef Q_OS_ANDROID
-        // Android permits clipboard reads only while this Activity has input
-        // focus. Recheck on return from another app even if Qt did not emit
-        // QClipboard::dataChanged for the copy made while we were away.
-        const auto refreshFocusedClipboard = [this] {
-            if (!clipboardActive()) return;
-            QTimer::singleShot(100, this, [this] {
-                if (!clipboardForeground()) return;
-                flushClipboard();
-                (void)sendClipboard(false);
-            });
-        };
-        connect(qGuiApp, &QGuiApplication::focusWindowChanged, this, refreshFocusedClipboard);
-        connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, refreshFocusedClipboard);
-#endif
-    } // Only the tools lane owns storage, lock probes and clipboard.
+    }
+    if (lane_ == Lane::Tools) {
+        // Clipboards are sent explicitly via the separate LinkedClipboard lane.
+        clipboardEnabled_ = QSettings().value(QStringLiteral("linkedDevices/syncClipboardText"), false).toBool();
+    }
     tick_.setInterval(160);
     audioTimer_.setInterval(15);
+    audioTimer_.setTimerType(Qt::PreciseTimer);
     connect(&audioTimer_, &QTimer::timeout, this, &DeviceCompanion::audioTick);
     connect(&wire_, &DeviceSessionWire::playbackReceived, this, &DeviceCompanion::playAudio);
     connect(&wire_, &DeviceSessionWire::systemMicReceived, this, &DeviceCompanion::playSystemMic);
@@ -291,13 +273,12 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, Lane lane, 
         // owner grant is the approval. OS prompts are still started normally.
         state_ = QStringLiteral("offer");
         if (caps == Policy::Clipboard) {
-            if (!clipboardEnabled_ || !wire_.approveLocally(Policy::Clipboard))
-                wire_.refuse(SessionFailure::PermissionDisabled);
+            wire_.refuse(SessionFailure::PermissionDisabled);
         } else if (caps == Policy::SystemMic) {
             auto *tools = qobject_cast<DeviceCompanion *>(this->parent());
             const auto selected = accessSystemMicOutput(id);
             if (tools && tools->playbackLane_ && !selected.isEmpty()
-                    && tools->playbackLane_->audioCapture_.endpointId().compare(selected, Qt::CaseInsensitive) == 0) {
+                    && NearlineSystemMic::samePlaybackPath(tools->playbackLane_->audioCapture_.endpointId(), selected)) {
                 wire_.refuse(SessionFailure::SharedAudioOutputConflict);
                 return;
             }
@@ -323,22 +304,6 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, Lane lane, 
     });
     connect(&wire_, &DeviceSessionWire::sessionStarted, this, [this](quint32 caps, bool producing) {
         granted_ = caps;
-        lastClipboardText_.clear();
-        clipboardStatus_.clear();
-#ifdef Q_OS_ANDROID
-        // Do not export the previous clipboard just because the user started
-        // a session. The explicit Send action can still send that value.
-        if (clipboardActive() && clipboardForeground() &&
-                QJniObject::callStaticMethod<jboolean>(activity, "clipboardTextEligible", "()Z")) {
-            const auto *mime = QGuiApplication::clipboard()->mimeData();
-            if (mime && !mime->hasUrls() && mime->hasText() && mime->text().size() <= 8192)
-                lastClipboardText_ = mime->text();
-        }
-#endif
-        if (caps == Policy::Clipboard) {
-            setState("clipboardSync", tr("Text clipboard is linked. Send copied text, or copy new text while Nearline can access the clipboard."));
-            return;
-        }
         if (caps == Policy::Storage) {
             storageAge_.start();
             setState(producing ? "storageSharing" : "storageBrowsing",
@@ -351,6 +316,7 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, Lane lane, 
             return;
         }
         if (caps == Policy::Audio) {
+            audioTimer_.setInterval(producing ? 15 : 10);
             if (producing) audioTimer_.start();
             setState(producing ? "audioSharing" : "audioListening",
                      producing ? tr("Playback audio is shared. Stop ends the session.") : tr("Listening to playback audio. No screen or remote input."));
@@ -436,10 +402,12 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, Lane lane, 
         setState("idle", result);
     });
     connect(&wire_, &DeviceSessionWire::sessionStopped, this, [this] {
-        if (lane_ == Lane::Tools) resetStorage();
+        if (lane_ == Lane::Storage) resetStorage();
         audioTimer_.stop();
         resetSystemMic();
         audioCapture_.stop();
+        playbackJitter_.reset();
+        playbackClock_.invalidate();
         audioOutput_ = nullptr;
         audioSink_.reset();
 #ifdef Q_OS_ANDROID
@@ -464,10 +432,6 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, Lane lane, 
         incomingTrustedPermissions_ = 0;
         incomingTrustedSession_ = false;
         requestedDevice_.clear();
-        lastClipboardText_.clear();
-        pendingClipboardText_.clear();
-        clipboardStatus_.clear();
-        clipboardPending_ = false;
         imageUrl_.clear();
         emit frameChanged();
         setState("idle", !lockMessage.isEmpty() ? lockMessage
@@ -504,7 +468,7 @@ bool DeviceCompanion::supported() const {
 QVariantList DeviceCompanion::devices() const {
     QVariantList result;
     const auto routes = peerHub_->deviceSessionRoutes();
-    for (const auto &entry : pairing_->devices()) {
+    for (const auto &entry : pairing_->knownDevices()) {
         auto row = entry.toMap();
         const auto id = row.value("device_id").toString();
         if (id.isEmpty()) continue;
@@ -518,7 +482,9 @@ QVariantList DeviceCompanion::devices() const {
         const bool onLan = !route.isEmpty();
         const auto lockState = remoteLockState(id, route);
         row["localSessionAvailable"] = onLan;
-        if (!onLan) {
+        if (row.value("device_disabled").toBool()) {
+            row["localSessionHint"] = tr("This linked device is temporarily disabled.");
+        } else if (!onLan) {
             using Route = PeerHub::NearbySessionFailure;
             const auto routeFailure = peerHub_->deviceSessionAvailability(id, row.value("fingerprint").toByteArray());
             const auto failure = routeFailure == Route::NotSupported ? SessionFailure::UpdateBoth
@@ -549,95 +515,20 @@ bool DeviceCompanion::enableIncoming() {
     wantsListener_ = true;
     if (playbackLane_) playbackLane_->wantsListener_ = true;
     if (microphoneLane_) microphoneLane_->wantsListener_ = true;
+    if (storageLane_) storageLane_->wantsListener_ = true;
     tick_.start();
     return true;
 }
 
 void DeviceCompanion::setClipboardEnabled(bool value) {
     if (clipboardEnabled_ == value) return;
-    if (!value && (granted_ & Policy::Clipboard)) stop();
     clipboardEnabled_ = value;
     QSettings().setValue(QStringLiteral("linkedDevices/syncClipboardText"), value);
     emit changed();
 }
 
-bool DeviceCompanion::clipboardForeground() const {
-#ifdef Q_OS_ANDROID
-    return QGuiApplication::applicationState() == Qt::ApplicationActive
-        && QJniObject::callStaticMethod<jboolean>(activity, "clipboardWindowFocused", "()Z");
-#else
-    return true;
-#endif
-}
-
-bool DeviceCompanion::sendCopiedText() { return sendClipboard(true); }
-
-bool DeviceCompanion::sendClipboard(bool explicitRequest) {
-    if (!clipboardActive() || !clipboardForeground() || localLockState() != LockState::Unlocked) return false;
-    const auto report = [this](const QString &message) {
-        if (clipboardStatus_ != message) { clipboardStatus_ = message; emit changed(); }
-    };
-#ifdef Q_OS_ANDROID
-    if (!QJniObject::callStaticMethod<jboolean>(activity, "clipboardTextEligible", "()Z")) {
-        if (explicitRequest) report(tr("Copy plain, non-sensitive text first."));
-        return false;
-    }
-#endif
-    const auto *mime = QGuiApplication::clipboard()->mimeData();
-    if (!mime || mime->hasUrls() || !mime->hasText() || mime->text().isEmpty()) {
-        if (explicitRequest) report(tr("Copy plain text first. Files and images are not synced."));
-        return false;
-    }
-    const auto text = mime->text();
-    if (!explicitRequest && text == lastClipboardText_) return false;
-    if (text.toUtf8().size() > 8192) {
-        report(tr("That clipboard text is too long. Copy a shorter selection."));
-        return false;
-    }
-    if (!wire_.sendClipboardText(text)) {
-        if (explicitRequest) report(tr("Could not send clipboard text. Reconnect and try again."));
-        return false;
-    }
-    lastClipboardText_ = text;
-    report(tr("Clipboard text sent."));
-    return true;
-}
-
-void DeviceCompanion::flushClipboard() {
-    if (!clipboardPending_ || !clipboardActive() || !clipboardForeground()
-            || localLockState() != LockState::Unlocked) return;
-    auto text = std::exchange(pendingClipboardText_, QString{});
-    clipboardPending_ = false;
-    lastClipboardText_ = text;
-    applyingClipboard_ = true;
-    QGuiApplication::clipboard()->setText(text);
-    applyingClipboard_ = false;
-    clipboardStatus_ = tr("Received text is on your clipboard. Paste it where you need it.");
-    emit changed();
-}
-
-bool DeviceCompanion::startClipboard(const QString &id) {
-#ifdef Q_OS_ANDROID
-    if (!clipboardForeground()) return false;
-    for (const auto &device : pairing_->devices()) {
-        const auto row = device.toMap();
-        if (row.value("device_id").toString() == id && row.value("device_type") == "pc")
-            return startSession(id, Policy::Clipboard);
-    }
-#else
-    Q_UNUSED(id)
-#endif
-    return false;
-}
-
 bool DeviceCompanion::startViewing(const QString &id, bool control) {
     quint32 caps = Policy::Screen | (control ? quint32(Policy::Control) : 0);
-    if (control && clipboardEnabled_) {
-        for (const auto &device : pairing_->devices()) {
-            const auto row = device.toMap();
-            if (row.value("device_id").toString() == id && row.value("device_type") == "pc") caps |= Policy::Clipboard;
-        }
-    }
     return startSession(id, caps);
 }
 
@@ -665,13 +556,38 @@ void DeviceCompanion::approveExtendedDisplay(const QString &token) {
 }
 
 QString DeviceCompanion::accessKey(const QString &id) const {
-    for (const auto &entry : pairing_->devices()) {
+    for (const auto &entry : pairing_->knownDevices()) {
         const auto row = entry.toMap();
         const auto pin = row.value("fingerprint").toByteArray();
-        if (row.value("device_id").toString() == id && pairing_->verifiedPeer(pin) == id)
+        if (row.value("device_id").toString() == id && pairing_->rememberedPeer(pin) == id)
             return NearlineDeviceAccess::key(NearlineSecurity::deviceFingerprint(), pin, id, pairing_->pairingScope(id));
     }
     return {};
+}
+
+int DeviceCompanion::pairingCapabilityMask() const {
+    // Features needing a picked Windows endpoint/display are not pre-granted.
+    // They can be enabled in the paired device settings after configuration.
+#ifdef Q_OS_WIN
+    if (!Win::supported()) return 0;
+    quint32 grants = Policy::Screen | Policy::Control | Policy::Clipboard | Policy::Lock
+        | Policy::Storage | Policy::Pointer | Policy::Shutdown | NearlineDeviceAccess::ControlPresentation;
+    if (!QMediaDevices::audioOutputs().isEmpty()) grants |= Policy::Audio;
+    return int(grants);
+#elif defined(Q_OS_ANDROID)
+    quint32 grants = Policy::Screen | Policy::Clipboard;
+    const auto context = QNativeInterface::QAndroidApplication::context();
+    if (QJniObject::callStaticMethod<jboolean>(input, "controlEnabled", "()Z")) grants |= Policy::Control;
+    if (context.isValid() && QJniObject::callStaticMethod<jboolean>(lockAdmin, "allowed",
+            "(Landroid/content/Context;)Z", context.object<jobject>())) grants |= Policy::Lock;
+    if (QJniObject::callStaticMethod<jboolean>(storageApi, "systemAllowed", "()Z"))
+        grants |= Policy::Storage | NearlineDeviceAccess::KeepStorageOnDarkDisplay;
+    if (QJniObject::getStaticField<jint>("android/os/Build$VERSION", "SDK_INT") >= 29)
+        grants |= Policy::Audio;
+    return int(grants);
+#else
+    return 0;
+#endif
 }
 
 int DeviceCompanion::accessPermissions(const QString &id) const {
@@ -684,7 +600,7 @@ int DeviceCompanion::accessPermissions(const QString &id) const {
 
 void DeviceCompanion::refreshTrustedAccess() {
     QSet<QString> active;
-    for (const auto &entry : pairing_->devices()) {
+    for (const auto &entry : pairing_->knownDevices()) {
         const auto key = accessKey(entry.toMap().value("device_id").toString());
         if (!key.isEmpty()) active.insert(key);
     }
@@ -693,9 +609,13 @@ void DeviceCompanion::refreshTrustedAccess() {
         settings.remove(key);
         settings.remove(key + "-display");
         settings.remove(key + "-system-mic");
+        settings.remove(key + "-playback-output");
     }
     trustedAccessKeys_ = active;
-    if (incomingTrustedSession_ && accessKey(requestedDevice_).isEmpty()) stop();
+    const auto activeDevices = pairing_->devices();
+    if (incomingTrustedSession_ && !std::any_of(activeDevices.cbegin(), activeDevices.cend(), [this](const QVariant &entry) {
+            return entry.toMap().value("device_id").toString() == requestedDevice_;
+        })) stop();
     emit changed();
 }
 
@@ -709,7 +629,7 @@ bool DeviceCompanion::setAccessPermissions(const QString &id, int permissions) {
     if (settings.status() != QSettings::NoError) return false;
     if (incomingTrustedSession_ && requestedDevice_ == id &&
             (incomingTrustedPermissions_ & ~(quint32(permissions) | NearlineDeviceAccess::ControlPresentation))) stop();
-    for (auto *lane : {playbackLane_.get(), microphoneLane_.get()}) {
+    for (auto *lane : {playbackLane_.get(), microphoneLane_.get(), storageLane_.get()}) {
         if (lane && lane->incomingTrustedSession_ && lane->requestedDevice_ == id
                 && !NearlineDeviceAccess::allowed(permissions, lane->requested_)) lane->stop();
     }
@@ -922,7 +842,7 @@ bool DeviceCompanion::startTouchpad(const QString &id) {
     for (const auto &entry : pairing_->devices()) {
         const auto row = entry.toMap();
         if (row.value("device_id").toString() == id && row.value("device_type") == "pc")
-            return startSession(id, Policy::Pointer | (clipboardEnabled_ ? quint32(Policy::Clipboard) : 0));
+            return startSession(id, Policy::Pointer);
     }
 #endif
     return false;
@@ -993,7 +913,7 @@ void DeviceCompanion::approve(bool control) {
         }
         QString error;
         Nearline::WindowsPlaybackCapture::StartFailure failure;
-        if (!audioCapture_.start(true, &error, &failure)) {
+        if (!audioCapture_.start(true, &error, &failure, accessPlaybackOutput(requestedDevice_))) {
             qWarning().noquote() << "Windows playback capture:" << error;
             wire_.refuse(failure == Nearline::WindowsPlaybackCapture::StartFailure::NoOutput
                          ? SessionFailure::WindowsPlaybackNoOutput : SessionFailure::WindowsPlaybackCaptureFailed);
@@ -1001,7 +921,7 @@ void DeviceCompanion::approve(bool control) {
         }
         auto *tools = qobject_cast<DeviceCompanion *>(this->parent());
         if (tools && tools->microphoneLane_ && !tools->microphoneLane_->systemMicEndpoint_.isEmpty()
-                && audioCapture_.endpointId().compare(QString::fromUtf8(tools->microphoneLane_->systemMicEndpoint_), Qt::CaseInsensitive) == 0) {
+                && NearlineSystemMic::samePlaybackPath(audioCapture_.endpointId(), QString::fromUtf8(tools->microphoneLane_->systemMicEndpoint_))) {
             audioCapture_.stop();
             wire_.refuse(SessionFailure::SharedAudioOutputConflict);
             return;
@@ -1034,9 +954,8 @@ void DeviceCompanion::approve(bool control) {
         return;
     }
     if (requestedPointer()) {
-        const bool sync = clipboardEnabled_ && requestedClipboard() && (incomingTrustedPermissions_ & Policy::Clipboard);
         if (!control || !windows_.start(false, false, false, true)
-                || !wire_.approveLocally(Policy::Pointer | (sync ? quint32(Policy::Clipboard) : 0)))
+                || !wire_.approveLocally(Policy::Pointer))
             wire_.refuse(SessionFailure::CapabilityUnavailable);
         return;
     }
@@ -1053,11 +972,8 @@ void DeviceCompanion::approve(bool control) {
     setState("androidConsent", tr("Approve the Android screen-sharing prompt to continue."));
 #else
     const auto allowControl = control && (requested_ & Policy::Control);
-    const auto allowClipboard = allowControl && requestedClipboard() && clipboardEnabled_
-        && (incomingTrustedPermissions_ & Policy::Clipboard);
     if (!windows_.start(true, allowControl, false)
-            || !wire_.approveLocally(Policy::Screen | (allowControl ? quint32(Policy::Control) : 0)
-                                     | (allowClipboard ? quint32(Policy::Clipboard) : 0)))
+            || !wire_.approveLocally(Policy::Screen | (allowControl ? quint32(Policy::Control) : 0)))
         wire_.refuse(SessionFailure::CapabilityUnavailable);
 #endif
 }
@@ -1092,6 +1008,7 @@ void DeviceCompanion::disable() {
     wantsListener_ = false;
     if (playbackLane_) playbackLane_->disable();
     if (microphoneLane_) microphoneLane_->disable();
+    if (storageLane_) storageLane_->disable();
     if (state_ == "systemMicPermission") stop();
     lockProbeWire_.stop();
     lockRecords_.clear();
@@ -1117,8 +1034,6 @@ void DeviceCompanion::tick() {
         emit changed();
     }
     if (!peerHub_->active() && state_ != "idle") { stop(); return; }
-    if (clipboardActive() && localLockState() != LockState::Unlocked) { stop(); return; }
-    if (clipboardPending_) flushClipboard();
 #ifdef Q_OS_ANDROID
     if (state_ == "systemMicPermission" && systemMicPermissionGranted_
             && QGuiApplication::applicationState() == Qt::ApplicationActive) {
@@ -1263,6 +1178,7 @@ void DeviceCompanion::tick() {
 
 void DeviceCompanion::audioTick() {
     if (granted_ == Policy::SystemMic) { tickSystemMic(); return; }
+    if (state_ == "audioListening" && granted_ == Policy::Audio) { drainPlayback(); return; }
     if (state_ != "audioSharing" || granted_ != Policy::Audio) { stop(); return; }
 #ifdef Q_OS_ANDROID
     if (QJniObject::callStaticMethod<jint>(playback, "state", "(J)I", jlong(audioSession_)) != 2) { stop(); return; }
@@ -1303,13 +1219,34 @@ void DeviceCompanion::playAudio(const QByteArray &pcm, int rate, int channels) {
             return;
         }
         audioSink_ = std::make_unique<QAudioSink>(output, format);
-        audioSink_->setBufferSize(rate * channels * 2 / 8);
+        playbackJitter_.reset(rate, channels);
+        playbackClock_.start();
+        audioSink_->setBufferSize(playbackJitter_.bytesForMs(75));
         audioOutput_ = audioSink_->start();
     }
     if (!audioOutput_ || audioSink_->format().sampleRate() != rate || audioSink_->format().channelCount() != channels) {
         stop(); return;
     }
-    if (audioSink_->bytesFree() >= pcm.size()) (void)audioOutput_->write(pcm);
+    if (playbackJitter_.append(pcm, playbackClock_.elapsed()) && !audioTimer_.isActive())
+        audioTimer_.start();
+}
+
+void DeviceCompanion::drainPlayback() {
+    if (!audioSink_ || !audioOutput_ || (audioSink_->error() != QAudio::NoError
+                                        && audioSink_->error() != QAudio::UnderrunError)) {
+        stop();
+        return;
+    }
+    const auto free = audioSink_->bytesFree();
+    const auto queued = std::max<qsizetype>(0, audioSink_->bufferSize() - free);
+    const auto budget = playbackJitter_.budget(free, queued, audioSink_->state() == QAudio::IdleState,
+                                                playbackClock_.elapsed());
+    if (budget > 0) {
+        const auto written = audioOutput_->write(playbackJitter_.data(), budget);
+        if (written < 0) { stop(); return; }
+        playbackJitter_.consume(written);
+    }
+    if (!playbackJitter_.size()) audioTimer_.stop();
 }
 
 QVariantList DeviceCompanion::systemMicOutputs() const {
@@ -1344,6 +1281,51 @@ bool DeviceCompanion::setAccessSystemMicOutput(const QString &id, const QString 
             && QString::fromUtf8(mic->systemMicEndpoint_) != token) mic->stop();
     emit changed();
     return true;
+}
+
+QVariantList DeviceCompanion::windowsPlaybackOutputs() const {
+    QVariantList result;
+#ifdef Q_OS_WIN
+    for (const auto &out : QMediaDevices::audioOutputs()) {
+        if (!out.id().isEmpty())
+            result.append(QVariantMap{{"label", out.description()}, {"token", QString::fromUtf8(out.id())}});
+    }
+#endif
+    return result;
+}
+
+QString DeviceCompanion::accessPlaybackOutput(const QString &id) const {
+    const auto key = accessKey(id);
+    return key.isEmpty() ? QString() : QSettings().value(key + "-playback-output").toString();
+}
+
+bool DeviceCompanion::setAccessPlaybackOutput(const QString &id, const QString &token) {
+    const auto key = accessKey(id);
+    if (key.isEmpty()) return false;
+    if (accessPlaybackOutput(id) == token) return true;
+    const auto choices = windowsPlaybackOutputs();
+    if (!token.isEmpty() && std::none_of(choices.cbegin(), choices.cend(), [&token](const auto &row) {
+            return row.toMap().value("token").toString() == token;
+        })) return false;
+    QSettings settings;
+    if (token.isEmpty()) settings.remove(key + "-playback-output");
+    else settings.setValue(key + "-playback-output", token);
+    settings.sync();
+    if (settings.status() != QSettings::NoError) return false;
+    auto *lane = playbackLane_ ? playbackLane_.get() : this;
+    if (lane->incomingTrustedSession_ && lane->requestedDevice_ == id) lane->stop();
+    emit changed();
+    return true;
+}
+
+QString DeviceCompanion::playbackPeer() const {
+    return playbackLane_ ? playbackLane_->requestedDevice_ : QString{};
+}
+
+QString DeviceCompanion::microphonePeer() const {
+    if (!microphoneLane_) return {};
+    return microphoneLane_->systemMicPendingPeer_.isEmpty() ? microphoneLane_->requestedDevice_
+                                                              : microphoneLane_->systemMicPendingPeer_;
 }
 
 void DeviceCompanion::openSystemSoundSettings() {
@@ -1412,6 +1394,12 @@ bool DeviceCompanion::startSystemMicCable(const QString &peer) {
 void DeviceCompanion::startSystemMicCapture() {
 #ifdef Q_OS_ANDROID
     if (QGuiApplication::applicationState() == Qt::ApplicationActive && localLockState() == LockState::Unlocked) {
+        systemMicNative_ = QJniObject::callStaticMethod<jboolean>(callMicrophone, "start", "()Z");
+        if (systemMicNative_) {
+            audioTimer_.start();
+            setState("systemMicSending", tr("Microphone is live to the paired PC. Stop it here or leave Nearline to turn it off."));
+            return;
+        }
         const auto inputDevice = QMediaDevices::defaultAudioInput();
         QAudioFormat mono;
         mono.setSampleRate(NearlineSystemMic::Rate);
@@ -1436,15 +1424,27 @@ void DeviceCompanion::startSystemMicCapture() {
 
 void DeviceCompanion::tickSystemMic() {
 #ifdef Q_OS_ANDROID
-    if (state_ != "systemMicSending" || !systemMicInput_ || !systemMicSource_
-            || systemMicSource_->error() != QAudio::NoError
+    if (state_ != "systemMicSending" || (!systemMicNative_ && (!systemMicInput_ || !systemMicSource_
+            || systemMicSource_->error() != QAudio::NoError))
             || QGuiApplication::applicationState() != Qt::ApplicationActive) {
         stop();
         return;
     }
     for (int i = 0; i != 3; ++i) {
         const auto remaining = NearlineSystemMic::PacketBytes - systemMicPartial_.size();
-        const auto part = systemMicInput_->read(remaining);
+        QByteArray part;
+        if (systemMicNative_) {
+            const auto chunk = QJniObject::callStaticObjectMethod(callMicrophone, "read", "(I)[B", jint(remaining));
+            if (!chunk.isValid()) { stop(); return; }
+            QJniEnvironment jni;
+            auto array = chunk.object<jbyteArray>();
+            const auto count = jni->GetArrayLength(array);
+            if (count < 0 || count > remaining) { stop(); return; }
+            part.resize(count);
+            if (count) jni->GetByteArrayRegion(array, 0, count, reinterpret_cast<jbyte *>(part.data()));
+        } else {
+            part = systemMicInput_->read(remaining);
+        }
         if (part.isEmpty()) return;
         systemMicPartial_ += part;
         if (systemMicPartial_.size() == NearlineSystemMic::PacketBytes) {
@@ -1478,6 +1478,10 @@ void DeviceCompanion::playSystemMic(const QByteArray &pcm) {
 }
 
 void DeviceCompanion::resetSystemMic() {
+#ifdef Q_OS_ANDROID
+    if (systemMicNative_) QJniObject::callStaticMethod<void>(callMicrophone, "stop", "()V");
+#endif
+    systemMicNative_ = false;
     if (systemMicSource_) systemMicSource_->stop();
     systemMicInput_ = nullptr;
     systemMicSource_.reset();
@@ -1615,7 +1619,8 @@ bool DeviceCompanion::typeText(const QString &text) {
 }
 
 bool DeviceCompanion::requestStorage(const QString &id) {
-    return startSession(id, Policy::Storage);
+    if (storageLane_) return storageLane_->requestStorage(id);
+    return lane_ == Lane::Storage && startSession(id, Policy::Storage);
 }
 
 bool DeviceCompanion::explorerLabAvailable() const {
@@ -1628,6 +1633,7 @@ bool DeviceCompanion::explorerLabAvailable() const {
 }
 
 bool DeviceCompanion::mountExplorerLab(const QString &id) {
+    if (storageLane_) return storageLane_->mountExplorerLab(id);
 #if defined(Q_OS_WIN) && defined(NEARLINE_EXPLORER_EXPERIMENT)
     if (!explorerLabAvailable() || state_ != "idle" || Win::lockState() != Win::LockState::Unlocked) return false;
     const auto devices = pairing_->devices();

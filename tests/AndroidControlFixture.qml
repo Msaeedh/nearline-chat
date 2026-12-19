@@ -54,9 +54,12 @@ Window {
         property string microphoneMessage: "Phone microphone active"
         onPlaybackStateChanged: changed()
         onMicrophoneStateChanged: changed()
-        function requestAudio(id) { playbackState = "audioListening"; return true }
-        function stopPlayback() { playbackState = "idle" }
-        function stopMicrophone() { microphoneState = "idle" }
+        property string playbackPeer: ""
+        property string microphonePeer: ""
+        function requestAudio(id) { playbackPeer = id; playbackState = "audioListening"; return true }
+        function requestSystemMic(id) { microphonePeer = id; microphoneState = "systemMicSending"; return true }
+        function stopPlayback() { playbackState = "idle"; playbackPeer = "" }
+        function stopMicrophone() { microphoneState = "idle"; microphonePeer = "" }
         property bool requestedWakeSetup: false
         property bool requestedLock: false
         property bool requestedPointer: false
@@ -147,5 +150,10 @@ Window {
         bridge: recorder
         presenter: localDeck
     }
-    Component.onCompleted: conn.open()
+    Component.onCompleted: {
+        conn.open()
+        // The fixture starts with an explicitly open viewer, rather than
+        // asking a host-side state change to navigate the user to a tool.
+        conn.toolId = "view"
+    }
 }

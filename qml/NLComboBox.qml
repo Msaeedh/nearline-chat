@@ -68,7 +68,7 @@ Basic.ComboBox {
             model: control.popup.visible ? control.delegateModel : null
             currentIndex: control.highlightedIndex
             boundsBehavior: Flickable.StopAtBounds
-            Basic.ScrollBar.vertical: Basic.ScrollBar {}
+            Basic.ScrollBar.vertical: Basic.ScrollBar { LayoutMirroring.enabled: false; anchors.right: parent.right }
         }
     }
     delegate: Basic.ItemDelegate {

@@ -2207,6 +2207,8 @@ void PeerHub::receiveConnections() {
                     const auto hello = json.value("hello").toObject();
                     if (hello.value("service").toString() == QStringLiteral("presenter-pdf"))
                         emit presenterSocketReceived(peerId, socket, hello);
+                    else if (hello.value("service").toString() == QStringLiteral("linked-clipboard-v1"))
+                        emit linkedClipboardSocketReceived(peerId, socket, hello);
                     else
                         emit deviceSessionSocketReceived(peerId, socket, hello);
                     if (socket->parent() != this) {

@@ -30,7 +30,7 @@ Rectangle {
         knownIds = (entries || []).map(row => row.id)
         if (!windowReady) return
         const novel = (entries || []).find(row => !previous.includes(row.id) && !row.read
-            && (row.important || row.kind === "connection" || row.kind === "call" || row.kind === "host-online"))
+            && (row.important || row.kind === "connection" || row.kind === "call" || row.kind === "host-online" || row.kind === "tool-access"))
         if (!novel) return
         const signature = [novel.kind, novel.title, novel.body, novel.roomId].join("\u001f")
         const now = Date.now()

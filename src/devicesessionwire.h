@@ -37,6 +37,7 @@ public:
     void setAudioLanes(DeviceSessionWire *playback, DeviceSessionWire *microphone) {
         playbackLane_ = playback; microphoneLane_ = microphone;
     }
+    void setStorageLane(DeviceSessionWire *storage) { storageLane_ = storage; }
     bool listening() const { return listening_; }
     void stopListening();
     void setLockStateProvider(std::function<NearlineDeviceLock::State()> provider) { lockState_ = std::move(provider); }
@@ -114,7 +115,7 @@ private:
     std::function<NearlineDeviceLock::State()> lockState_;
     ScheduleReceiver scheduleReceiver_;
     QJsonObject outgoingSchedule_;
-    QPointer<DeviceSessionWire> playbackLane_, microphoneLane_;
+    QPointer<DeviceSessionWire> playbackLane_, microphoneLane_, storageLane_;
     QPointer<QSslSocket> socket_;
     QTimer watchdog_;
     QByteArray pending_, peerPin_, ownPin_;

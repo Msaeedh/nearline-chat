@@ -34,7 +34,14 @@ DeviceSchedule::DeviceSchedule(const QString &path, QObject *parent) : QObject(p
 }
 
 bool DeviceSchedule::known(const QString &action) {
-    return action == "nearby" || action == "rooms" || action == "todo" || action == "lock";
+    if (action == "nearby" || action == "rooms" || action == "todo" || action == "lock"
+        || action == "reminder" || action == "downloads") return true;
+    const auto separator = action.indexOf(':');
+    if (separator <= 0) return false;
+    const auto kind = action.first(separator);
+    const auto target = action.sliced(separator + 1);
+    return (kind == "room" || kind == "chat" || kind == "task")
+        && target.size() == 36 && !QUuid(target).isNull();
 }
 
 bool DeviceSchedule::valid(const QJsonArray &rows) {

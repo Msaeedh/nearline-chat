@@ -1,4 +1,9 @@
 #include "localpairing.h"
+#include "linkedclipboard.h"
+#include <QClipboard>
+#include <QGuiApplication>
+#include <QImage>
+#include <QStandardPaths>
 #include "peerhub.h"
 #include "localtasksync.h"
 #include "taskstore.h"
@@ -18,14 +23,21 @@
 #include <cstdio>
 
 int main(int argc, char **argv) {
-    QCoreApplication app(argc, argv);
+    std::unique_ptr<QCoreApplication> owner;
+    if (argc == 4 && QByteArray(argv[3]) == "clipboard")
+        owner = std::make_unique<QGuiApplication>(argc, argv);
+    else owner = std::make_unique<QCoreApplication>(argc, argv);
+    auto &app = *owner;
     app.setApplicationName("NearlineLocalPairingSmoke");
+    app.setOrganizationName("NearlineTest");
     const auto args = app.arguments();
     if (args.size() != 4) return 2;
+    if (args[3] == "clipboard" || args[3] == "clipboard-id")
+        app.setOrganizationName("NearlineFixture");
     const auto role = args[1];
     const QDir coordination(args[2]);
-    const bool phone = role == "phone";
-    const auto own = phone ? QStringLiteral("fixture-phone") : QStringLiteral("fixture-pc");
+    const bool phone = role.startsWith("phone");
+    const auto own = QStringLiteral("fixture-") + role;
     const auto other = phone ? QStringLiteral("fixture-pc") : QStringLiteral("fixture-phone");
     const bool phoneCancel = args[3] == "cancel", pcCancel = args[3] == "cancel-pc";
     const bool expire = args[3] == "expire", unpairedReload = args[3] == "unpaired-reload";
@@ -45,9 +57,22 @@ int main(int argc, char **argv) {
     options.loopbackTargets = {quint16(qEnvironmentVariableIntValue(phone ? "PAIR_PC_UDP" : "PAIR_PHONE_UDP"))};
     options.heartbeatMs = 150;
     options.expiryMs = 3500;
-    options.savePreferences = options.saveHistory = false;
+    options.savePreferences = options.saveHistory = args[3] == "clipboard" || args[3] == "clipboard-id";
+    if (options.savePreferences) {
+        options.bindPort = qEnvironmentVariableIntValue("CLIPBOARD_PORT");
+        options.loopbackTargets.clear();
+        for (const auto &port : qEnvironmentVariable("CLIPBOARD_TARGETS").split(','))
+            if (const auto n = port.toUShort()) options.loopbackTargets.append(n);
+    }
     options.loopbackSimulatedPhone = phone;
     PeerHub hub(options);
+    if (args[3] == "clipboard-id") {
+        const auto base = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+        const auto pin = NearlineSecurity::deviceFingerprint();
+        return pin.size() == 32 && fileWrite(own + ".pin", pin.toHex())
+            && fileWrite(own + ".id", hub.localTransferIdentity().toLatin1())
+            && fileWrite(own + ".data", base.toUtf8()) ? 0 : 119;
+    }
     if (handshake && !fileWrite(own + ".id", hub.localTransferIdentity().toLatin1())) return 33;
     const auto selfId = QString::fromLatin1(fileRead(own + ".id"));
     LocalPairing pairing;
@@ -138,7 +163,7 @@ int main(int argc, char **argv) {
             && row.value("device_name") == peerName
             && row.value("device_suffix").toString().size() == 4
             && row.value("device_suffix").toString().toLatin1() == fileRead(own + ".suffix")
-            && row.value("device_label").toString().startsWith(peerName + QStringLiteral(" ["))
+            && row.value("device_label").toString().startsWith((phone ? peerName : QStringLiteral("My test phone")) + QStringLiteral(" ["))
             && pairing.forget(otherId) && pairing.devices().isEmpty() ? 0 : 4;
     }
     hub.setDisplayName(selfName);
@@ -146,6 +171,102 @@ int main(int argc, char **argv) {
         pairing.setRoutes(hub.offlinePairingRoutes());
     });
     hub.setActive(true);
+    if (args[3] == "clipboard") {
+        const auto otherId = QString::fromLatin1(fileRead(other + ".id"));
+        const auto otherPin = QByteArray::fromHex(fileRead(other + ".pin"));
+        if (otherPin.size() != 32 || pairing.verifiedPeer(otherPin) != otherId) return 120;
+        hub.setDeviceSessionReady(true);
+        const QByteArray text = "sample linked clipboard data";
+        bool enabled = phone, canPaste = phone;
+        LinkedClipboard clip(&pairing, &hub, [&] { return enabled; },
+            [](const QString &) { return int(NearlineDeviceSession::Policy::Clipboard); },
+            [&] { return canPaste; }, !phone, [&] { return phone ? otherId : QString(); });
+        auto *system = QGuiApplication::clipboard();
+        QImage photo(22, 23, QImage::Format_RGB32);
+        photo.fill(Qt::cyan);
+        const auto imageMatches = [&] {
+            const auto received = system->image();
+            return received.size() == photo.size() && received.pixelColor(0, 0) == photo.pixelColor(0, 0);
+        };
+        int phase = 0;
+        QTimer poll;
+        QObject::connect(&poll, &QTimer::timeout, &app, [&] {
+            if (role == "phone2") {
+                if (phase == 0 && system->text().toUtf8() == text) {
+                    if (clip.sendClipboard() || !fileWrite("clipboard-phone2-relayed", "ok")) { app.exit(121); return; }
+                    ++phase;
+                } else if (phase == 1 && imageMatches()) {
+                    if (!fileWrite("clipboard-phone2-image", "ok")) { app.exit(122); return; }
+                    app.exit(0);
+                }
+                return;
+            }
+            if (phone) {
+                if (phase == 0 && hub.deviceSessionAvailability(otherId, otherPin) == PeerHub::NearbySessionFailure::Ready) {
+                    system->setText(QString::fromUtf8(text));
+                    if (!clip.sendClipboard()) { app.exit(124); return; }
+                    ++phase;
+                } else if (phase == 1 && !clip.sending()) {
+                    if (clip.deliveries().value(0).toMap().value("status") != "Clipboard not allowed"
+                        || !fileWrite("clipboard-denied", "ok")) { app.exit(125); return; }
+                    ++phase;
+                } else if (phase == 2 && fileRead("clipboard-owner-ready") == "ok") {
+                    if (!clip.sendClipboard()) { app.exit(126); return; }
+                    ++phase;
+                } else if (phase == 3 && !clip.sending()) {
+                    const auto rows = clip.deliveries();
+                    if (rows.size() != 2 || rows.value(0).toMap().value("status") != "Ready to copy on device"
+                            || rows.value(1).toMap().value("status") != "Ready to paste"
+                            || fileRead("clipboard-phone2-relayed") != "ok") {
+                        // Clipboard writing is synchronous; allow the other process to
+                        // record its observed system clipboard before checking the marker.
+                        if (rows.size() == 2 && rows.value(0).toMap().value("status") == "Ready to copy on device"
+                                && rows.value(1).toMap().value("status") == "Ready to paste") return;
+                        app.exit(127); return;
+                    }
+                    if (!fileWrite("clipboard-origin-verified", "ok")) { app.exit(128); return; }
+                    ++phase;
+                } else if (phase == 4 && imageMatches()) {
+                    if (!fileWrite("clipboard-phone-image", "ok")) { app.exit(129); return; }
+                    app.exit(0);
+                }
+                return;
+            }
+            if (phase == 0 && fileRead("clipboard-denied") == "ok") {
+                const auto second = QString::fromLatin1(fileRead("fixture-phone2.id"));
+                const auto secondPin = QByteArray::fromHex(fileRead("fixture-phone2.pin"));
+                if (hub.deviceSessionAvailability(second, secondPin) != PeerHub::NearbySessionFailure::Ready) return;
+                if (clip.pending() || !system->text().isEmpty() || fileRead("clipboard-phone2-relayed") == "ok") {
+                    app.exit(130); return;
+                }
+                enabled = true;
+                clip.syncPolicy();
+                if (!fileWrite("clipboard-owner-ready", "ok")) { app.exit(131); return; }
+                ++phase;
+            } else if (phase == 1 && fileRead("clipboard-origin-verified") == "ok") {
+                if (!clip.pending() || !system->text().isEmpty() || clip.copyReceived()) { app.exit(132); return; }
+                canPaste = true;
+                if (!clip.copyReceived() || system->text().toUtf8() != text || clip.sendClipboard()) {
+                    app.exit(133); return;
+                }
+                system->setImage(photo);
+                if (!clip.sendClipboard()) { app.exit(134); return; }
+                ++phase;
+            } else if (phase == 2 && !clip.sending() && fileRead("clipboard-phone-image") == "ok"
+                       && fileRead("clipboard-phone2-image") == "ok") {
+                for (const auto &row : clip.deliveries())
+                    if (row.toMap().value("status") != "Ready to paste") { app.exit(135); return; }
+                if (clip.deliveries().size() != 2) { app.exit(136); return; }
+                app.exit(0);
+            }
+        });
+        poll.start(35);
+        QTimer::singleShot(20000, &app, [&] {
+            std::fprintf(stderr, "%s clipboard timed out in phase %d: %s\n", qPrintable(role), phase, qPrintable(clip.status()));
+            app.exit(137);
+        });
+        return app.exec();
+    }
     std::unique_ptr<NearlinePresenter::Host> presenterHost;
     std::function<void()> launchPresenterTest;
     if (presenterTest) launchPresenterTest = [&] {
@@ -222,7 +343,9 @@ int main(int argc, char **argv) {
     DeviceSessionWire session(&pairing, &hub, true), probe(&pairing, &hub);
     DeviceSessionWire scheduleProbe(&pairing, &hub);
     DeviceSessionWire playback(&pairing, &hub), microphone(&pairing, &hub);
+    DeviceSessionWire storage(&pairing, &hub);
     session.setAudioLanes(&playback, &microphone);
+    session.setStorageLane(&storage);
     const QByteArray playbackFixture(3840, '\x27');
     bool playbackStarted = false, firstPlaybackReceived = false, lastPlaybackSent = false;
     bool lastPlaybackReceived = false;
@@ -321,6 +444,11 @@ int main(int argc, char **argv) {
         if (phone || caps != Caps::SystemMic || id != QString::fromLatin1(fileRead(other + ".id"))
                 || shutdownExecutions != 1 || !microphone.approveLocally(Caps::SystemMic)) app.exit(73);
     });
+    QObject::connect(&storage, &DeviceSessionWire::incomingOffer, &app, [&](const QString &id, quint32 caps) {
+        if (!phone || id != QString::fromLatin1(fileRead(other + ".id")) || ++inboundOfferCount != 1
+                || caps != Caps::Storage || !fileWrite("storage-offered", "ok")) app.exit(36);
+        // Keep the offer open during an independent passive lock probe.
+    });
     QObject::connect(&session, &DeviceSessionWire::incomingOffer, &app, [&](const QString &id, quint32 caps) {
         const auto otherId = QString::fromLatin1(fileRead(other + ".id"));
         if (caps == Caps::Clipboard) {
@@ -342,10 +470,7 @@ int main(int argc, char **argv) {
         }
         ++inboundOfferCount;
         if (!phone || id != otherId) { app.exit(35); return; }
-        if (inboundOfferCount == 1) {
-            if (caps != Caps::Storage || !fileWrite("storage-offered", "ok")) app.exit(36);
-            // Do not approve until the separate passive lock state round trip succeeds.
-        } else if (inboundOfferCount == 2 && caps == Caps::Pointer) {
+        if (inboundOfferCount == 2 && caps == Caps::Pointer && localApproved && !storageStopped) {
             session.endVoluntarily();
         } else app.exit(37);
     });
@@ -381,11 +506,20 @@ int main(int argc, char **argv) {
                 app.exit(65);
             return;
         }
+        app.exit(40);
+    });
+    QObject::connect(&storage, &DeviceSessionWire::sessionStarted, &app, [&](quint32 caps, bool producing) {
         if (caps != Caps::Storage || producing != phone || fileRead("probe-confirmed") != "ok") {
             app.exit(40); return;
         }
         localApproved = true;
-        if (!phone && !session.sendStorageRequest({{"operation", "test-list"}})) app.exit(41);
+        // A primary input request can reach its own lane while the storage
+        // session remains active; its rejection must not close that storage.
+        if (!phone) {
+            startedDecline = true;
+            if (!session.connectToDevice(QString::fromLatin1(fileRead(other + ".id")),
+                    QByteArray::fromHex(fileRead(other + ".pin")), Caps::Pointer)) app.exit(51);
+        }
     });
     QObject::connect(&microphone, &DeviceSessionWire::sessionStarted, &app, [&](quint32 caps, bool producing) {
         if (caps != Caps::SystemMic) { app.exit(97); return; }
@@ -395,14 +529,14 @@ int main(int argc, char **argv) {
                           || !microphone.sendSystemMic(micFixture)))
             || (!phone && microphone.sendSystemMic(micFixture))) app.exit(74);
     });
-    QObject::connect(&session, &DeviceSessionWire::storageRequestReceived, &app, [&](const QJsonObject &request) {
+    QObject::connect(&storage, &DeviceSessionWire::storageRequestReceived, &app, [&](const QJsonObject &request) {
         if (!phone || !localApproved || request["operation"].toString() != "test-list"
-                || !session.sendStorageReply({{"operation", "test-list-result"}})) app.exit(42);
+                || !storage.sendStorageReply({{"operation", "test-list-result"}})) app.exit(42);
     });
-    QObject::connect(&session, &DeviceSessionWire::storageReplyReceived, &app, [&](const QJsonObject &reply) {
+    QObject::connect(&storage, &DeviceSessionWire::storageReplyReceived, &app, [&](const QJsonObject &reply) {
         if (phone || !localApproved || reply["operation"].toString() != "test-list-result") { app.exit(43); return; }
         gotList = true;
-        session.endVoluntarily();
+        storage.endVoluntarily();
     });
     QObject::connect(&session, &DeviceSessionWire::shutdownRequestReceived, &app, [&] {
         // Mock OS submission; no part of this test calls Windows shutdown.
@@ -456,14 +590,18 @@ int main(int argc, char **argv) {
         if (!phone && shutdownOffers) return;
         if (startedDecline && !phone) {
             receivedDecline = session.failure() == Failure::Declined;
-            if (!receivedDecline || !fileWrite("decline-seen", "ok")) app.exit(44);
-        } else if (!storageStopped) {
-            if ((!phone && !gotList) || session.failure() != Failure::None) {
+            if (!receivedDecline || !storage.sendStorageRequest({{"operation", "test-list"}})) app.exit(44);
+        }
+    });
+    QObject::connect(&storage, &DeviceSessionWire::sessionStopped, &app, [&] {
+        if (!storageStopped) {
+            if ((!phone && !gotList) || storage.failure() != Failure::None) {
                 std::fprintf(stderr, "%s storage stopped: failure=%d approved=%d gotList=%d scheduleDone=%d\n",
-                    qPrintable(role), int(session.failure()), localApproved, gotList, scheduleDone);
+                    qPrintable(role), int(storage.failure()), localApproved, gotList, scheduleDone);
                 app.exit(45); return;
             }
             storageStopped = true;
+            if (!phone && !fileWrite("decline-seen", "ok")) app.exit(44);
         }
     });
     bool began = false, didType = false, didCancel = false;
@@ -517,7 +655,10 @@ int main(int argc, char **argv) {
             didType = true;
             if (pairing.confirm(code, -1) || !pairing.devices().isEmpty()) { app.exit(11); return; }
             if (pcCancel) { didCancel = true; pairing.cancel(); return; }
-            if (!pairing.confirm(code, 32)) { app.exit(11); return; }
+            if (!pairing.setPairingNickname("My test phone")
+                    || !pairing.savePairingTemplate(Caps::Storage)
+                    || pairing.pairingTemplate() != int(Caps::Storage)
+                    || !pairing.confirm(code, 32)) { app.exit(11); return; }
         }
         if (pairing.state() == "paired" && !sessionTest) {
             const auto suffix = pairing.devices().value(0).toMap().value("device_suffix").toString();
@@ -526,6 +667,28 @@ int main(int argc, char **argv) {
                     || pairing.pairingScope(otherId).size() != 32
                     || !fileWrite(own + ".pair-scope", pairing.pairingScope(otherId).toHex())
                     || suffix.size() != 4 || !fileWrite(own + ".suffix", suffix.toLatin1()) || !session.listenForOffers()) { app.exit(12); return; }
+            if (!phone) {
+                const auto row = pairing.knownDevices().value(0).toMap();
+                if (row.value("device_name").toString() != peerName
+                        || row.value("device_nickname") != "My test phone"
+                        || !row.value("device_label").toString().startsWith("My test phone")
+                        || !pairing.setDeviceDisabled(otherId, true)
+                        || !pairing.verifiedPeer(otherPin).isEmpty()
+                        || !pairing.devices().isEmpty()
+                        || pairing.rememberedPeer(otherPin) != otherId
+                        || !pairing.knownDevices().value(0).toMap().value("device_disabled").toBool()
+                        || session.connectToDevice(otherId, otherPin, Caps::Storage)) { app.exit(106); return; }
+                LocalPairing reloaded;
+                reloaded.setSelf(selfId, selfName, "pc");
+                const auto stored = reloaded.knownDevices().value(0).toMap();
+                if (stored.value("device_suffix").toString() != suffix
+                        || stored.value("device_nickname") != "My test phone"
+                        || !stored.value("device_disabled").toBool()
+                        || !reloaded.verifiedPeer(otherPin).isEmpty()
+                        || !pairing.setDeviceDisabled(otherId, false)
+                        || pairing.verifiedPeer(otherPin) != otherId
+                        || pairing.pairingPermissions(otherId) != 32) { app.exit(107); return; }
+            }
             sessionTest = true;
             if (presenterTest) {
                 tick.stop();
@@ -555,7 +718,7 @@ int main(int argc, char **argv) {
                     micStarted = true;
                     return;
                 }
-                if (!localApproved && fileRead("probe-confirmed") == "ok" && !session.approveLocally(Caps::Storage)) {
+                if (!localApproved && fileRead("probe-confirmed") == "ok" && !storage.approveLocally(Caps::Storage)) {
                     app.exit(47); return;
                 }
                 if (fileRead("decline-seen") == "ok" && !shutdownAttempts) {
@@ -576,7 +739,7 @@ int main(int argc, char **argv) {
                 }
                 if (!startedOffer && !hub.deviceSessionRoutes().isEmpty()) {
                     if (probe.probeLockState(otherId, QByteArray(32, 'x')) || probe.failure() != Failure::Identity
-                        || !session.connectToDevice(otherId, otherPin, Caps::Storage)) { app.exit(49); return; }
+                        || !storage.connectToDevice(otherId, otherPin, Caps::Storage)) { app.exit(49); return; }
                     startedOffer = true;
                 }
                 if (gotLock && !scheduleStarted && fileRead("storage-offered") == "ok") {
@@ -592,10 +755,6 @@ int main(int argc, char **argv) {
                 if (!gotLock && fileRead("storage-offered") == "ok" && fileRead("probe-sent") != "ok") {
                     ++lockAttempts;
                     if (!probe.probeLockState(otherId, otherPin) || !fileWrite("probe-sent", "ok")) { app.exit(50); return; }
-                }
-                if (storageStopped && !startedDecline) {
-                    if (!session.connectToDevice(otherId, otherPin, Caps::Pointer)) { app.exit(51); return; }
-                    startedDecline = true;
                 }
                 if (micReceived && (!receivedDecline || shutdownOffers != 2 || shutdownExecutions != 1)) app.exit(69);
             }

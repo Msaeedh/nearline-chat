@@ -67,7 +67,7 @@ Item {
     property var roomFiles: []
     readonly property int roomFileLimit: 5 * 1024 * 1024
     readonly property int roomBatchLimit: 20 * 1024 * 1024
-    readonly property int roomFileCountLimit: Qt.platform.os === "android" ? 10 : 5
+    readonly property int roomFileCountLimit: 10
     readonly property bool canAttachRoom: visible && inRoom && !showingPeople
         && relay.state === "online" && !!relay.roomFilesSupported
     readonly property bool hasRoomFiles: fileDraftRoom === roomId && roomFiles.length > 0
@@ -649,7 +649,7 @@ Item {
                     view.refreshArmed = false
                     view.hub.refreshRooms()
                 }
-                ScrollBar.vertical: ScrollBar {}
+                ScrollBar.vertical: ScrollBar { LayoutMirroring.enabled: false; anchors.right: parent.right }
                 delegate: Button {
                     id: roomCard
                     required property var modelData
@@ -659,11 +659,12 @@ Item {
                     Accessible.name: (modelData.title || modelData.room) + ", " + view.stateLabel(modelData.state)
                     Accessible.description: modelData.unread ? modelData.unread + qsTr(" unread messages. Open room.") : qsTr("Open room.")
                     onClicked: view.roomRequested(modelData.id)
-                    TapHandler { acceptedButtons: Qt.RightButton; onTapped: roomCardMenu.popup() }
-                    Menu {
+                    TapHandler { acceptedButtons: Qt.RightButton; onTapped: roomCardMenu.openFor(roomCard, view) }
+                    NLConversationMenu {
                         id: roomCardMenu
-                        MenuItem { text: qsTr("Mark as read"); onTriggered: view.app.markChatsRead(["room:" + roomCard.modelData.id]) }
-                        MenuItem { text: qsTr("Mark as unread"); onTriggered: view.app.flagUnread("room:" + roomCard.modelData.id) }
+                        theme: view.app
+                        NLConversationMenuItem { theme: view.app; text: qsTr("Mark as read"); onTriggered: view.app.markChatsRead(["room:" + roomCard.modelData.id]) }
+                        NLConversationMenuItem { theme: view.app; text: qsTr("Mark as unread"); onTriggered: view.app.flagUnread("room:" + roomCard.modelData.id) }
                     }
                     hoverEnabled: true
                     background: Rectangle {
@@ -710,7 +711,7 @@ Item {
                 spacing: 6
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ScrollBar {}
+                ScrollBar.vertical: ScrollBar { LayoutMirroring.enabled: false; anchors.right: parent.right }
                 headerPositioning: ListView.OverlayHeader
                 header: Rectangle {
                     width: roomPeople.width
@@ -834,7 +835,7 @@ Item {
                 topMargin: 4
                 bottomMargin: 52
                 boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ScrollBar {}
+                ScrollBar.vertical: ScrollBar { LayoutMirroring.enabled: false; anchors.right: parent.right }
                 delegate: Item {
                     id: message
                     required property var messageRowData
@@ -1100,6 +1101,12 @@ Item {
                 text: view.roomFiles.length === 1 ? view.roomFiles[0].name
                     : qsTr("%1 files staged").arg(view.roomFiles.length)
             }
+            Pill {
+                objectName: "expandStagedRoomFiles"
+                text: "⌄"
+                Accessible.name: qsTr("Review staged files")
+                onClicked: roomBatchReview.present(view.roomFiles, view.roomId, true)
+            }
         }
         Quiet {
             visible: view.inRoom && !view.showingPeople && view.relay.roomChatSupported
@@ -1209,6 +1216,11 @@ Item {
     AttachmentBatchReview {
         id: roomBatchReview
         app: view.app
+        onFilesChanged: draft => {
+            if (draft.owner !== view.roomId || !view.hasRoomFiles) return
+            if (draft.files.length) view.roomFiles = draft.files
+            else view.discardRoomFiles()
+        }
         onConfirmed: draft => {
             if (view.visible && !view.showingPeople && draft.owner === view.roomId) view.sendRoomFiles()
         }

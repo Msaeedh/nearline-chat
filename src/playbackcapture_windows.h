@@ -24,7 +24,8 @@ public:
     WindowsPlaybackCapture(const WindowsPlaybackCapture &) = delete;
     WindowsPlaybackCapture &operator=(const WindowsPlaybackCapture &) = delete;
 
-    bool start(bool localApproval, QString *error = nullptr, StartFailure *failure = nullptr);
+    bool start(bool localApproval, QString *error = nullptr, StartFailure *failure = nullptr,
+               const QString &selectedEndpoint = {});
     void stop();
     Format format() const;
     QString endpointId() const;

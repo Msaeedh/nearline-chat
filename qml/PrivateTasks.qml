@@ -92,6 +92,16 @@ Popup {
         editor.open()
     }
 
+    function openScheduledTask(id) {
+        if (!available || editor.opened || deletion.opened) return false
+        const task = taskStore.tasks.find(row => row.id === id && !row.draftConflict)
+        if (!task) return false
+        selectedBucket = bucket(task.due, new Date())
+        open()
+        edit(task)
+        return true
+    }
+
     onOpened: calendar = new Date()
     onClosed: {
         editor.close()
@@ -209,7 +219,7 @@ Popup {
             visible: statusToggle.checked
             clip: true
             model: sheet.taskSync ? sheet.taskSync.deviceStatuses : []
-            ScrollBar.vertical: ScrollBar {}
+            ScrollBar.vertical: ScrollBar { LayoutMirroring.enabled: false; anchors.right: parent.right }
             delegate: Label {
                 required property var modelData
                 textFormat: Text.PlainText
@@ -251,7 +261,7 @@ Popup {
             visible: sheet.available
             spacing: 6
             model: sheet.visibleTasks
-            ScrollBar.vertical: ScrollBar {}
+            ScrollBar.vertical: ScrollBar { LayoutMirroring.enabled: false; anchors.right: parent.right }
 
             Label {
                 anchors.centerIn: parent

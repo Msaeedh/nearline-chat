@@ -19,7 +19,7 @@ constexpr int maxRows = 128;
 constexpr int maxTargets = 24;
 constexpr int maxRevision = 2147483647;
 constexpr int maxFile = 384 * 1024;
-const QSet<QString> actions{"nearby", "rooms", "todo", "lock"};
+const QSet<QString> actions{"nearby", "rooms", "todo", "lock", "reminder", "downloads"};
 const QSet<QString> terminalReplies{"recorded", "denied", "expired", "stale", "conflict", "finished"};
 const QSet<QString> storedReplies{"recorded", "denied", "expired", "stale", "conflict", "finished", "unpaired"};
 
