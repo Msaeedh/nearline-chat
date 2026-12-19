@@ -1,0 +1,94 @@
+name: Publish Nearline 1.7.0 Preview (release only)
+on:
+  push:
+    branches: [publish/nearline-1.7.0]
+
+permissions: {}
+
+concurrency:
+  group: publish-nearline-v1.7.0
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'Msaeedh/nearline-chat' && github.ref == 'refs/heads/publish/nearline-1.7.0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 27
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: Msaeedh/nearline-chat
+      SOURCE_RUN: '50490923504'
+      SOURCE_SHA: '45e93bc84438c592cb5650627f4b6a310ef53b57'
+      TAG: v1.7.0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Wait for and verify the exact test build
+        shell: bash
+        run: |
+          set -euo pipefail
+          completed=false
+          for attempt in $(seq 1 60); do
+            run="$(gh api "repos/$GH_REPO/actions/runs/$SOURCE_RUN")"
+            jq -e --arg sha "$SOURCE_SHA" '
+              .head_sha == $sha and .head_branch == "work/nearline-1.7.0" and
+              .event == "push" and .name == "Test-only: Nearline 1.7.0"' <<<"$run" >/dev/null
+            if jq -e '.status == "completed"' <<<"$run" >/dev/null; then
+              jq -e '.conclusion == "success"' <<<"$run" >/dev/null
+              completed=true
+              break
+            fi
+            sleep 20
+          done
+          [[ "$completed" == true ]]
+          gh api "repos/$GH_REPO/actions/runs/$SOURCE_RUN/jobs?filter=all" | jq -e '
+            [.jobs[] | select(.conclusion == "success") | .name] |
+            (index("windows") != null) and (index("android") != null)' >/dev/null
+          gh api "repos/$GH_REPO/actions/runs/$SOURCE_RUN/artifacts" | jq -e '
+            [.artifacts[] | select(.expired == false and .name == "nearline-windows")] as $win |
+            [.artifacts[] | select(.expired == false and .name == "nearline-android-candidate")] as $android |
+            ($win | length) == 1 and ($android | length) == 1'
+          gh run download "$SOURCE_RUN" -n nearline-windows -n nearline-android-candidate --dir candidate
+          mkdir bundles
+          for pair in nearline-windows:windows-x64.zip nearline-android-candidate:android-arm64-preview.apk; do
+            folder="candidate/${pair%%:*}"
+            suffix="${pair#*:}"
+            filename="NearlineChat-$TAG-$suffix"
+            digest="$(awk 'NR == 1 {print tolower($1)}' "$folder/$filename.sha256")"
+            [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
+            (cd "$folder"; printf '%s  %s\n' "$digest" "$filename" | sha256sum --strict -c -)
+            cp "$folder/$filename" "bundles/NearlineChat-$TAG-$suffix"
+          done
+          cp LICENSE bundles/LICENSE
+          (cd bundles; sha256sum NearlineChat-*.apk NearlineChat-*.zip LICENSE > SHA256SUMS.txt)
+      - name: Stage, re-download and publish the verified prerelease
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/git/ref/heads/work/nearline-1.7.0" | jq -e --arg sha "$SOURCE_SHA" '.object.sha == $sha' >/dev/null
+          gh api "repos/$GH_REPO/releases/latest" | jq -e '.tag_name == "v1.5.1"' >/dev/null
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release already exists; no assets or settings were overwritten." >&2
+            exit 1
+          fi
+          if git ls-remote --exit-code origin "refs/tags/$TAG" >/dev/null; then
+            echo "Tag already exists; refusing to overwrite." >&2
+            exit 1
+          else
+            [[ "$?" == 2 ]]
+          fi
+          gh release create "$TAG" bundles/*.zip bundles/*.apk bundles/LICENSE bundles/SHA256SUMS.txt \
+            --target "$SOURCE_SHA" --title "Nearline Chat 1.7.0 Preview" \
+            --notes-file docs/releases/v1.7.0.md --draft --prerelease --latest=false
+          gh release download "$TAG" --dir published-check
+          cmp bundles/SHA256SUMS.txt published-check/SHA256SUMS.txt
+          (cd published-check; sha256sum --strict -c SHA256SUMS.txt)
+          gh release edit "$TAG" --draft=false --prerelease --latest=false
+          gh release view "$TAG" --json isDraft,isPrerelease,tagName,url --jq .
+          gh release view "$TAG" --json isDraft,isPrerelease,tagName | jq -e --arg tag "$TAG" '.tagName == $tag and (.isDraft | not) and .isPrerelease'
+          gh api "repos/$GH_REPO/git/ref/tags/$TAG" | jq -e --arg sha "$SOURCE_SHA" '.object.type == "commit" and .object.sha == $sha'
+          gh api "repos/$GH_REPO/releases/latest" | jq -e '.tag_name == "v1.5.1"'
