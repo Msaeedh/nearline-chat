@@ -82,7 +82,7 @@ jobs:
   android:
     needs: version
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 47
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -182,8 +182,24 @@ jobs:
         shell: bash
         env:
           PACKAGE_VERSION: ${{ needs.version.outputs.label }}
-          NEARLINE_TEST_ANDROID_ALARM: "1"
         run: bash tests/android_launch_smoke.sh "out/release/NearlineChat-$PACKAGE_VERSION-android-arm64-preview.apk"
+      - name: Build a disposable debug fixture for the reboot reminder test
+        shell: bash
+        env:
+          PACKAGE_VERSION: ${{ needs.version.outputs.label }}
+          NEARLINE_ANDROID_PACKAGE_KIND: preview
+          NEARLINE_EXPLORER_EXPERIMENT: "ON"
+          QT_ANDROID_ROOT: ${{ steps.qt.outputs.qt-root-dir }}
+          QT_HOST_PATH: ${{ steps.qt.outputs.qt-host-path }}
+        run: |
+          export NEARLINE_ANDROID_BUILD_DIR="$RUNNER_TEMP/nearline-alarm-debug-build"
+          bash packaging/AndroidPreview.sh "$PACKAGE_VERSION" "$RUNNER_TEMP/nearline-alarm-fixture"
+      - name: Exercise reboot reminder delivery with the debug fixture
+        shell: bash
+        env:
+          PACKAGE_VERSION: ${{ needs.version.outputs.label }}
+          NEARLINE_TEST_ANDROID_ALARM: "1"
+        run: bash tests/android_launch_smoke.sh "$RUNNER_TEMP/nearline-alarm-fixture/NearlineChat-$PACKAGE_VERSION-android-arm64-preview.apk"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: nearline-android-candidate
