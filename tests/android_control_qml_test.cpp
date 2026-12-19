@@ -119,7 +119,13 @@ int main(int argc, char **argv)
     window->setProperty("deviceRows", QVariantList{QVariantMap{{"device_id", "fixture-phone"},
         {"device_name", "Studio phone"}, {"device_type", "phone"}, {"localSessionAvailable", true}}});
     wait(80);
-    CHECK(tap(item("pairedDeviceTools_fixture-phone")));
+    auto *pairedTool = item("pairedDeviceTools_fixture-phone");
+    auto *unpairButton = item("unpairPairedDevice_fixture-phone");
+    CHECK(pairedTool && unpairButton);
+    const auto nameCenter = pairedTool->mapToScene({pairedTool->width() / 2, pairedTool->height() / 2});
+    const auto unpairCenter = unpairButton->mapToScene({unpairButton->width() / 2, unpairButton->height() / 2});
+    CHECK(std::abs(nameCenter.y() - unpairCenter.y()) <= 1 && nameCenter.x() < unpairCenter.x());
+    CHECK(tap(pairedTool));
     wait(220);
     CHECK(page->isVisible() && page->property("selectedId").toString() == "fixture-phone");
     if (page->property("editingAccess").toBool()) CHECK(tap(back) && page->isVisible());

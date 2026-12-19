@@ -70,9 +70,16 @@ ColumnLayout {
     }
     PresenterAction {
         objectName: "presenterArmPhone"
-        visible: view.host.ready && !!view.link && (view.phoneId.length > 0 || view.link.armedDevice.length > 0)
+        visible: !!view.link && (view.phoneId.length > 0 || view.link.armedDevice.length > 0)
         text: !!view.link && view.link.armedDevice.length > 0 ? qsTr("Turn off phone control") : qsTr("Enable selected phone for this presentation")
         onClicked: view.link.armedDevice.length ? view.link.disarm() : view.link.arm(view.phoneId)
+    }
+    Label {
+        Layout.fillWidth: true
+        visible: !!view.link && view.link.armedDevice.length > 0 && !view.host.ready
+        text: qsTr("Phone enabled. Cover the extended display to let it connect.")
+        color: view.app.hint
+        wrapMode: Text.Wrap
     }
     PresenterAction {
         objectName: "presenterChoosePdf"

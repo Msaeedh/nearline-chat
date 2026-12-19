@@ -3,6 +3,7 @@
 ## v1.6.13 Preview
 
 - Independent Playback Audio and Phone Microphone sessions, non-blocking controls, and Android background playback.
+- Presentation setup now identifies what is still needed on the PC; linked devices have a one-row Unpair action and simpler chat presence.
 - See [setup and paired-device checks](docs/releases/v1.6.13.md).
 
 ## v1.5.0

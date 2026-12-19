@@ -371,7 +371,10 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
             add_executable(NearlineLocalPairingSmoke tests/localpairing_smoke.cpp
                 src/localpairing.cpp src/localpairing.h src/localtasksync.cpp src/localtasksync.h
                 src/devicesessionwire.cpp src/devicesessionwire.h src/linkedscheduleinbox.cpp src/linkedscheduleinbox.h
-                src/taskstore.cpp src/taskstore.h src/accountclient.cpp src/accountclient.h)
+                src/taskstore.cpp src/taskstore.h src/accountclient.cpp src/accountclient.h
+                src/presenterlink.cpp src/presenterlink.h src/presenterhost.h
+                src/presenterstaging.cpp src/presenterstaging.h tests/presenter_link_host_fixture.cpp)
+            target_compile_definitions(NearlineLocalPairingSmoke PRIVATE NEARLINE_PRESENTER_LINK_FIXTURE)
             target_compile_definitions(NearlineLocalPairingSmoke PRIVATE NEARLINE_PAIRING_LOOPBACK_FIXTURE)
             target_link_libraries(NearlineLocalPairingSmoke PRIVATE nearline-network)
             target_compile_definitions(NearlineLocalPairingSmoke PRIVATE NEARLINE_PAIRING_SMOKE)

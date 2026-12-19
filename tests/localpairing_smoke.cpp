@@ -6,6 +6,9 @@
 #include "trusteddeviceaccess.h"
 #include "linkedscheduleinbox.h"
 #include "systemmicformat.h"
+#include "presenterhost.h"
+#include "presenterlink.h"
+#include <QSslSocket>
 
 #include <QCoreApplication>
 #include <QDir>
@@ -142,6 +145,67 @@ int main(int argc, char **argv) {
         pairing.setRoutes(hub.offlinePairingRoutes());
     });
     hub.setActive(true);
+    if (args[3] == "presenter") {
+        // Only the Windows renderer is simulated. Real Nearby discovery,
+        // saved pairing, authenticated sockets and Presentation Link run here.
+        NearlinePresenter::Host host;
+        NearlinePresenter::Link link(&pairing, &hub, &host);
+        hub.setDeviceSessionReady(true);
+        const auto peerId = QString::fromLatin1(fileRead(other + ".id"));
+        const auto peerPin = QByteArray::fromHex(fileRead(other + ".pin"));
+        int phase = 0;
+        QTimer poll;
+        poll.setInterval(45);
+        QObject::connect(&poll, &QTimer::timeout, &app, [&] {
+            using Route = PeerHub::NearbySessionFailure;
+            if (phone) {
+                if (phase == 0 && hub.deviceSessionAvailability(peerId, peerPin) == Route::Ready) {
+                    if (!link.connectPc(peerId)) { app.exit(110); return; }
+                    phase++;
+                } else if (phase == 1 && link.message().contains("enable this phone")) {
+                    // A round trip is confirmed by the second wait state below.
+                    if (!fileWrite("presenter-waiting-for-arm", "ok")) { app.exit(111); return; }
+                    phase++;
+                } else if (phase == 2 && link.message().contains("Cover audience display")) {
+                    if (link.connected() || !fileWrite("presenter-waiting-for-cover", "ok")) { app.exit(112); return; }
+                    phase++;
+                } else if (phase == 3 && link.connected()) {
+                    if (link.snapshot().value("page").toInt() != 1 || !link.control("jump", 2)) { app.exit(113); return; }
+                    phase++;
+                } else if (phase == 4 && link.connected() && link.snapshot().value("page").toInt() == 2) {
+                    auto *socket = link.findChild<QSslSocket *>();
+                    if (!socket) { app.exit(114); return; }
+                    socket->abort();
+                    if (link.connected()) { app.exit(115); return; }
+                    phase++;
+                } else if (phase == 5 && link.connected()) {
+                    if (link.snapshot().value("page").toInt() != 2 || !fileWrite("presenter-reconnected", "ok")) {
+                        app.exit(116); return;
+                    }
+                    app.exit(0);
+                }
+            } else {
+                if (phase == 0 && fileRead("presenter-waiting-for-arm") == "ok") {
+                    if (!link.arm(peerId)) { app.exit(117); return; }
+                    phase++;
+                } else if (phase == 1 && fileRead("presenter-waiting-for-cover") == "ok") {
+                    if (!host.openOutput("fixture output", 0)) { app.exit(118); return; }
+                    host.stage({});
+                    host.start();
+                    host.jump(1);
+                    phase++;
+                } else if (phase == 2 && fileRead("presenter-reconnected") == "ok") {
+                    app.exit(host.page() == 2 && host.live() ? 0 : 119);
+                }
+            }
+        });
+        poll.start();
+        QTimer::singleShot(10500, &app, [&] {
+            std::fprintf(stderr, "%s presenter stalled at phase %d: %s\n", qPrintable(role), phase, qPrintable(link.message()));
+            app.exit(120);
+        });
+        return app.exec();
+    }
     using Caps = NearlineDeviceSession::Policy;
     using LockState = NearlineDeviceLock::State;
     using Failure = DeviceSessionWire::Failure;

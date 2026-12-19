@@ -2120,14 +2120,16 @@ ApplicationWindow {
                                                 spacing: 2
                                                 LabelText { text: mesh.selectedPeerName || qsTr("Conversation"); font.pixelSize: 17; font.weight: Font.DemiBold; Layout.fillWidth: true }
                                                 SmallText {
+                                                    objectName: "chatHeaderPresence"
                                                     readonly property string connection: win.headerPeer ? win.headerPeer.connectionStatus || "" : ""
                                                     readonly property bool securityBlocked: !win.internetMode
                                                         && (connection === "identity-changed" || connection === "upgrade-required")
+                                                    readonly property double lastSeen: Number(win.headerPeer ? win.headerPeer.lastSeenMs || 0 : 0)
                                                     text: securityBlocked ? win.nearbyStatus(connection)
-                                                        : win.selectedOnline
-                                                          ? (win.pairedConversation ? qsTr("Connected Devices · Linked-device chat")
-                                                             : win.internetMode ? win.roomTitle + qsTr(" · Online") : qsTr("Nearby · Ready to chat"))
-                                                          : qsTr("Offline · History on this device")
+                                                        : win.selectedOnline ? qsTr("Online")
+                                                        : lastSeen > 0 ? qsTr("Last online: %1").arg(
+                                                            Qt.formatDateTime(new Date(lastSeen), Qt.locale().dateTimeFormat(Locale.ShortFormat)))
+                                                        : qsTr("Last online: unknown")
                                                     color: securityBlocked ? (win.dark ? "#ffac98" : "#973627") : win.hint
                                                     Layout.fillWidth: true
                                                 }

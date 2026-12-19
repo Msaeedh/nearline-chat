@@ -458,6 +458,8 @@
   "LOCAL ROOM": "Room محلی",
   "LOCAL ROOMS": "Roomهای محلی",
   "Last seen": "آخرین بازدید",
+  "Last online: %1": "آخرین حضور: %1",
+  "Last online: unknown": "آخرین حضور: نامشخص",
   "Last seen: %1": "آخرین حضور: %1",
   "Leave": "خروج",
   "Leave ": "خروج از ",
@@ -1094,5 +1096,13 @@
   "Recent errors": "خطاهای اخیر",
   "Dismiss error": "بستن خطا",
   "1 mention": "۱ اشاره",
-  "%1 mentions": "%1 اشاره"
+  "%1 mentions": "%1 اشاره",
+  "Phone enabled. Cover the extended display to let it connect.": "گوشی مجاز شد. برای اتصال، نمایشگر دوم را بپوشانید.",
+  "Connecting to the paired PC’s Presentation tool…": "در حال اتصال به ابزار ارائه در رایانهٔ جفت‌شده…",
+  "On the PC, open Presentation and enable this phone.": "در رایانه، بخش ارائه را باز کنید و این گوشی را فعال کنید.",
+  "On the PC, choose a separate extended display and select Cover audience display.": "در رایانه، یک نمایشگر دوم در حالت Extend انتخاب کنید و گزینهٔ پوشاندن نمایشگر مخاطبان را بزنید.",
+  "Update Nearline on both devices, then try Presentation again.": "Nearline را روی هر دو دستگاه به‌روز کنید و دوباره ارائه را امتحان کنید.",
+  "Keep Nearline open on the paired PC, then retry Presentation.": "Nearline را روی رایانهٔ جفت‌شده باز نگه دارید و دوباره ارائه را امتحان کنید.",
+  "The paired PC is not reachable. Keep both devices on the same local network.": "رایانهٔ جفت‌شده در دسترس نیست. هر دو دستگاه را به یک شبکهٔ محلی وصل کنید.",
+  "This PC does not support Nearline’s Windows PDF presentation.": "این رایانه از ارائهٔ PDF در نسخهٔ ویندوز Nearline پشتیبانی نمی‌کند."
 }

@@ -36,6 +36,7 @@ if __name__ == "__main__":
         fixture(sys.argv[1], pathlib.Path(pair), "pair")
         fixture(sys.argv[1], pathlib.Path(pair), "tasks")
         fixture(sys.argv[1], pathlib.Path(pair), "tasks-reconnect")
+        fixture(sys.argv[1], pathlib.Path(pair), "presenter")
         fixture(sys.argv[1], pathlib.Path(pair), "reload")
     for mode in ("cancel", "cancel-pc", "expire"):
         with tempfile.TemporaryDirectory() as cancelled:

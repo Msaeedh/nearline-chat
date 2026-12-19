@@ -152,13 +152,15 @@ Item {
                             radius: 9
                             color: root.app.raised
                             border.color: root.app.divider
-                            ColumnLayout {
+                            RowLayout {
                                 id: ownContent
                                 anchors.fill: parent
-                                anchors.margins: 10
+                                anchors.margins: 8
+                                spacing: 6
                                 Action {
                                     objectName: "pairedDeviceTools_" + root.rowId(own.modelData)
                                     Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
                                     text: root.rowName(own.modelData)
                                     Accessible.description: qsTr("Open Device Tools")
                                     enabled: !root.busy
@@ -168,8 +170,10 @@ Item {
                                     }
                                 }
                                 Action {
-                                    Layout.alignment: Qt.AlignRight
+                                    objectName: "unpairPairedDevice_" + root.rowId(own.modelData)
+                                    Layout.alignment: Qt.AlignVCenter
                                     text: qsTr("Unpair")
+                                    Accessible.name: qsTr("Unpair %1").arg(root.rowName(own.modelData))
                                     ink: root.app.ink.hslLightness > 0.5 ? "#ffaaa5" : "#953835"
                                     stroke: ink
                                     enabled: !root.busy

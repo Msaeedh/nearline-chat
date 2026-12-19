@@ -53,7 +53,7 @@ private:
     void open();
     void inspect();
     void adopt(QSslSocket *, const QString &, const QByteArray &, bool host);
-    void close();
+    void close(const QString &status = {});
     void read();
     void publish();
     void schedulePublish();
@@ -87,6 +87,6 @@ private:
     int thumbNext_ = -1, thumbLimit_ = -1;
     bool thumbWaiting_ = false;
     bool uploadFinishing_ = false, uploadWaiting_ = false, waitingPdfPreview_ = false;
-    bool hosting_ = false, ready_ = false, publishScheduled_ = false;
+    bool hosting_ = false, ready_ = false, publishScheduled_ = false, hostWasOpened_ = false;
 };
 }

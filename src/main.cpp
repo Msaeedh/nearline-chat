@@ -1751,6 +1751,22 @@ int main(int argc, char **argv) {
                         app.exit(86); return;
                     }
                 }
+                if (!capture) {
+                    auto *presence = control("chatHeaderPresence");
+                    if (!presence || presence->property("text").toString() != QStringLiteral("Online")) {
+                        qCritical("Chat header: an online peer should only show Online");
+                        app.exit(88); return;
+                    }
+                    const auto lastSeen = mesh.nearbyLastSeenMilliseconds(mesh.selectedPeerId());
+                    mesh.setActive(false);
+                    QCoreApplication::processEvents();
+                    const auto subtitle = presence->property("text").toString();
+                    if (lastSeen <= 0 || !subtitle.startsWith(QStringLiteral("Last online: "))
+                            || subtitle == QStringLiteral("Last online: unknown")) {
+                        qCritical() << "Chat header: an offline peer should show its known last online time" << subtitle << lastSeen;
+                        app.exit(88); return;
+                    }
+                }
                 app.exit(capture && !window->grabWindow().save(path) ? 39 : 0);
                 return;
             }

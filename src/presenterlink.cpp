@@ -78,15 +78,40 @@ bool validState(const QJsonObject &value) {
 Link::Link(LocalPairing *pairing, PeerHub *hub, Host *host, QObject *parent)
     : QObject(parent), pairing_(pairing), hub_(hub), host_(host) {
     connect(hub_, &PeerHub::presenterSocketReceived, this, [this](const QString &id, QSslSocket *socket, const QJsonObject &hello) {
-        if (socket_ || !host_->available() || !host_->ready() || id != armed_ || hello.size() != 2
-             || hello.value("version").toInt() != 1) return;
+        if (hello.size() != 2 || hello.value("version").toInt() != 1) return;
         const auto fingerprint = paired(id, QStringLiteral("phone"));
         if (fingerprint.size() != 32 || fingerprint != NearlineSecurity::fingerprint(socket->peerCertificate())) return;
+
+        // A paired phone can learn why it is waiting, but it does not receive
+        // a slide or control until the PC owner arms it and the output is safe.
+        const auto reason = !host_->available() ? QStringLiteral("unavailable")
+            : id != armed_ ? QStringLiteral("phone-not-enabled")
+            : !host_->ready() ? QStringLiteral("display-not-ready") : QString{};
+        if (!reason.isEmpty()) {
+            socket->setParent(this);
+            auto response = QJsonDocument(QJsonObject{{"op", "waiting"}, {"reason", reason}}).toJson(QJsonDocument::Compact);
+            response += '\n';
+            if (socket->write(response) == response.size()) socket->disconnectFromHost();
+            else { socket->abort(); socket->deleteLater(); }
+            QTimer::singleShot(1000, socket, [socket] { socket->abort(); socket->deleteLater(); });
+            return;
+        }
+        // The same authorized phone can reconnect after a network change
+        // without waiting for half-open TCP on its previous route to time out.
+        if (socket_) {
+            if (!hosting_ || remote_ != id || pin_ != fingerprint) return;
+            close();
+        }
         adopt(socket, id, fingerprint, true);
+        socket->setProperty("nearlineDedicatedToolSocket", true);
         publish();
     });
+    hostWasOpened_ = host_->opened();
     connect(host_, &Host::changed, this, [this] {
-        if (!host_->opened()) disarm();
+        const bool opened = host_->opened();
+        const bool closedOutput = hostWasOpened_ && !opened;
+        hostWasOpened_ = opened;
+        if (closedOutput) disarm();
         else if (hosting_) schedulePublish();
     });
     connect(pairing_, &LocalPairing::changed, this, [this] {
@@ -117,7 +142,7 @@ QByteArray Link::paired(const QString &id, const QString &type) const {
 }
 
 bool Link::arm(const QString &device) {
-    if (!host_->available() || !host_->ready() || paired(device, QStringLiteral("phone")).size() != 32)
+    if (!host_->available() || paired(device, QStringLiteral("phone")).size() != 32)
         return false;
     disarm();
     armed_ = device;
@@ -131,10 +156,11 @@ void Link::disarm() {
     emit changed();
 }
 bool Link::connectPc(const QString &device) {
-#ifdef Q_OS_ANDROID
+#if defined(Q_OS_ANDROID) || defined(NEARLINE_PRESENTER_LINK_FIXTURE)
     if (paired(device, QStringLiteral("pc")).size() != 32) return false;
     disconnectPc();
     target_ = device;
+    message_ = tr("Connecting to the paired PC’s Presentation tool…");
     open();
     return true;
 #else
@@ -156,8 +182,16 @@ void Link::open() {
     PeerHub::NearbySessionFailure failure;
     auto *socket = hub_->openDeviceSessionSocket(target_, fingerprint,
                             {{"service","presenter-pdf"}, {"version",1}}, failure);
-    message_ = tr("Waiting for the PC to enable this phone’s presentation remote.");
-    if (!socket) { emit changed(); return; }
+    if (!socket) {
+        if (failure == PeerHub::NearbySessionFailure::NotSupported)
+            message_ = tr("Update Nearline on both devices, then try Presentation again.");
+        else if (failure == PeerHub::NearbySessionFailure::NotReady)
+            message_ = tr("Keep Nearline open on the paired PC, then retry Presentation.");
+        else
+            message_ = tr("The paired PC is not reachable. Keep both devices on the same local network.");
+        emit changed();
+        return;
+    }
     adopt(socket, target_, fingerprint, false);
     emit changed();
 }
@@ -170,16 +204,27 @@ void Link::adopt(QSslSocket *socket, const QString &remote, const QByteArray &pi
     socket->setParent(this);
     socket->setReadBufferSize(frameLimit + 1);
     connect(socket, &QSslSocket::readyRead, this, &Link::read);
-    connect(socket, &QSslSocket::disconnected, this, &Link::close);
-    connect(socket, &QSslSocket::errorOccurred, this, [this](QAbstractSocket::SocketError) { close(); });
+    connect(socket, &QSslSocket::disconnected, this, [this, socket] {
+        // A small status response may already be buffered when the PC closes.
+        if (socket_ == socket && socket->bytesAvailable()) read();
+        if (socket_ == socket) close();
+    });
+    connect(socket, &QSslSocket::errorOccurred, this, [this](QAbstractSocket::SocketError error) {
+        if (error != QAbstractSocket::RemoteHostClosedError) close();
+    });
     activity_.restart();
     lastSend_.restart();
 }
-void Link::close() {
+void Link::close(const QString &status) {
     if (!socket_) return;
     auto *socket = socket_.data();
     socket_.clear();
-    if (!hosting_ && !target_.isEmpty()) message_ = tr("Connection lost. Reconnecting without changing the slide…");
+    if (!hosting_ && !target_.isEmpty()) {
+        if (!status.isEmpty()) message_ = status;
+        else if (ready_) message_ = tr("Connection lost. Reconnecting without changing the slide…");
+        else if (message_.isEmpty() || message_ == tr("Connecting to the paired PC’s Presentation tool…"))
+            message_ = tr("On the PC, open Presentation and enable this phone.");
+    }
     hosting_ = ready_ = false;
     pin_.clear();
     remote_.clear();
@@ -256,6 +301,18 @@ void Link::read() {
             continue;
         }
         if (!hosting_) {
+            if (!ready_ && item.size() == 2 && op == "waiting"
+                    && socket_->property("nearlineTlsVerified").toBool()) {
+                const auto reason = item.value("reason").toString();
+                if (reason == "phone-not-enabled")
+                    close(tr("On the PC, open Presentation and enable this phone."));
+                else if (reason == "display-not-ready")
+                    close(tr("On the PC, choose a separate extended display and select Cover audience display."));
+                else if (reason == "unavailable")
+                    close(tr("This PC does not support Nearline’s Windows PDF presentation."));
+                else close();
+                return;
+            }
             if (op == "thumb-reply") {
                 if (!ready_ || !receiveThumbnailReply(item)) { close(); return; }
                 continue;
