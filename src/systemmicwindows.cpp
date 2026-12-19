@@ -52,10 +52,25 @@ bool isCableEndpoint(IMMDeviceEnumerator *enumerator, const QByteArray &qtId) {
     if (FAILED(opened)) return false;
     static constexpr PROPERTYKEY instanceKey =
         {{0x78c34fc8, 0x104a, 0x4aca, {0x9e, 0xa4, 0x52, 0x4d, 0x52, 0x99, 0x6e, 0x57}}, 256}; // PKEY_Device_InstanceId
+    // Some Windows builds return VT_EMPTY for PKEY_Device_InstanceId in
+    // the audio property store. The endpoint can still expose its software
+    // PnP instance as an audio-interface property. This is only a locator:
+    // isCableInstance must still prove the exact driver ID in PnP ancestry.
+    static constexpr PROPERTYKEY interfaceInstanceKey =
+        {{0x9c119480, 0xddc2, 0x4954, {0xa1, 0x50, 0x5b, 0xd2, 0x40, 0xd4, 0x54, 0xad}}, 2};
     PROPVARIANT value{};
     const auto read = properties->GetValue(instanceKey, &value);
-    const bool match = SUCCEEDED(read) && value.vt == VT_LPWSTR && isCableInstance(value.pwszVal);
+    const bool hasInstance = SUCCEEDED(read) && value.vt == VT_LPWSTR
+        && value.pwszVal && *value.pwszVal;
+    bool match = hasInstance && isCableInstance(value.pwszVal);
     PropVariantClear(&value);
+    if (!hasInstance) {
+        PROPVARIANT fallback{};
+        const auto readFallback = properties->GetValue(interfaceInstanceKey, &fallback);
+        match = SUCCEEDED(readFallback) && fallback.vt == VT_LPWSTR
+            && isCableInstance(fallback.pwszVal);
+        PropVariantClear(&fallback);
+    }
     properties->Release();
     return match;
 }
