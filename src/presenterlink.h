@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+
 #include <QElapsedTimer>
 #include <QJsonObject>
 #include <QObject>
@@ -18,7 +20,6 @@ class Host;
 class Link final : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool connected READ connected NOTIFY changed)
-    Q_PROPERTY(QString armedDevice READ armedDevice NOTIFY changed)
     Q_PROPERTY(QVariantMap snapshot READ snapshot NOTIFY changed)
     Q_PROPERTY(QString message READ message NOTIFY changed)
     Q_PROPERTY(bool uploading READ uploading NOTIFY changed)
@@ -30,7 +31,8 @@ public:
     Link(LocalPairing *, PeerHub *, Host *, QObject *parent = nullptr);
     ~Link() override;
     bool connected() const { return ready_; }
-    QString armedDevice() const { return armed_; }
+    void setPhonePermissionCheck(std::function<bool(const QString &)> check) { permissionCheck_ = std::move(check); }
+    void checkPhonePermission();
     QVariantMap snapshot() const { return snapshot_.toVariantMap(); }
     QString message() const { return message_; }
     bool uploading() const { return !uploadId_.isEmpty(); }
@@ -42,8 +44,6 @@ public:
     Q_INVOKABLE void clearThumbnails();
     Q_INVOKABLE bool uploadPdf(const QUrl &file);
     Q_INVOKABLE void cancelUpload();
-    Q_INVOKABLE bool arm(const QString &device);
-    Q_INVOKABLE void disarm();
     Q_INVOKABLE bool connectPc(const QString &device);
     Q_INVOKABLE void disconnectPc();
     Q_INVOKABLE bool control(const QString &operation, int value = -1);
@@ -53,7 +53,7 @@ private:
     void open();
     void inspect();
     void adopt(QSslSocket *, const QString &, const QByteArray &, bool host);
-    void close(const QString &status = {});
+    void close(const QString &status = {}, bool graceful = false);
     void read();
     void publish();
     void schedulePublish();
@@ -73,7 +73,8 @@ private:
     QPointer<QSslSocket> socket_;
     QTimer watchdog_;
     QElapsedTimer activity_, lastSend_, connectAge_;
-    QString target_, armed_, remote_, message_;
+    QString target_, remote_, message_;
+    std::function<bool(const QString &)> permissionCheck_;
     QByteArray pin_;
     QJsonObject snapshot_;
     QFile uploadSource_;
@@ -87,6 +88,6 @@ private:
     int thumbNext_ = -1, thumbLimit_ = -1;
     bool thumbWaiting_ = false;
     bool uploadFinishing_ = false, uploadWaiting_ = false, waitingPdfPreview_ = false;
-    bool hosting_ = false, ready_ = false, publishScheduled_ = false, hostWasOpened_ = false;
+    bool hosting_ = false, ready_ = false, publishScheduled_ = false;
 };
 }

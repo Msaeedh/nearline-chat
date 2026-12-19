@@ -1,3 +1,4 @@
+#include "trusteddeviceaccess.h"
 #include "windowstaskreminders.h"
 #include "taskstore.h"
 #include "deviceschedule.h"
@@ -653,6 +654,11 @@ int main(int argc, char **argv) {
     WindowsDriverSetup driverSetup;
     NearlinePresenter::Host localPresenter;
     NearlinePresenter::Link presenterRemote(&localPairing, &mesh, &localPresenter);
+    presenterRemote.setPhonePermissionCheck([&companion](const QString &id) {
+        return NearlineDeviceAccess::allowsPresentation(companion.accessPermissions(id));
+    });
+    QObject::connect(&companion, &DeviceCompanion::changed, &presenterRemote,
+                     &NearlinePresenter::Link::checkPhonePermission);
     QQmlApplicationEngine engine;
 #ifdef Q_OS_WIN
     engine.addImageProvider(QStringLiteral("linkedstorageicons"), new LinkedStorageIconProvider);

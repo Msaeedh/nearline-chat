@@ -43,6 +43,11 @@ int main(int argc, char **argv)
     CHECK(!allowed(configured(settings, reusedId), Policy::Storage));
     CHECK(!allowed(-1, Policy::Shutdown) && !allowed(0, Policy::Shutdown));
     CHECK(!allowed(639, Policy::Shutdown)); // Legacy desktop defaults must not opt in.
+    CHECK(!allowsPresentation(-1) && !allowsPresentation(639));
+    settings.setValue(recorded, ControlPresentation);
+    CHECK(allowsPresentation(configured(settings, recorded)));
+    CHECK(!allowsPresentation(configured(settings, reusedId)));
+    CHECK(!allowed(ControlPresentation, ControlPresentation)); // Not a device-session capability.
     settings.setValue(recorded, Policy::Shutdown);
     CHECK(allowed(configured(settings, recorded), Policy::Shutdown));
     CHECK(!allowed(configured(settings, reusedId), Policy::Shutdown));

@@ -518,6 +518,7 @@ void DeviceSessionWire::refuse(Failure failure) {
 void DeviceSessionWire::finish(Failure failure, bool graceful) {
     if (phase_ == Idle) return;
     failure_ = failure;
+    finishedCapabilities_ = offered_;
     const bool wasProbe = lockProbe_, requestedProbe = wasProbe && !incoming_;
     const bool sendingSchedule = !outgoingSchedule_.isEmpty();
     outgoingSchedule_ = {};

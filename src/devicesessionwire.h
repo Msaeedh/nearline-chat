@@ -48,6 +48,8 @@ public:
     bool connectToDevice(const QString &id, const QByteArray &peerPin, quint32 caps);
     bool probeLockState(const QString &id, const QByteArray &peerPin);
     Failure failure() const { return failure_; }
+    bool incoming() const { return incoming_; }
+    quint32 finishedCapabilities() const { return finishedCapabilities_; }
     void endVoluntarily();
     void refuse(Failure failure);
     bool approveLocally(quint32 capabilities);
@@ -124,6 +126,7 @@ private:
     QElapsedTimer inputRate_;
     int inputsPerSecond_ = 0;
     Phase phase_ = Idle;
+    quint32 finishedCapabilities_ = 0;
     bool incoming_ = false, lockProbe_ = false;
     bool shutdownResultHandled_ = false;
     quint32 offered_ = 0, granted_ = 0;

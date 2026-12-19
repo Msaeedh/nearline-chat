@@ -82,10 +82,10 @@ Link::Link(LocalPairing *pairing, PeerHub *hub, Host *host, QObject *parent)
         const auto fingerprint = paired(id, QStringLiteral("phone"));
         if (fingerprint.size() != 32 || fingerprint != NearlineSecurity::fingerprint(socket->peerCertificate())) return;
 
-        // A paired phone can learn why it is waiting, but it does not receive
-        // a slide or control until the PC owner arms it and the output is safe.
+        // An authenticated paired phone can learn why it is waiting, but it
+        // cannot join without saved access and a ready audience display.
         const auto reason = !host_->available() ? QStringLiteral("unavailable")
-            : id != armed_ ? QStringLiteral("phone-not-enabled")
+            : (!permissionCheck_ || !permissionCheck_(id)) ? QStringLiteral("phone-permission-required")
             : !host_->ready() ? QStringLiteral("display-not-ready") : QString{};
         if (!reason.isEmpty()) {
             socket->setParent(this);
@@ -106,23 +106,16 @@ Link::Link(LocalPairing *pairing, PeerHub *hub, Host *host, QObject *parent)
         socket->setProperty("nearlineDedicatedToolSocket", true);
         publish();
     });
-    hostWasOpened_ = host_->opened();
     connect(host_, &Host::changed, this, [this] {
-        const bool opened = host_->opened();
-        const bool closedOutput = hostWasOpened_ && !opened;
-        hostWasOpened_ = opened;
-        if (closedOutput) disarm();
+        if (hosting_ && !host_->opened()) close();
         else if (hosting_) schedulePublish();
     });
     connect(pairing_, &LocalPairing::changed, this, [this] {
-        if (!armed_.isEmpty() && paired(armed_, QStringLiteral("phone")).isEmpty()) disarm();
+        if (hosting_ && paired(remote_, QStringLiteral("phone")) != pin_) close();
         if (!target_.isEmpty() && paired(target_, QStringLiteral("pc")).isEmpty()) disconnectPc();
     });
     connect(hub_, &PeerHub::activeChanged, this, [this] {
-        if (!hub_->active()) {
-            close();
-            if (!armed_.isEmpty()) disarm();
-        }
+        if (!hub_->active()) close();
     });
     watchdog_.setInterval(500);
     connect(&watchdog_, &QTimer::timeout, this, &Link::inspect);
@@ -141,19 +134,10 @@ QByteArray Link::paired(const QString &id, const QString &type) const {
     return {};
 }
 
-bool Link::arm(const QString &device) {
-    if (!host_->available() || paired(device, QStringLiteral("phone")).size() != 32)
-        return false;
-    disarm();
-    armed_ = device;
-    emit changed();
-    return true;
-}
-void Link::disarm() {
-    if (armed_.isEmpty()) return;
-    if (hosting_) close();
-    armed_.clear();
-    emit changed();
+void Link::checkPhonePermission() {
+    if (!hosting_ || (permissionCheck_ && permissionCheck_(remote_))) return;
+    const bool notified = send({{"op", "waiting"}, {"reason", "phone-permission-required"}});
+    close({}, notified);
 }
 bool Link::connectPc(const QString &device) {
 #if defined(Q_OS_ANDROID) || defined(NEARLINE_PRESENTER_LINK_FIXTURE)
@@ -215,7 +199,7 @@ void Link::adopt(QSslSocket *socket, const QString &remote, const QByteArray &pi
     activity_.restart();
     lastSend_.restart();
 }
-void Link::close(const QString &status) {
+void Link::close(const QString &status, bool graceful) {
     if (!socket_) return;
     auto *socket = socket_.data();
     socket_.clear();
@@ -223,7 +207,7 @@ void Link::close(const QString &status) {
         if (!status.isEmpty()) message_ = status;
         else if (ready_) message_ = tr("Connection lost. Reconnecting without changing the slide…");
         else if (message_.isEmpty() || message_ == tr("Connecting to the paired PC’s Presentation tool…"))
-            message_ = tr("On the PC, open Presentation and enable this phone.");
+            message_ = tr("On the PC, open Presentation and cover the audience display.");
     }
     hosting_ = ready_ = false;
     pin_.clear();
@@ -234,8 +218,14 @@ void Link::close(const QString &status) {
     clearStaging();
     clearThumbnails();
     disconnect(socket, nullptr, this, nullptr);
-    socket->abort();
-    socket->deleteLater();
+    if (graceful && socket->state() != QAbstractSocket::UnconnectedState) {
+        connect(socket, &QSslSocket::disconnected, socket, &QObject::deleteLater);
+        socket->disconnectFromHost();
+        QTimer::singleShot(1000, socket, [socket] { socket->abort(); socket->deleteLater(); });
+    } else {
+        socket->abort();
+        socket->deleteLater();
+    }
     emit changed();
 }
 void Link::inspect() {
@@ -301,10 +291,12 @@ void Link::read() {
             continue;
         }
         if (!hosting_) {
-            if (!ready_ && item.size() == 2 && op == "waiting"
+            if (item.size() == 2 && op == "waiting"
                     && socket_->property("nearlineTlsVerified").toBool()) {
                 const auto reason = item.value("reason").toString();
-                if (reason == "phone-not-enabled")
+                if (reason == "phone-permission-required")
+                    close(tr("On the PC, open Device Tools, edit access for this phone, and allow Presentation control."));
+                else if (reason == "phone-not-enabled")
                     close(tr("On the PC, open Presentation and enable this phone."));
                 else if (reason == "display-not-ready")
                     close(tr("On the PC, choose a separate extended display and select Cover audience display."));
@@ -334,7 +326,8 @@ void Link::read() {
             emit changed();
             continue;
         }
-        if (!host_->ready() || remote_ != armed_) { close(); return; }
+        if (!host_->ready()) { close(); return; }
+        if (!permissionCheck_ || !permissionCheck_(remote_)) { checkPhonePermission(); return; }
         if (op == "thumb-request") {
             if (!receiveThumbnail(item)) { close(); return; }
             continue;

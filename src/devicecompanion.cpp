@@ -92,7 +92,23 @@ void DeviceCompanion::stopPlaybackListening() {
 
 namespace {
 using SessionFailure = DeviceSessionWire::Failure;
-QString sessionFailureText(SessionFailure failure) {
+QString requestedToolLabel(quint32 capabilities) {
+    using Policy = NearlineDeviceAccess::Policy;
+    if (capabilities & Policy::Pointer) return DeviceCompanion::tr("Phone touchpad");
+    if (capabilities & Policy::Control) return DeviceCompanion::tr("Remote control");
+    switch (capabilities) {
+    case Policy::Screen: return DeviceCompanion::tr("Screen viewer");
+    case Policy::Clipboard: return DeviceCompanion::tr("Clipboard sync");
+    case Policy::Audio: return DeviceCompanion::tr("Playback audio");
+    case Policy::Lock: return DeviceCompanion::tr("Device lock");
+    case Policy::Storage: return DeviceCompanion::tr("Device storage");
+    case Policy::ExtendedDisplay: return DeviceCompanion::tr("Extended display");
+    case Policy::Shutdown: return DeviceCompanion::tr("Shut down PC");
+    case Policy::SystemMic: return DeviceCompanion::tr("Phone microphone");
+    default: return DeviceCompanion::tr("Device Tools");
+    }
+}
+QString sessionFailureText(SessionFailure failure, bool receiving = false, quint32 capabilities = 0) {
     QString text;
     switch (failure) {
     case SessionFailure::None: return DeviceCompanion::tr("Device session ended.");
@@ -115,7 +131,11 @@ QString sessionFailureText(SessionFailure failure) {
     case SessionFailure::LockPermission: text = DeviceCompanion::tr("Enable Android lock permission on the phone first."); break;
     case SessionFailure::NoExtendedDisplay: text = DeviceCompanion::tr("Windows did not find an existing extended display."); break;
     case SessionFailure::PermissionNotConfigured: text = DeviceCompanion::tr("The other device hasn’t set tool permissions for this pairing. Open Device Connections there and save access settings once."); break;
-    case SessionFailure::PermissionDisabled: text = DeviceCompanion::tr("The other device’s saved permissions don’t allow this tool."); break;
+    case SessionFailure::PermissionDisabled:
+        text = (receiving
+            ? DeviceCompanion::tr("This device blocked a %1 request. To allow it, select the requesting device in Device Tools and open Edit access to this device.")
+            : DeviceCompanion::tr("The other device blocked your %1 request. On that device, select this device in Device Tools and open Edit access to this device.")).arg(requestedToolLabel(capabilities));
+        break;
     case SessionFailure::PlatformPermission: text = DeviceCompanion::tr("The operating system did not grant the required access on the other device."); break;
     case SessionFailure::DisplaySelectionRequired: text = DeviceCompanion::tr("Choose an extended display in the PC’s saved access settings first."); break;
     case SessionFailure::SystemMicOutputRequired: text = DeviceCompanion::tr("Choose a verified VB-CABLE playback output on the PC in this phone’s Device Connections permissions."); break;
@@ -453,7 +473,7 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, Lane lane, 
         setState("idle", !lockMessage.isEmpty() ? lockMessage
                    : waitingShutdown ? withCode(DiagnosticCode::ShutdownNotConfirmed,
                        tr("No shutdown receipt was received. The PC may already be shutting down."))
-                   : wire_.failure() != SessionFailure::None ? sessionFailureText(wire_.failure())
+                   : wire_.failure() != SessionFailure::None ? sessionFailureText(wire_.failure(), wire_.incoming(), wire_.finishedCapabilities())
                    : waitingLock ? withCode(DiagnosticCode::DeviceLockSessionEnded, tr("Lock was not confirmed. The request ended."))
                                  : sessionFailureText(SessionFailure::None));
     });
@@ -688,7 +708,7 @@ bool DeviceCompanion::setAccessPermissions(const QString &id, int permissions) {
     settings.sync();
     if (settings.status() != QSettings::NoError) return false;
     if (incomingTrustedSession_ && requestedDevice_ == id &&
-            (incomingTrustedPermissions_ & ~quint32(permissions))) stop();
+            (incomingTrustedPermissions_ & ~(quint32(permissions) | NearlineDeviceAccess::ControlPresentation))) stop();
     for (auto *lane : {playbackLane_.get(), microphoneLane_.get()}) {
         if (lane && lane->incomingTrustedSession_ && lane->requestedDevice_ == id
                 && !NearlineDeviceAccess::allowed(permissions, lane->requested_)) lane->stop();

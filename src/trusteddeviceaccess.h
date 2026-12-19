@@ -9,7 +9,13 @@ namespace NearlineDeviceAccess {
 using Policy = NearlineDeviceSession::Policy;
 // This flag is a local storage-owner setting, never a requestable wire capability.
 constexpr quint32 KeepStorageOnDarkDisplay = 4096;
-constexpr quint32 Permissions = (Policy::All & ~quint32(Policy::WakeSetup)) | KeepStorageOnDarkDisplay;
+// Local, opt-in permission; not a DeviceSessionWire capability.
+constexpr quint32 ControlPresentation = 8192;
+constexpr quint32 Permissions = (Policy::All & ~quint32(Policy::WakeSetup)) | KeepStorageOnDarkDisplay | ControlPresentation;
+
+inline bool allowsPresentation(int grants) {
+    return grants >= 0 && (quint32(grants) & ControlPresentation);
+}
 
 inline bool keepsStorageOnDarkDisplay(int grants) {
     constexpr auto mask = quint32(Policy::Storage) | KeepStorageOnDarkDisplay;

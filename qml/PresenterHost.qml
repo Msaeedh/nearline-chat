@@ -8,8 +8,6 @@ ColumnLayout {
     id: view
     required property var app
     required property var host
-    property var link: null
-    property string phoneId: ""
     spacing: 9
 
     component PresenterAction: NLButton {
@@ -67,19 +65,6 @@ ColumnLayout {
         visible: !view.host.opened && audienceDisplay.count > 0
         text: qsTr("Cover audience display")
         onClicked: view.host.openOutput(audienceDisplay.currentValue, coverStyle.currentIndex)
-    }
-    PresenterAction {
-        objectName: "presenterArmPhone"
-        visible: !!view.link && (view.phoneId.length > 0 || view.link.armedDevice.length > 0)
-        text: !!view.link && view.link.armedDevice.length > 0 ? qsTr("Turn off phone control") : qsTr("Enable selected phone for this presentation")
-        onClicked: view.link.armedDevice.length ? view.link.disarm() : view.link.arm(view.phoneId)
-    }
-    Label {
-        Layout.fillWidth: true
-        visible: !!view.link && view.link.armedDevice.length > 0 && !view.host.ready
-        text: qsTr("Phone enabled. Cover the extended display to let it connect.")
-        color: view.app.hint
-        wrapMode: Text.Wrap
     }
     PresenterAction {
         objectName: "presenterChoosePdf"

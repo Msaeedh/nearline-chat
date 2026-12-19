@@ -158,6 +158,7 @@ int main(int argc, char **argv) {
         const auto peerId = QString::fromLatin1(fileRead(other + ".id"));
         const auto peerPin = QByteArray::fromHex(fileRead(other + ".pin"));
         auto phase = std::make_shared<int>(0);
+        link->setPhonePermissionCheck([phase, peerId](const QString &id) { return id == peerId && *phase > 0 && *phase < 3; });
         auto *poll = new QTimer(link);
         poll->setInterval(45);
         QObject::connect(poll, &QTimer::timeout, &app, [&, phase, host, link, peerId, peerPin] {
@@ -166,9 +167,9 @@ int main(int argc, char **argv) {
                 if (*phase == 0 && hub.deviceSessionAvailability(peerId, peerPin) == Route::Ready) {
                     if (!link->connectPc(peerId)) { app.exit(110); return; }
                     ++*phase;
-                } else if (*phase == 1 && link->message().contains("enable this phone")) {
+                } else if (*phase == 1 && link->message().contains("allow Presentation control")) {
                     // A round trip is confirmed by the second wait state below.
-                    if (!fileWrite("presenter-waiting-for-arm", "ok")) { app.exit(111); return; }
+                    if (!fileWrite("presenter-waiting-for-permission", "ok")) { app.exit(111); return; }
                     ++*phase;
                 } else if (*phase == 2 && link->message().contains("Cover audience display")) {
                     if (link->connected() || !fileWrite("presenter-waiting-for-cover", "ok")) { app.exit(112); return; }
@@ -186,11 +187,13 @@ int main(int argc, char **argv) {
                     if (link->snapshot().value("page").toInt() != 2 || !fileWrite("presenter-reconnected", "ok")) {
                         app.exit(116); return;
                     }
+                    ++*phase;
+                } else if (*phase == 6 && !link->connected() && link->message().contains("allow Presentation control")) {
+                    if (!fileWrite("presenter-grant-revoked", "ok")) { app.exit(117); return; }
                     app.exit(0);
                 }
             } else {
-                if (*phase == 0 && fileRead("presenter-waiting-for-arm") == "ok") {
-                    if (!link->arm(peerId)) { app.exit(117); return; }
+                if (*phase == 0 && fileRead("presenter-waiting-for-permission") == "ok") {
                     ++*phase;
                 } else if (*phase == 1 && fileRead("presenter-waiting-for-cover") == "ok") {
                     if (!host->openOutput("fixture output", 0)) { app.exit(118); return; }
@@ -199,7 +202,11 @@ int main(int argc, char **argv) {
                     host->jump(1);
                     ++*phase;
                 } else if (*phase == 2 && fileRead("presenter-reconnected") == "ok") {
-                    app.exit(host->page() == 2 && host->live() ? 0 : 119);
+                    if (host->page() != 2 || !host->live()) { app.exit(119); return; }
+                    ++*phase;
+                    link->checkPhonePermission();
+                } else if (*phase == 3 && fileRead("presenter-grant-revoked") == "ok") {
+                    app.exit(0);
                 }
             }
         });

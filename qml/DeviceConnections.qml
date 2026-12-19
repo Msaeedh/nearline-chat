@@ -80,7 +80,8 @@ Item {
         { bit: 512, title: qsTr("View an existing extended display"), shown: pc },
         // Unlike the legacy default grants, remote shutdown is always opt-in.
         { bit: 1024, title: qsTr("Allow this phone to shut down this PC"), shown: windows && !!device && device.device_type === "phone" },
-        { bit: 2048, title: qsTr("Accept microphone audio from this phone"), shown: windows && !!device && device.device_type === "phone" }
+        { bit: 2048, title: qsTr("Accept microphone audio from this phone"), shown: windows && !!device && device.device_type === "phone" },
+        { bit: 8192, title: qsTr("Allow this phone to control presentations"), shown: windows && !!device && device.device_type === "phone" }
     ]
     function setupAccess() {
         if (!device) return
@@ -642,8 +643,6 @@ Item {
                     sourceComponent: PresenterHost {
                         app: devicePanel.app
                         host: devicePanel.presenter
-                        link: devicePanel.presenterLink
-                        phoneId: !devicePanel.reachable || devicePanel.targetPc ? "" : devicePanel.selectedId
                     }
                 }
                 Loader {
