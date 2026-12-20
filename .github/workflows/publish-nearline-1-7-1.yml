@@ -20,8 +20,8 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: Msaeedh/nearline-chat
-      SOURCE_RUN: '50636958361'
-      SOURCE_SHA: '3598659f7f54476f5eb3130d53a33715baf4e71e'
+      SOURCE_RUN: '50637657967'
+      SOURCE_SHA: '599c25bd2ff7ec685249f7478fe6e87bc3d2e83c'
       TAG: v1.7.1
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
