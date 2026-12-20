@@ -36,7 +36,8 @@ The 1.0 release candidate adds a room Invite layout that keeps the complete QR c
 
 ## Downloads and release history
 
-**Preview: [v1.7.0](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.7.0).** Includes linked-device tabs, clipboard sharing, **Phone as PC Speaker & Mic**, a short playback buffer, and background-delivery and file workflow improvements. The [release notes](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.7.0) explain the Android backup and upgrade steps. Stable remains v1.5.1.
+**Preview: [v1.7.1](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.7.1).**
+Includes Daylight Blue, a compact sidebar, offline paired devices in My Devices, touchpad improvements, and less idle Android work. [Release notes and downloads](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.7.1). This Preview does not replace Stable.
 
 **Latest stable release: v1.5.1.** The Windows ZIP is portable. The Android APK uses debug signing, so a differently signed version may need to be uninstalled before upgrading.
 
@@ -309,7 +310,8 @@ If CMake can’t locate Qt, set `CMAKE_PREFIX_PATH` to the Qt installation for y
 
 ### دانلود و تاریخچهٔ نسخه‌ها
 
-**پیش‌نمایش: [v1.7.0](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.7.0).** تب‌های دستگاه‌های متصل، اشتراک کلیپ‌بورد، استفاده از گوشی به‌عنوان بلندگو و میکروفون کامپیوتر، پخش روان‌تر صدا و بهبود دریافت در پس‌زمینه و مدیریت فایل. راهنمای پشتیبان‌گیری و ارتقای اندروید در [یادداشت انتشار](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.7.0) آمده است. نسخهٔ پایدار همچنان v1.5.1 است.
+**پیش‌نمایش: [v1.7.1](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.7.1).**
+پوستهٔ Daylight Blue، نوار کناری کوچک‌تر، نمایش دستگاه‌های قطع‌شده در My Devices، بهبود تاچ‌پد و کاهش کار اضافی در اندروید. این نسخه جای نسخهٔ پایدار را نمی‌گیرد.
 
 **آخرین انتشار پایدار گیت‌هاب: v1.5.1**
 
