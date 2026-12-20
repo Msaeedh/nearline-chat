@@ -17,7 +17,6 @@ MultiPointTouchArea {
     property bool longClick: false
     property bool dragging: false
     property bool doubleCandidate: false
-    property double lastTap: 0
     property point lastTapPosition: Qt.point(0, 0)
     property point origin: Qt.point(0, 0)
     property point previous: Qt.point(0, 0)
@@ -43,14 +42,24 @@ MultiPointTouchArea {
             bridge.touchpadScroll(steps)
         }
     }
+    function leftClick() {
+        bridge.touchpadClick(false)
+        area.clickGesture()
+    }
+    function flushPendingTap() {
+        if (!pendingTap.running) return
+        pendingTap.stop()
+        leftClick()
+    }
     function reset(forgetTap) {
         longPress.stop()
         if (dragging) bridge.touchpadButton(false)
         dragging = moved = longClick = doubleCandidate = false
         peak = dx = dy = wheel = 0
         multiDelta = Qt.point(0, 0)
-        if (forgetTap) lastTap = 0
+        if (forgetTap) pendingTap.stop()
     }
+    onDragGestureChanged: if (!dragGesture) flushPendingTap()
     onEnabledChanged: if (!enabled) reset(true)
     onVisibleChanged: if (!visible) reset(true)
     Component.onDestruction: if (dragging) bridge.touchpadButton(false)
@@ -62,16 +71,23 @@ MultiPointTouchArea {
         origin = previous = point
         multiDelta = Qt.point(0, 0)
         if (n === 1) {
-            doubleCandidate = dragGesture && Date.now() - lastTap < 320
-                && Math.hypot(point.x - lastTapPosition.x, point.y - lastTapPosition.y) < 38
-            lastTap = 0
-            longPress.restart()
+            doubleCandidate = dragGesture && pendingTap.running
+                && Math.hypot(point.x - lastTapPosition.x, point.y - lastTapPosition.y) <= 64
+            if (doubleCandidate) {
+                // Consume the first tap. Sending it before the second press can
+                // turn a title-bar drag into a Windows double-click/maximize.
+                pendingTap.stop()
+            } else {
+                flushPendingTap()
+                longPress.restart()
+            }
         } else {
             longPress.stop()
             if (dragging) bridge.touchpadButton(false)
             dragging = false
             dx = dy = wheel = 0
-            lastTap = 0
+            flushPendingTap()
+            doubleCandidate = false
         }
     }
     onUpdated: {
@@ -103,11 +119,16 @@ MultiPointTouchArea {
         if (count()) return
         flush()
         if (dx || dy) flush()
-        if (peak === 1 && !moved && !longClick && longPress.running) {
-            bridge.touchpadClick(false)
-            lastTap = Date.now()
-            lastTapPosition = origin
-            area.clickGesture()
+        if (peak === 1 && !moved && !longClick) {
+            if (doubleCandidate) {
+                leftClick()
+                leftClick()
+            } else if (longPress.running && dragGesture) {
+                lastTapPosition = origin
+                pendingTap.restart()
+            } else if (longPress.running) {
+                leftClick()
+            }
         } else if (peak === 3 && Math.abs(multiDelta.y) >= 45 && Math.abs(multiDelta.y) > Math.abs(multiDelta.x)) {
             bridge.touchpadGesture(multiDelta.y > 0 ? 0 : 1)
         } else if (peak === 4 && Math.abs(multiDelta.x) >= 45 && Math.abs(multiDelta.x) > Math.abs(multiDelta.y)) {
@@ -116,6 +137,11 @@ MultiPointTouchArea {
         reset(false)
     }
     onCanceled: reset(true)
+    Timer {
+        id: pendingTap
+        interval: 420
+        onTriggered: if (area.enabled && area.visible) area.leftClick()
+    }
     Timer {
         id: longPress
         interval: 520

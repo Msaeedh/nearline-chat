@@ -169,7 +169,7 @@ ApplicationWindow {
     readonly property bool sidebarVisible: !compact || (!roomWorkspaceVisible && !mobileConversation)
     property var forwardLocations: []
     property bool replayingNavigation: false
-    readonly property bool pairedConversation: !internetMode && pairedNearbyIds.includes(activePeerId)
+    property string myDevicesChat: ""
     readonly property bool navigationAvailable: !nameSheet.opened && !inviteSheet.opened
         && !noticeSheet.opened && !leaveRoomSheet.opened && !deleteChatSheet.opened
         && !peerProfileSheet.opened && !roomQrScanner.opened && !helpAbout.opened && !messageReaction.opened
@@ -223,7 +223,7 @@ ApplicationWindow {
     }
     readonly property bool typingOnPhone: Qt.platform.os === "android" && Qt.inputMethod.visible
     readonly property var themePreset: Themes.presets[preferences.themeMode] || null
-    readonly property bool dark: preferences.themeMode !== "light" && preferences.themeMode !== "peach"
+    readonly property bool dark: !Themes.isLight(preferences.themeMode)
     readonly property bool hacker: preferences.themeMode === "hacker"
     readonly property string choice: preferences.paletteName
     readonly property color accent: themePreset ? Themes.accent(themePreset, choice, dark) : hacker
@@ -575,7 +575,9 @@ ApplicationWindow {
             } else if (internetMode) {
                 if (!(openRoomId.length ? showRoomDirectory() : chooseNetwork(false))) return false
             } else {
+                const returnToMyDevices = myDevicesChat.length > 0 && activePeerId === myDevicesChat
                 leaveConversation()
+                if (returnToMyDevices) localPairingSheet.open()
             }
         } finally {
             replayingNavigation = false
@@ -684,6 +686,7 @@ ApplicationWindow {
     }
 
     function enterPeer(peerId) {
+        myDevicesChat = ""
         clearForwardNavigation()
         if (accountSheet.docked && accountSheet.opened) accountSheet.close()
         stash()
@@ -695,6 +698,7 @@ ApplicationWindow {
         }
     }
     function leaveConversation() {
+        myDevicesChat = ""
         stash()
         mobileConversation = false
         internetDirect = false
@@ -1007,8 +1011,36 @@ ApplicationWindow {
         focusColor: win.accent
     }
     component DrawerAction: Action {
+        id: drawerAction
+        property string glyph: ""
         Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        leftPadding: 10
+        rightPadding: 10
+        topPadding: 6
+        bottomPadding: 6
         Accessible.name: text
+
+        contentItem: RowLayout {
+            spacing: 9
+            Loader {
+                active: drawerAction.glyph.length > 0
+                visible: active
+                Layout.preferredWidth: 20
+                Layout.preferredHeight: 20
+                sourceComponent: drawerAction.glyph === "shared" ? drawerSharedIcon : drawerLineIcon
+            }
+            LabelText {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: drawerAction.text
+                font: drawerAction.font
+                elide: Text.ElideRight
+                verticalAlignment: Text.AlignVCenter
+            }
+        }
+        Component { id: drawerSharedIcon; SharedAreaIcon { ink: win.accent } }
+        Component { id: drawerLineIcon; NavigationIcon { glyph: drawerAction.glyph; ink: win.accent } }
     }
     component AccentAction: Action {
         base: win.accent
@@ -1493,6 +1525,7 @@ ApplicationWindow {
                         Layout.fillWidth: win.compact
                         Layout.preferredWidth: win.compact ? -1 : Math.max(258, Math.min(330, win.width * 0.27))
                         color: win.sidebar
+                        clip: true
 
                         ColumnLayout {
                             anchors.fill: parent
@@ -1551,35 +1584,46 @@ ApplicationWindow {
                                     }
                                 }
                             }
-                            RowLayout {
+                            Flow {
+                                id: homePinActions
+                                objectName: "homePinActions"
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                Layout.preferredWidth: 0
                                 visible: win.selectingHomeChats
                                 spacing: 4
-                                Action { objectName: "homePinSelected"; text: qsTr("Pin"); enabled: win.selectedHomeChats.length > 0; onClicked: win.saveSelectedPins(true) }
-                                Action { objectName: "homeUnpinSelected"; text: qsTr("Unpin"); enabled: win.selectedHomeChats.length > 0; onClicked: win.saveSelectedPins(false) }
+                                Action { width: Math.min(implicitWidth, homePinActions.width); objectName: "homePinSelected"; text: qsTr("Pin"); enabled: win.selectedHomeChats.length > 0; onClicked: win.saveSelectedPins(true) }
+                                Action { width: Math.min(implicitWidth, homePinActions.width); objectName: "homeUnpinSelected"; text: qsTr("Unpin"); enabled: win.selectedHomeChats.length > 0; onClicked: win.saveSelectedPins(false) }
                                 Action { text: "↑"; Accessible.name: qsTr("Move selected pin up"); enabled: win.selectedHomeChats.length === 1 && preferences.conversationPins.indexOf(win.selectedHomeChats[0]) >= 0; onClicked: win.moveSelectedPin(-1) }
                                 Action { text: "↓"; Accessible.name: qsTr("Move selected pin down"); enabled: win.selectedHomeChats.length === 1 && preferences.conversationPins.indexOf(win.selectedHomeChats[0]) >= 0; onClicked: win.moveSelectedPin(1) }
                             }
                             Flow {
+                                id: homeReadActions
+                                objectName: "homeReadActions"
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                Layout.preferredWidth: 0
                                 visible: win.selectingHomeChats
                                 spacing: 4
                                 Action {
+                                    width: Math.min(implicitWidth, homeReadActions.width)
                                     text: qsTr("Select all")
                                     onClicked: win.selectedHomeChats = (win.homeTab === 0 ? win.sortedNearby : win.sortedRooms)
                                         .map(row => (win.homeTab === 0 ? "peer:" : "room:") + row.id)
                                 }
                                 Action {
+                                    width: Math.min(implicitWidth, homeReadActions.width)
                                     text: qsTr("Mark as read")
                                     enabled: win.selectedHomeChats.length > 0
                                     onClicked: { win.markChatsRead(win.selectedHomeChats); win.selectedHomeChats = [] }
                                 }
                                 Action {
+                                    width: Math.min(implicitWidth, homeReadActions.width)
                                     text: qsTr("Mark as unread")
                                     enabled: win.selectedHomeChats.length > 0
                                     onClicked: { for (const key of win.selectedHomeChats) win.flagUnread(key); win.selectedHomeChats = [] }
                                 }
-                                Action { text: qsTr("Mark all as read"); onClicked: win.markAllConversationsRead() }
+                                Action { width: Math.min(implicitWidth, homeReadActions.width); text: qsTr("Mark all as read"); onClicked: win.markAllConversationsRead() }
                             }
                             RowLayout {
                                 Layout.fillWidth: true
@@ -1888,14 +1932,15 @@ ApplicationWindow {
                                                 id: roomsSidebarHeader
                                                 objectName: "roomsSidebarHeader"
                                                 Layout.fillWidth: true
-                                                spacing: 8
+                                                Layout.minimumWidth: 0
+                                                spacing: 6
                                                 ColumnLayout {
                                                     Layout.fillWidth: true
+                                                    Layout.minimumWidth: 0
                                                     spacing: 2
-                                                    BadgeText { text: qsTr("LOCAL AND ONLINE"); Layout.fillWidth: true }
-                                                    LabelText { text: qsTr("Rooms"); font.pixelSize: 22; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                                                    BadgeText { text: qsTr("LOCAL AND ONLINE"); Layout.fillWidth: true; elide: Text.ElideRight }
+                                                    LabelText { text: qsTr("Rooms"); font.pixelSize: 22; font.weight: Font.DemiBold; Layout.fillWidth: true; elide: Text.ElideRight }
                                                 }
-
                                             }
                                             Button {
                                                 id: sidebarMentionLink
@@ -2013,6 +2058,7 @@ ApplicationWindow {
                                         text: qsTr("Edit your profile")
                                         Accessible.name: text
                                         Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
                                         implicitHeight: 49
                                         hoverEnabled: true
                                         onClicked: win.showSettings(4)
@@ -2030,11 +2076,13 @@ ApplicationWindow {
                                             }
                                             ColumnLayout {
                                                 Layout.fillWidth: true
+                                                Layout.minimumWidth: 0
                                                 spacing: 2
-                                                LabelText { text: lanMesh.displayName || qsTr("This device"); font.weight: Font.DemiBold; Layout.fillWidth: true }
+                                                LabelText { text: lanMesh.displayName || qsTr("This device"); font.weight: Font.DemiBold; Layout.fillWidth: true; elide: Text.ElideRight }
                                                 SmallText {
                                                     text: lanMesh.temporaryProfile ? qsTr("Temporary PC profile") : qsTr("Your profile")
                                                     Layout.fillWidth: true
+                                                    elide: Text.ElideRight
                                                 }
                                             }
                                             LabelText { text: "›"; color: win.accent; font.pixelSize: 20; Accessible.ignored: true }
@@ -2042,7 +2090,9 @@ ApplicationWindow {
                                     }
                                     Button {
                                         objectName: "profileSharedFilesShortcut"
-                                        Layout.preferredWidth: 48
+                                        Layout.minimumWidth: 44
+                                        Layout.preferredWidth: 44
+                                        Layout.maximumWidth: 44
                                         Layout.preferredHeight: 48
                                         hoverEnabled: true
                                         Accessible.name: qsTr("Edit my Shared Files")
@@ -2086,6 +2136,8 @@ ApplicationWindow {
                         parent: win.compact && win.roomWorkspaceVisible
                                 ? roomWorkspace.directoryHeader : roomsSidebarHeader
                         objectName: "roomJoinOrCreate"
+                        Layout.minimumWidth: 44
+                        Layout.maximumWidth: win.compact ? Infinity : Math.floor(peoplePane.width * 0.53)
                         text: qsTr("Join / Create")
                         Accessible.name: qsTr("Join or create a room")
                         visible: win.compact && win.roomWorkspaceVisible
@@ -2158,7 +2210,7 @@ ApplicationWindow {
                                     AppIconAction {
                                         objectName: "backToPeopleButton"
                                         glyph: "back"
-                                        Accessible.name: win.pairedConversation ? qsTr("Back to Connected Devices")
+                                        Accessible.name: win.myDevicesChat.length && win.activePeerId === win.myDevicesChat ? qsTr("Back to My Devices")
                                             : win.internetMode ? qsTr("Back to room") : qsTr("Back to nearby people")
                                         onClicked: win.goBack()
                                     }
@@ -3440,7 +3492,7 @@ ApplicationWindow {
         // Explicit side sheet. Android's system edge gestures never open it.
         x: 0
         y: 0
-        width: Math.min(290, win.width * 0.86)
+        width: Math.min(254, win.width * 0.82)
         height: parent ? parent.height : win.height
         modal: true
         focus: true
@@ -3465,10 +3517,11 @@ ApplicationWindow {
                 spacing: 3
                 ColumnLayout {
                     Layout.fillWidth: true
-                    Layout.margins: 12
+                    Layout.margins: 10
                     spacing: 3
                     RowLayout {
                         Layout.fillWidth: true
+                        Image { source: "nearline-launcher.png"; fillMode: Image.PreserveAspectFit; Layout.preferredWidth: 24; Layout.preferredHeight: 24; Accessible.ignored: true }
                         LabelText {
                             id: navigationHeading
                             Layout.fillWidth: true
@@ -3485,6 +3538,7 @@ ApplicationWindow {
                         }
                     }
                     DrawerAction {
+                        glyph: "profile"
                         text: lanMesh.displayName || qsTr("My profile")
                         Accessible.name: qsTr("My profile")
                         onClicked: { mainNavigation.close(); win.showSettings(4) }
@@ -3497,33 +3551,35 @@ ApplicationWindow {
                     }
                     Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: win.divider }
                     DrawerAction {
+                        glyph: "shared"
                         text: qsTr("Shared Files")
                         onClicked: { mainNavigation.close(); win.openMySharedFiles() }
                     }
                     DrawerAction {
+                        glyph: "downloads"
                         text: qsTr("Downloads")
                         onClicked: { mainNavigation.close(); win.openLocalDownloads() }
                     }
                     DrawerAction {
                         objectName: "drawerDeviceConnectionsButton"
                         visible: deviceCompanion.supported
+                        glyph: "tools"
                         text: qsTr("Device Tools")
                         onClicked: { mainNavigation.close(); deviceConnections.open() }
                     }
                     DrawerAction {
-                        text: qsTr("Connected Devices")
-                        onClicked: { mainNavigation.close(); localPairingSheet.openHistory() }
-                    }
-                    DrawerAction {
+                        glyph: "todo"
                         text: qsTr("Private To-do")
                         onClicked: { mainNavigation.close(); privateTasks.open() }
                     }
                     DrawerAction {
                         objectName: "drawerSettingsButton"
+                        glyph: "settings"
                         text: qsTr("Settings")
                         onClicked: { mainNavigation.close(); win.showSettings(0) }
                     }
                     DrawerAction {
+                        glyph: "help"
                         text: qsTr("Help and About")
                         onClicked: { mainNavigation.close(); helpAbout.open() }
                     }
@@ -3543,7 +3599,15 @@ ApplicationWindow {
         bridge: localPairing
         toolsBridge: deviceCompanion
         devices: win.ownNearbyDevices
+        chatPeers: win.nearbyById
         onControlsRequested: function(peerId) { deviceConnections.open(peerId) }
+        onChatRequested: function(peerId, filesOnly) {
+            win.enterNearby(peerId)
+            if (!win.internetMode && win.activePeerId === peerId) {
+                win.myDevicesChat = peerId
+                if (filesOnly) win.openConversationFiles(false)
+            }
+        }
     }
     PrivateTasks { id: privateTasks; appWindow: win; taskStore: privateTaskStore; taskSync: privateTaskSync; windowsReminders: windowsTaskReminderOptions }
     DeviceSchedules {

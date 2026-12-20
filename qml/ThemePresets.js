@@ -2,7 +2,17 @@
 
 // Semantic colors keep chat, dialogs and Settings consistent. Explicitly
 // chosen palettes can change the accent without replacing a preset's surfaces.
+function isLight(theme) {
+    return theme === "light" || theme === "daylight" || theme === "peach"
+}
+
 var presets = ({
+    daylight: {
+        canvas: "#eef5fa", sidebar: "#f8fbff", raised: "#ffffff",
+        divider: "#aebfd0", ink: "#18304a", hint: "#425e78",
+        accent: "#1d5e91", accentInk: "#ffffff", tone: "#d9eaf7",
+        settings: "#edf4fa", wallpaper: "#ebf3f9"
+    },
     violet: {
         canvas: "#151221", sidebar: "#1d172d", raised: "#282037",
         divider: "#514365", ink: "#f7f2ff", hint: "#c5b8d7",

@@ -20,7 +20,8 @@
 namespace {
 constexpr int frameLimit = 2048;
 constexpr int pairLimit = 12;
-constexpr qint64 fileLimit = 32768;
+constexpr int unpairedLimit = 48;
+constexpr qint64 fileLimit = 128 * 1024;
 
 QByteArray digest(const QByteArray &input) {
     return QCryptographicHash::hash(input, QCryptographicHash::Sha256);
@@ -186,6 +187,20 @@ QVariantList LocalPairing::devices() const {
     rows.removeIf([](const QVariant &entry) {
         return entry.toMap().value("device_disabled").toBool();
     });
+    return rows;
+}
+
+QVariantList LocalPairing::unpairedDevices() const {
+    QVariantList rows;
+    auto ids = unpaired_.keys();
+    ids.sort();
+    for (const auto &id : ids) {
+        const auto row = unpaired_.value(id);
+        rows.push_back(QVariantMap{{"device_id", id}, {"device_name", row.name},
+            {"device_type", row.type}, {"device_suffix", row.suffix},
+            {"device_nickname", row.nickname},
+            {"device_label", label(row.nickname.isEmpty() ? row.name : row.nickname, row.type, row.suffix)}});
+    }
     return rows;
 }
 
@@ -513,6 +528,7 @@ void LocalPairing::clear(const QString &message, bool paired, bool graceful) {
     savedDuringHandshake_ = false;
     pendingPermissions_ = -1;
     const auto completedId = paired ? peerId_ : QString{};
+    if (!completedId.isEmpty()) unpaired_.remove(completedId);
     phase_ = Phase::Idle;
     state_ = paired ? QStringLiteral("paired") : QStringLiteral("idle");
     message_ = resultMessage;
@@ -547,17 +563,38 @@ QByteArray LocalPairing::pairingScope(const QString &id) const {
     return it == pairs_.cend() || it->pending ? QByteArray{} : it->scope;
 }
 
-bool LocalPairing::forget(const QString &id) {
-    if (!pairs_.contains(id)) return false;
+bool LocalPairing::unpair(const QString &id) {
+    const auto row = pairs_.constFind(id);
+    if (row == pairs_.cend() || row->pending) return false;
     auto next = pairs_;
     next.remove(id);
-    if (!persist(next)) {
-        message_ = error(1131, tr("Could not forget the paired device."));
+    auto archive = unpaired_;
+    // Never block revocation: bound history, retaining the current record.
+    if (!archive.contains(id) && archive.size() >= unpairedLimit)
+        archive.erase(archive.begin());
+    archive.insert(id, {row->name, row->type, row->suffix, row->nickname});
+    if (!persist(next, &archive)) {
+        message_ = error(1131, tr("Could not unpair the device."));
         emit changed();
         return false;
     }
-    pairs_ = next;
+    pairs_ = std::move(next);
+    unpaired_ = std::move(archive);
     emit candidatesChanged();
+    emit changed();
+    return true;
+}
+
+bool LocalPairing::forget(const QString &id) {
+    if (pairs_.contains(id) || !unpaired_.contains(id)) return false;
+    auto archive = unpaired_;
+    archive.remove(id);
+    if (!persist(pairs_, &archive)) {
+        message_ = error(1131, tr("Could not forget the unpaired device."));
+        emit changed();
+        return false;
+    }
+    unpaired_ = std::move(archive);
     emit changed();
     return true;
 }
@@ -567,7 +604,7 @@ QString LocalPairing::diskPath() const {
     return base.isEmpty() || selfId_.isEmpty() ? QString{} : QDir(base).filePath(QStringLiteral("local-paired-devices-v1.json"));
 }
 
-bool LocalPairing::persist(const QHash<QString, Pair> &rows) const {
+bool LocalPairing::persist(const QHash<QString, Pair> &rows, const QHash<QString, Unpaired> *archive) const {
     const auto path = diskPath();
     const auto pin = NearlineSecurity::deviceFingerprint();
     if (path.isEmpty() || pin.size() != 32 || !QDir().mkpath(QFileInfo(path).path())) return false;
@@ -576,8 +613,17 @@ bool LocalPairing::persist(const QHash<QString, Pair> &rows) const {
         list.append(QJsonObject{{"id", it.key()}, {"name", it->name}, {"type", it->type},
                                  {"pin", QString::fromLatin1(it->pin.toHex())}, {"suffix", it->suffix}, {"permissions", it->permissions}, {"pending", it->pending}, {"scope", QString::fromLatin1(it->scope.toHex())},
                                  {"nickname", it->nickname}, {"disabled", it->disabled}});
+    QJsonArray history;
+    const auto &finished = archive ? *archive : unpaired_;
+    for (auto it = finished.cbegin(); it != finished.cend(); ++it) {
+        // Save display metadata only: no old key, fingerprint, or permissions.
+        const auto paired = rows.constFind(it.key());
+        if (paired != rows.cend() && !paired->pending) continue;
+        history.append(QJsonObject{{"id", it.key()}, {"name", it->name}, {"type", it->type},
+                                 {"suffix", it->suffix}, {"nickname", it->nickname}});
+    }
     const auto bytes = QJsonDocument(QJsonObject{{"self", selfId_}, {"pin", QString::fromLatin1(pin.toHex())},
-                                                   {"devices", list}}).toJson(QJsonDocument::Compact);
+                                                   {"devices", list}, {"unpaired", history}}).toJson(QJsonDocument::Compact);
     QSaveFile file(path);
     file.setDirectWriteFallback(false);
     return bytes.size() <= fileLimit && file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.commit();
@@ -585,6 +631,7 @@ bool LocalPairing::persist(const QHash<QString, Pair> &rows) const {
 
 void LocalPairing::load() {
     pairs_.clear();
+    unpaired_.clear();
     QFile file(diskPath());
     if (!file.open(QIODevice::ReadOnly) || file.size() > fileLimit) return;
     const auto root = QJsonDocument::fromJson(file.read(fileLimit + 1)).object();
@@ -617,4 +664,19 @@ void LocalPairing::load() {
                            nickname.size() <= 60 ? nickname : QString{}, o.value("disabled").toBool()});
         if (pairs_.size() >= pairLimit) break;
     }
+    static const QRegularExpression historyDigits(QStringLiteral("^[0-9]{4}$"));
+    for (const auto &value : root.value("unpaired").toArray()) {
+        const auto row = value.toObject();
+        const auto id = row.value("id").toString();
+        const auto name = row.value("name").toString();
+        const auto type = normalizedType(row.value("type").toString());
+        const auto suffix = row.value("suffix").toString();
+        const auto nickname = row.value("nickname").toString().trimmed();
+        if (!validId(id) || id == selfId_ || name.isEmpty() || name.size() > 100 || type.isEmpty()
+                || !historyDigits.match(suffix).hasMatch() || nickname.size() > 60 || pairs_.contains(id))
+            continue;
+        unpaired_.insert(id, {name, type, suffix, nickname});
+        if (unpaired_.size() >= unpairedLimit) break;
+    }
+
 }

@@ -157,14 +157,30 @@ int main(int argc, char **argv) {
         const auto otherId = QString::fromLatin1(fileRead(other + ".id"));
         pairing.setSelf(selfId, QStringLiteral("Renamed after restart"), phone ? QStringLiteral("phone") : QStringLiteral("pc"));
         const auto row = pairing.devices().value(0).toMap();
-        return pairing.verifiedPeer(pin) == otherId && pairing.pairingPermissions(otherId) == (phone ? 0 : 32)
+        const bool restored = pairing.verifiedPeer(pin) == otherId && pairing.pairingPermissions(otherId) == (phone ? 0 : 32)
             && pairing.pairingScope(otherId).size() == 32
             && pairing.pairingScope(otherId).toHex() == fileRead(own + ".pair-scope")
             && row.value("device_name") == peerName
             && row.value("device_suffix").toString().size() == 4
             && row.value("device_suffix").toString().toLatin1() == fileRead(own + ".suffix")
             && row.value("device_label").toString().startsWith((phone ? peerName : QStringLiteral("My test phone")) + QStringLiteral(" ["))
-            && pairing.forget(otherId) && pairing.devices().isEmpty() ? 0 : 4;
+            && !pairing.forget(otherId);
+        if (!restored || !pairing.unpair(otherId) || !pairing.devices().isEmpty()
+            || !pairing.knownDevices().isEmpty() || !pairing.verifiedPeer(pin).isEmpty()
+            || !pairing.rememberedPeer(pin).isEmpty() || pairing.pairingPermissions(otherId) >= 0
+            || !pairing.pairingScope(otherId).isEmpty())
+            return 4;
+        LocalPairing afterUnpair;
+        afterUnpair.setSelf(selfId, selfName, phone ? QStringLiteral("phone") : QStringLiteral("pc"));
+        const auto unpaired = afterUnpair.unpairedDevices().value(0).toMap();
+        if (unpaired.value("device_id").toString() != otherId
+            || unpaired.value("device_label") != row.value("device_label")
+            || unpaired.contains("fingerprint") || !afterUnpair.verifiedPeer(pin).isEmpty()
+            || !afterUnpair.forget(otherId) || !afterUnpair.unpairedDevices().isEmpty())
+            return 5;
+        LocalPairing afterForget;
+        afterForget.setSelf(selfId, selfName, phone ? QStringLiteral("phone") : QStringLiteral("pc"));
+        return afterForget.unpairedDevices().isEmpty() && afterForget.devices().isEmpty() ? 0 : 6;
     }
     hub.setDisplayName(selfName);
     QObject::connect(&hub, &PeerHub::peersChanged, &app, [&] {

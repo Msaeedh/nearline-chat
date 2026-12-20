@@ -24,6 +24,7 @@ class LocalPairing final : public QObject {
     Q_PROPERTY(QVariantList candidates READ candidates NOTIFY candidatesChanged)
     Q_PROPERTY(QVariantList devices READ devices NOTIFY changed)
     Q_PROPERTY(QVariantList knownDevices READ knownDevices NOTIFY changed)
+    Q_PROPERTY(QVariantList unpairedDevices READ unpairedDevices NOTIFY changed)
 public:
     explicit LocalPairing(QObject *parent = nullptr);
 #ifdef NEARLINE_PAIRING_SMOKE
@@ -35,6 +36,7 @@ public:
     QString verifiedPeer(const QByteArray &certificatePin) const;
     QVariantList devices() const;
     QVariantList knownDevices() const;
+    QVariantList unpairedDevices() const;
     QString rememberedPeer(const QByteArray &certificatePin) const;
     Q_INVOKABLE bool setPairingNickname(const QString &name);
     Q_INVOKABLE bool setDeviceNickname(const QString &peerId, const QString &name);
@@ -56,6 +58,7 @@ public:
     int pairingPermissions(const QString &id) const;
     QByteArray pairingScope(const QString &id) const;
     Q_INVOKABLE void cancel();
+    Q_INVOKABLE bool unpair(const QString &peerId);
     Q_INVOKABLE bool forget(const QString &peerId);
 
 signals:
@@ -66,6 +69,7 @@ signals:
 private:
     struct Route { QString id, name, type, address; QByteArray pin; quint16 port = 0; };
     struct Pair { QString name, type; QByteArray pin; QString suffix; int permissions = -1; bool pending = false; QByteArray scope; QString nickname; bool disabled = false; };
+    struct Unpaired { QString name, type, suffix, nickname; };
     enum class Phase { Idle, Ready, Tls, Hello, Commit, PcReveal, PhoneReveal, Enter,
                        Show, PhoneApprove, Done, Receipt };
     static QString normalizedType(const QString &platform);
@@ -85,7 +89,7 @@ private:
     void transition(Phase phase, const QString &state, const QString &message);
     void clear(const QString &message, bool paired = false, bool graceful = false);
     bool remember();
-    bool persist(const QHash<QString, Pair> &rows) const;
+    bool persist(const QHash<QString, Pair> &rows, const QHash<QString, Unpaired> *archive = nullptr) const;
     void load();
     QString diskPath() const;
 
@@ -95,6 +99,7 @@ private:
     QElapsedTimer age_;
     QHash<QString, Route> routes_;
     QHash<QString, Pair> pairs_;
+    QHash<QString, Unpaired> unpaired_;
     QString selfId_, selfName_, selfType_, peerId_, peerName_;
     QString state_ = QStringLiteral("idle");
     QString message_, visibleCode_, expectedCode_, pairingNickname_;

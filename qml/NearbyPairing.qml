@@ -13,10 +13,12 @@ Item {
     // remains instantiated even when My Devices is closed so a phone can
     // show an incoming pairing request.
     signal controlsRequested(string peerId)
-    signal chatRequested(string peerId)
+    signal chatRequested(string peerId, bool filesOnly)
+    property var chatPeers: ({})
     property var candidates: bridge.candidates || []
     property var devices: bridge.devices || []
     readonly property var activeDevices: devices.filter(rowOnline)
+    readonly property var unpairedDevices: bridge.unpairedDevices || []
     readonly property var inactiveDevices: devices.filter(row => !rowOnline(row))
     readonly property string phase: bridge.state || "idle"
     readonly property var challengePhases: ["connecting", "enterCode", "showCode", "confirmPhone",
@@ -24,7 +26,7 @@ Item {
     readonly property bool busy: challengePhases.indexOf(phase) !== -1
     readonly property bool ready: phase === "ready"
     property bool phone: Qt.platform.os === "android"
-    readonly property bool opened: panel.visible || history.visible || forgetConfirm.visible
+    readonly property bool opened: panel.visible || forgetConfirm.visible
                                     || unpair.visible || deviceConfirm.visible || challenge.visible || templateEditor.visible
     function back() {
         if (challenge.visible) bridge.cancel()
@@ -32,11 +34,9 @@ Item {
         else if (forgetConfirm.visible) forgetConfirm.close()
         else if (unpair.visible) unpair.close()
         else if (deviceConfirm.visible) deviceConfirm.close()
-        else if (history.visible) history.close()
         else panel.close()
     }
     function open() { panel.open() }
-    function openHistory() { history.open() }
     function requestUnpair(id, name) {
         unpair.peerId = id
         unpair.peerName = name
@@ -46,14 +46,15 @@ Item {
         templateEditor.draft = typeof bridge.pairingTemplate === "function" ? bridge.pairingTemplate() : 0
         templateEditor.open()
     }
-    function forgetInactive(id) {
-        if (inactiveDevices.some(row => rowId(row) === id)) bridge.forget(id)
+    function openSavedConversation(id, filesOnly) {
+        panel.close()
+        root.chatRequested(id, filesOnly)
     }
     function close() { panel.close() }
     function rowId(row) { return String(row.id || row.peerId || row.device_id || "") }
     function rowName(row) { return row.device_label || row.name || row.device_name || qsTr("Nearby device") }
     function rowPhone(row) { return ["phone", "mobile", "android"].indexOf(row.type || row.device_type || row.deviceType) >= 0 }
-    function rowOnline(row) { return !!(row.online ?? row.localSessionAvailable ?? row.available ?? row.reachable) }
+    function rowOnline(row) { return !row.device_disabled && !!(row.online ?? row.localSessionAvailable ?? row.available ?? row.reachable) }
     function alreadyPaired(peerId) {
         return devices.some(function(device) { return root.rowId(device) === peerId })
     }
@@ -177,7 +178,7 @@ Item {
                     width: scroller.availableWidth
                     spacing: 8
 
-                    Heading { Layout.fillWidth: true; text: qsTr("Me") }
+                    Heading { Layout.fillWidth: true; text: qsTr("Online devices") }
                     Muted {
                         Layout.fillWidth: true
                         visible: !root.activeDevices.length
@@ -226,6 +227,35 @@ Item {
                                     }
                                 }
                             }
+                        }
+                    }
+
+                    Heading { Layout.fillWidth: true; text: qsTr("Offline devices") }
+                    Muted {
+                        Layout.fillWidth: true
+                        visible: !root.inactiveDevices.length
+                        text: qsTr("No offline paired devices.")
+                    }
+                    Repeater {
+                        model: root.inactiveDevices
+                        delegate: SavedDeviceRow {
+                            required property var modelData
+                            device: modelData
+                            archived: false
+                        }
+                    }
+
+                    Heading {
+                        visible: root.unpairedDevices.length > 0
+                        Layout.fillWidth: true
+                        text: qsTr("Unpaired devices")
+                    }
+                    Repeater {
+                        model: root.unpairedDevices
+                        delegate: SavedDeviceRow {
+                            required property var modelData
+                            device: modelData
+                            archived: true
                         }
                     }
 
@@ -327,62 +357,79 @@ Item {
         onClosed: candidate = null
     }
 
-    Popup {
-        id: history
-        objectName: "connectedDeviceHistory"
-        parent: Overlay.overlay
-        anchors.centerIn: Overlay.overlay
-        width: Math.min(500, root.app.width - 18)
-        height: Math.min(500, root.app.height - 18)
-        modal: true
-        focus: true
-        padding: 12
-        background: Rectangle { radius: 12; color: root.app.sidebar; border.color: root.app.divider }
-        contentItem: ColumnLayout {
+    component SavedDeviceRow: Rectangle {
+        id: saved
+        required property var device
+        required property bool archived
+        readonly property string peer: root.rowId(device)
+        objectName: (archived ? "unpairedDevice_" : "offlinePairedDevice_") + peer
+        Layout.fillWidth: true
+        implicitHeight: savedContent.implicitHeight + 16
+        radius: 9
+        color: root.app.raised
+        border.color: root.app.divider
+        ColumnLayout {
+            id: savedContent
+            anchors.fill: parent
+            anchors.margins: 8
             RowLayout {
                 Layout.fillWidth: true
-                Heading { Layout.fillWidth: true; text: qsTr("Connected Devices") }
-                Action { text: qsTr("Back"); onClicked: history.close() }
+                Copy {
+                    Layout.fillWidth: true
+                    font.bold: true
+                    text: root.rowName(saved.device)
+                }
+                Action {
+                    objectName: (saved.archived ? "forgetUnpairedDevice_" : "unpairOfflineDevice_") + saved.peer
+                    text: saved.archived ? qsTr("Forget") : qsTr("Unpair")
+                    Accessible.name: saved.archived ? qsTr("Forget %1").arg(root.rowName(saved.device))
+                        : qsTr("Unpair %1").arg(root.rowName(saved.device))
+                    ink: root.app.ink.hslLightness > 0.5 ? "#ffaaa5" : "#953835"
+                    stroke: ink
+                    enabled: !root.busy
+                    onClicked: {
+                        if (!saved.archived) root.requestUnpair(saved.peer, root.rowName(saved.device))
+                        else {
+                            forgetConfirm.peerId = saved.peer
+                            forgetConfirm.peerName = root.rowName(saved.device)
+                            forgetConfirm.open()
+                        }
+                    }
+                }
             }
-            Muted { Layout.fillWidth: true; text: qsTr("Saved pairings. Forget a device to remove its local trust and tools access.") }
-            ListView {
+            Muted {
                 Layout.fillWidth: true
-                Layout.fillHeight: true
-                clip: true
-                model: root.devices
-                ScrollBar.vertical: ScrollBar { LayoutMirroring.enabled: false; anchors.right: parent.right; policy: ScrollBar.AsNeeded }
-                delegate: RowLayout {
-                    id: saved
-                    required property var modelData
-                    width: ListView.view.width
-                    Copy {
-                        Layout.fillWidth: true
-                        text: String(saved.modelData.device_name || root.rowName(saved.modelData)) + " · "
-                              + String(saved.modelData.device_suffix || "") + " · "
-                              + (saved.modelData.device_disabled ? qsTr("Disabled")
-                                  : root.rowOnline(saved.modelData) ? qsTr("Nearby") : qsTr("Not nearby"))
-                    }
-                    Action {
-                        text: qsTr("Forget")
-                        onClicked: root.requestUnpair(root.rowId(saved.modelData), root.rowName(saved.modelData))
-                    }
+                text: saved.archived ? qsTr("Unpaired")
+                    : saved.device.device_disabled ? qsTr("Disabled") : qsTr("Not nearby")
+            }
+            Flow {
+                Layout.fillWidth: true
+                Layout.preferredHeight: implicitHeight
+                spacing: 5
+                visible: !!root.chatPeers[saved.peer]
+                Action {
+                    objectName: "openSavedDeviceChat_" + saved.peer
+                    text: qsTr("Chat history")
+                    onClicked: root.openSavedConversation(saved.peer, false)
+                }
+                Action {
+                    objectName: "openSavedDeviceFiles_" + saved.peer
+                    text: qsTr("Received files")
+                    onClicked: root.openSavedConversation(saved.peer, true)
                 }
             }
-            Action {
-                Layout.alignment: Qt.AlignRight
-                text: qsTr("Forget all inactive devices")
-                enabled: root.inactiveDevices.length > 0
-                onClicked: {
-                    forgetConfirm.ids = root.inactiveDevices.map(root.rowId)
-                    forgetConfirm.open()
-                }
+            Muted {
+                Layout.fillWidth: true
+                visible: !saved.archived
+                text: qsTr("Remote files are unavailable until this device reconnects.")
             }
         }
     }
 
     Popup {
         id: forgetConfirm
-        property var ids: []
+        property string peerId: ""
+        property string peerName: ""
         parent: Overlay.overlay
         anchors.centerIn: Overlay.overlay
         width: Math.min(420, root.app.width - 18)
@@ -391,15 +438,20 @@ Item {
         padding: 12
         background: Rectangle { radius: 12; color: root.app.sidebar; border.color: root.app.divider }
         contentItem: ColumnLayout {
-            Heading { Layout.fillWidth: true; text: qsTr("Forget saved pairings?") }
-            Muted { Layout.fillWidth: true; text: qsTr("Any device that becomes nearby again before confirmation will be kept.") }
+            Heading { Layout.fillWidth: true; text: qsTr("Forget %1?").arg(forgetConfirm.peerName) }
+            Muted {
+                Layout.fillWidth: true
+                text: qsTr("This removes the device record. Your local chat history and downloaded files are kept.")
+            }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
                 Action { text: qsTr("Cancel"); onClicked: forgetConfirm.close() }
                 Action {
+                    objectName: "confirmForgetUnpairedDevice"
                     text: qsTr("Forget")
                     onClicked: {
-                        for (const id of forgetConfirm.ids) root.forgetInactive(id)
+                        if (root.unpairedDevices.some(row => root.rowId(row) === forgetConfirm.peerId))
+                            root.bridge.forget(forgetConfirm.peerId)
                         forgetConfirm.close()
                     }
                 }
@@ -427,18 +479,19 @@ Item {
             Heading { Layout.fillWidth: true; text: qsTr("Unpair %1?").arg(unpair.peerName) }
             Muted {
                 Layout.fillWidth: true
-                text: qsTr("This removes the device from Connected Devices, revokes its access, and ends any tools sessions. To pair again, forget the old link on the other device too.")
+                text: qsTr("This revokes linked-device access. The device record moves to Unpaired devices; your local chat history and files are kept. Unpair on the other device before pairing again.")
             }
             RowLayout {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
                 Action { text: qsTr("Cancel"); onClicked: unpair.close() }
                 Action {
+                    objectName: "confirmUnpairDevice"
                     text: qsTr("Unpair")
                     onClicked: {
                         const id = unpair.peerId
                         unpair.close()
-                        if (id) root.bridge.forget(id)
+                        if (id) root.bridge.unpair(id)
                     }
                 }
             }

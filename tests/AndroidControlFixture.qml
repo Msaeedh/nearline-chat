@@ -146,17 +146,32 @@ Window {
         property string title: ""
         property url preview: ""
     }
+    property string savedConversation: ""
+    property bool savedFilesRequested: false
     QtObject {
         id: pairRecorder
         property string state: "idle"
         property var candidates: []
+        property var unpairedDevices: []
         signal linkEstablished(string id)
+        function unpair(peerId) {
+            unpairedDevices = win.deviceRows.filter(row => row.device_id === peerId)
+            win.deviceRows = win.deviceRows.filter(row => row.device_id !== peerId)
+        }
+        function forget(peerId) {
+            unpairedDevices = unpairedDevices.filter(row => row.device_id !== peerId)
+        }
     }
     NearbyPairing {
         id: paired
         app: theme
         bridge: pairRecorder
         devices: recorder.devices
+        chatPeers: ({ "fixture-phone": true })
+        onChatRequested: (peerId, filesOnly) => {
+            win.savedConversation = peerId
+            win.savedFilesRequested = filesOnly
+        }
         onControlsRequested: peerId => conn.open(peerId)
     }
     function openMyDevices() { paired.open() }

@@ -39,6 +39,8 @@ int main(int argc, char **argv)
 
     touch({point(0, Point::Pressed, start)});
     touch({point(0, Point::Released, start)});
+    CHECK(count("leftClicks") == 0 && count("rightClicks") == 0);
+    wait(460);
     CHECK(count("leftClicks") == 1 && count("rightClicks") == 0);
 
     touch({point(0, Point::Pressed, start)});
@@ -63,12 +65,40 @@ int main(int argc, char **argv)
     // left button before transmitting movement, then always release it.
     touch({point(0, Point::Pressed, start)});
     touch({point(0, Point::Released, start)});
+    const QPoint second = start + QPoint(42, -8);
+    wait(345);
     window->setProperty("inputLog", QString());
-    touch({point(0, Point::Pressed, start)});
-    touch({point(0, Point::Updated, start + QPoint(40, 0))});
-    touch({point(0, Point::Released, start + QPoint(40, 0))});
+    touch({point(1, Point::Pressed, second)});
+    // The second contact remains a drag candidate even if held before moving.
+    wait(550);
+    touch({point(1, Point::Updated, second + QPoint(40, 0))});
+    touch({point(1, Point::Released, second + QPoint(40, 0))});
     CHECK(count("buttonsDown") == 1 && count("buttonsUp") == 1);
+    CHECK(count("leftClicks") == 1 && count("rightClicks") == 1);
     CHECK(window->property("inputLog").toString() == "DMU");
+
+    // Two quick taps without movement remain an ordinary double click.
+    touch({point(0, Point::Pressed, start)});
+    touch({point(0, Point::Released, start)});
+    touch({point(1, Point::Pressed, second)});
+    touch({point(1, Point::Released, second)});
+    CHECK(count("leftClicks") == 3 && count("buttonsDown") == 1);
+
+    // Switching out of the touchpad mid-drag must release the PC button.
+    auto *surface = window->findChild<QQuickItem *>("phoneTouchpadSurface");
+    CHECK(surface && surface->width() > 0 && surface->height() > 0);
+    touch({point(0, Point::Pressed, start)});
+    touch({point(0, Point::Released, start)});
+    touch({point(1, Point::Pressed, second)});
+    touch({point(1, Point::Updated, second + QPoint(40, 0))});
+    // Qt can compress a touch update until the next render pass.
+    wait(45);
+    CHECK(count("buttonsDown") == 2 && count("buttonsUp") == 1);
+    surface->setVisible(false);
+    QCoreApplication::processEvents();
+    CHECK(count("buttonsDown") == 2 && count("buttonsUp") == 2);
+    touch({point(1, Point::Released, second + QPoint(40, 0))});
+    surface->setVisible(true);
 
     const auto swipe = [&](int fingers, QPoint shift) {
         QList<Point> press, move, lift;
@@ -95,6 +125,14 @@ int main(int argc, char **argv)
     pad->setProperty("keyboardOpen", true);
     editor->forceActiveFocus();
     CHECK(editor->hasActiveFocus());
+    auto *backspace = window->findChild<QQuickItem *>("phoneTouchpadBackspace");
+    auto *enterButton = window->findChild<QQuickItem *>("phoneTouchpadEnter");
+    CHECK(backspace && enterButton && backspace->isVisible() && enterButton->isVisible());
+    const qreal portraitArea = surface->width() * surface->height();
+    window->resize(720, 340);
+    wait(40);
+    CHECK(surface->width() * surface->height() > portraitArea);
+    CHECK(editor->hasActiveFocus() && backspace->isVisible() && enterButton->isVisible());
     const QString anchor = editor->property("text").toString();
     QInputMethodEvent composition(QStringLiteral("uncommitted"), {});
     QCoreApplication::sendEvent(editor, &composition);

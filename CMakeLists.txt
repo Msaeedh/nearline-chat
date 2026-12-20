@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(NearlineChat VERSION 1.7.0 LANGUAGES CXX)
+project(NearlineChat VERSION 1.7.1 LANGUAGES CXX)
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network Multimedia QuickDialogs2)
 qt_standard_project_setup(REQUIRES 6.8)
@@ -196,6 +196,23 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
     add_test(NAME nearline-qml-phone-touchpad COMMAND NearlinePhoneTouchpadTest)
     set_tests_properties(nearline-qml-phone-touchpad PROPERTIES TIMEOUT 20
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
+    add_executable(NearlineDeviceListenerTest tests/device_listener_test.cpp
+        src/devicecompanion.cpp src/localpairing.cpp src/devicesessionwire.cpp
+        src/devicecontrol_windows.cpp src/playbackcapture_windows.cpp
+        src/linkedstoragehost.cpp src/systemmicwindows.cpp)
+    target_link_libraries(NearlineDeviceListenerTest PRIVATE nearline-network Qt6::Multimedia)
+    if(WIN32)
+        target_sources(NearlineDeviceListenerTest PRIVATE src/linkedstorage_windows.cpp)
+        target_link_libraries(NearlineDeviceListenerTest PRIVATE User32 Gdi32 Wtsapi32 Ole32 Advapi32 Shell32 Uuid Cfgmgr32)
+    endif()
+    if(MSVC)
+        target_compile_options(NearlineDeviceListenerTest PRIVATE /utf-8)
+        target_link_libraries(NearlineDeviceListenerTest PRIVATE Propsys)
+    endif()
+    add_test(NAME nearline-idle-device-listener COMMAND NearlineDeviceListenerTest)
+    set_tests_properties(nearline-idle-device-listener PROPERTIES TIMEOUT 20
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
     add_executable(NearlineDeviceSessionPolicyTest release-dev/device_session_policy_test.cpp)
     add_test(NAME nearline-device-session-policy COMMAND NearlineDeviceSessionPolicyTest)
     add_executable(NearlineSystemMicFormatTest tests/systemmicformat_test.cpp)

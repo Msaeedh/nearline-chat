@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "ThemePresets.js" as Themes
 import QtQuick.Dialogs
 
 Popup {
@@ -27,7 +28,7 @@ Popup {
     property bool feedbackIsError: false
     readonly property bool wide: width >= 610
     readonly property bool phone: Qt.platform.os === "android" || Qt.platform.os === "ios"
-    readonly property bool light: prefs.themeMode === "light" || prefs.themeMode === "peach"
+    readonly property bool light: Themes.isLight(prefs.themeMode)
     readonly property bool hacker: prefs.themeMode === "hacker"
     readonly property var preset: appWindow.themePreset || null
     readonly property color surface: preset ? preset.settings : hacker ? appWindow.sidebar : light ? "#f5f4ed" : "#101814"
@@ -633,12 +634,13 @@ Popup {
                             textRole: "title"
                             valueRole: "key"
                             readonly property var themeChoices: [
-                                { title: qsTr("Dark"), key: "dark" },
                                 { title: qsTr("Light"), key: "light" },
-                                { title: qsTr("Hacker"), key: "hacker" },
+                                { title: qsTr("Daylight Blue"), key: "daylight" },
+                                { title: qsTr("Ink & Peach"), key: "peach" },
                                 { title: qsTr("Violet Signal"), key: "violet" },
                                 { title: qsTr("Midnight Chrome"), key: "chrome" },
-                                { title: qsTr("Ink & Peach"), key: "peach" }
+                                { title: qsTr("Dark"), key: "dark" },
+                                { title: qsTr("Hacker"), key: "hacker" }
                             ]
                             model: themeChoices
                             // indexOfValue() sees an empty internal model during

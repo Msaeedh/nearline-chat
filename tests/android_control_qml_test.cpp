@@ -122,14 +122,22 @@ int main(int argc, char **argv)
     CHECK(tap(back) && !page->isVisible());
     CHECK(QMetaObject::invokeMethod(window, "openMyDevices"));
     wait(220);
-    // My Devices is now live-only. The same saved pair reappears when reachable.
-    CHECK(!item("pairedDeviceTools_fixture-phone"));
+    // A disconnected pair has no live tool entry but both local-history routes remain.
+    CHECK(!item("pairedDeviceTools_fixture-phone") && item("offlinePairedDevice_fixture-phone"));
+    CHECK(!item("forgetUnpairedDevice_fixture-phone") && tap(item("openSavedDeviceChat_fixture-phone")));
+    CHECK(window->property("savedConversation").toString() == "fixture-phone"
+          && !window->property("savedFilesRequested").toBool());
+    CHECK(QMetaObject::invokeMethod(window, "openMyDevices"));
+    wait(220);
+    CHECK(tap(item("openSavedDeviceFiles_fixture-phone")) && window->property("savedFilesRequested").toBool());
+    CHECK(QMetaObject::invokeMethod(window, "openMyDevices"));
+    wait(220);
     window->setProperty("deviceRows", QVariantList{QVariantMap{{"device_id", "fixture-phone"},
         {"device_name", "Studio phone"}, {"device_type", "phone"}, {"localSessionAvailable", true}}});
     wait(80);
     auto *pairedTool = item("pairedDeviceTools_fixture-phone");
     auto *unpairButton = item("unpairPairedDevice_fixture-phone");
-    CHECK(pairedTool && unpairButton);
+    CHECK(pairedTool && unpairButton && !item("offlinePairedDevice_fixture-phone"));
     const auto nameCenter = pairedTool->mapToScene({pairedTool->width() / 2, pairedTool->height() / 2});
     const auto unpairCenter = unpairButton->mapToScene({unpairButton->width() / 2, unpairButton->height() / 2});
     CHECK(std::abs(nameCenter.y() - unpairCenter.y()) <= 1 && nameCenter.x() < unpairCenter.x());
@@ -196,5 +204,20 @@ int main(int argc, char **argv)
           && window->property("microphoneStage") == "systemMicSending");
     CHECK(tap(item("phonePcSpeakerSwitch")) && tap(item("stopPhoneSpeakerAndMic")));
     CHECK(window->property("playbackStage") == "idle" && window->property("microphoneStage") == "idle");
+    CHECK(tap(back) && QMetaObject::invokeMethod(window, "openMyDevices"));
+    window->setProperty("deviceRows", QVariantList{QVariantMap{{"device_id", "fixture-phone"},
+        {"device_name", "Studio phone"}, {"device_type", "phone"}, {"localSessionAvailable", false}}});
+    wait(250);
+    CHECK(tap(item("unpairOfflineDevice_fixture-phone")));
+    wait(250);
+    CHECK(tap(item("confirmUnpairDevice")));
+    wait(250);
+    CHECK(!item("offlinePairedDevice_fixture-phone") && item("unpairedDevice_fixture-phone")
+          && item("openSavedDeviceChat_fixture-phone"));
+    CHECK(tap(item("forgetUnpairedDevice_fixture-phone")));
+    wait(250);
+    CHECK(tap(item("confirmForgetUnpairedDevice")));
+    wait(250);
+    CHECK(!item("unpairedDevice_fixture-phone"));
     return 0;
 }

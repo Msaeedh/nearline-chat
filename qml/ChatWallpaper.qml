@@ -34,6 +34,6 @@ Item {
         asynchronous: true
         cache: false
         // Keep text placed over the wallpaper legible (timestamps/empty state).
-        opacity: wallpaper.theme === "light" || wallpaper.theme === "peach" ? 0.09 : wallpaper.theme === "hacker" ? 0.22 : 0.18
+        opacity: Themes.isLight(wallpaper.theme) ? 0.09 : wallpaper.theme === "hacker" ? 0.22 : 0.18
     }
 }

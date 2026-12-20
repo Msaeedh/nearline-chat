@@ -54,6 +54,8 @@ using NearlineDiagnostics::withCode;
 namespace {
 using Win = NearlineDeviceSession::WindowsDeviceControl;
 using LockState = NearlineDeviceLock::State;
+constexpr int activeToolTickMs = 160;
+constexpr int lockPollMs = 1400;
 #ifdef Q_OS_ANDROID
 constexpr auto activity = "com/saeed/nearlinechat/NearlineActivity";
 constexpr auto lockAdmin = "com/saeed/nearlinechat/NearlineLockAdmin";
@@ -188,7 +190,7 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, Lane lane, 
         // Clipboards are sent explicitly via the separate LinkedClipboard lane.
         clipboardEnabled_ = QSettings().value(QStringLiteral("linkedDevices/syncClipboardText"), false).toBool();
     }
-    tick_.setInterval(160);
+    tick_.setInterval(activeToolTickMs);
     audioTimer_.setInterval(15);
     audioTimer_.setTimerType(Qt::PreciseTimer);
     connect(&audioTimer_, &QTimer::timeout, this, &DeviceCompanion::audioTick);
@@ -205,15 +207,33 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, Lane lane, 
     });
     connect(&tick_, &QTimer::timeout, this, &DeviceCompanion::tick);
     wantsListener_ = true;
-    if (lane_ == Lane::Tools) tick_.start();
-#ifdef Q_OS_ANDROID
     connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+#ifdef Q_OS_ANDROID
         if (state != Qt::ApplicationActive && (state_ == "touchpad" || state_ == "systemMicSending"
             || (state_ == "connecting" && (requestedPointer() || requested_ == Policy::SystemMic)))) stop();
-    });
+        if (lane_ == Lane::Tools && state == Qt::ApplicationActive) refreshAndroidInputState();
 #endif
-    if (lane_ == Lane::Tools)
+        if (lane_ != Lane::Tools) return;
+        if (state == Qt::ApplicationActive) {
+            lockPollAge_.invalidate();
+            pollLockStates();
+        } else {
+            lockProbeWire_.stop();
+        }
+        updateToolTick();
+    });
+    if (lane_ == Lane::Tools) {
         connect(mesh, &PeerHub::peersChanged, this, &DeviceCompanion::changed);
+        connect(mesh, &PeerHub::activeChanged, this, &DeviceCompanion::refreshIncomingListener);
+        connect(store, &LocalPairing::changed, this, &DeviceCompanion::refreshIncomingListener);
+        // Initial readiness is checked after the constructor wires session callbacks.
+        QTimer::singleShot(0, this, [this] {
+            refreshIncomingListener();
+#ifdef Q_OS_ANDROID
+            refreshAndroidInputState();
+#endif
+        });
+    }
     connect(store, &LocalPairing::changed, this, &DeviceCompanion::refreshTrustedAccess);
     refreshTrustedAccess();
     connect(&wire_, &DeviceSessionWire::incomingOffer, this, [this](const QString &id, quint32 caps) {
@@ -272,6 +292,7 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, Lane lane, 
         // Never emit an interactive Nearline offer: the persisted, explicit
         // owner grant is the approval. OS prompts are still started normally.
         state_ = QStringLiteral("offer");
+        updateToolTick();
         if (caps == Policy::Clipboard) {
             wire_.refuse(SessionFailure::PermissionDisabled);
         } else if (caps == Policy::SystemMic) {
@@ -503,7 +524,7 @@ QVariantList DeviceCompanion::devices() const {
 
 void DeviceCompanion::setState(const QString &state, const QString &message) {
     state_ = state; message_ = message;
-    updateMediaTick();
+    updateToolTick();
     emit changed();
 }
 
@@ -516,7 +537,8 @@ bool DeviceCompanion::enableIncoming() {
     if (playbackLane_) playbackLane_->wantsListener_ = true;
     if (microphoneLane_) microphoneLane_->wantsListener_ = true;
     if (storageLane_) storageLane_->wantsListener_ = true;
-    tick_.start();
+    refreshIncomingListener();
+    updateToolTick();
     return true;
 }
 
@@ -613,9 +635,12 @@ void DeviceCompanion::refreshTrustedAccess() {
     }
     trustedAccessKeys_ = active;
     const auto activeDevices = pairing_->devices();
-    if (incomingTrustedSession_ && !std::any_of(activeDevices.cbegin(), activeDevices.cend(), [this](const QVariant &entry) {
-            return entry.toMap().value("device_id").toString() == requestedDevice_;
-        })) stop();
+    const auto stillPaired = [&activeDevices](const QString &id) {
+        return id.isEmpty() || std::any_of(activeDevices.cbegin(), activeDevices.cend(), [&id](const QVariant &entry) {
+            return entry.toMap().value("device_id").toString() == id;
+        });
+    };
+    if (!stillPaired(requestedDevice_) || !stillPaired(systemMicPendingPeer_)) stop();
     emit changed();
 }
 
@@ -746,21 +771,27 @@ void DeviceCompanion::watchLockStatus(bool watch) {
         lockRecords_.clear();
         emit changed();
     } else {
+#ifdef Q_OS_ANDROID
+        refreshAndroidInputState();
+#endif
         pollLockStates();
     }
+    updateToolTick();
 }
 
 void DeviceCompanion::pollLockStates() {
-    if (!watchLockStatus_ || !supported() || !wantsListener_) return;
-    if (lockPollAge_.isValid() && lockPollAge_.elapsed() < 1400) return;
+    if (!watchLockStatus_ || !supported() || !wantsListener_
+            || QGuiApplication::applicationState() != Qt::ApplicationActive) return;
+    if (lockPollAge_.isValid() && lockPollAge_.elapsed() < lockPollMs) return;
     lockPollAge_.start();
 #ifdef Q_OS_ANDROID
-    if (QGuiApplication::applicationState() == Qt::ApplicationActive) {
-        const auto context = QNativeInterface::QAndroidApplication::context();
-        const bool flag = context.isValid() && QJniObject::callStaticMethod<jboolean>(lockAdmin, "allowed",
-            "(Landroid/content/Context;)Z", context.object<jobject>());
-        if (flag != androidLockAllowed_) { androidLockAllowed_ = flag; emit changed(); }
-    }
+    // Also cover accessibility changes made beside Nearline in split-screen.
+    // Authorization still reads the live service state when accepting control.
+    refreshAndroidInputState();
+    const auto context = QNativeInterface::QAndroidApplication::context();
+    const bool flag = context.isValid() && QJniObject::callStaticMethod<jboolean>(lockAdmin, "allowed",
+        "(Landroid/content/Context;)Z", context.object<jobject>());
+    if (flag != androidLockAllowed_) { androidLockAllowed_ = flag; emit changed(); }
 #endif
     QList<QPair<QString, QVariantMap>> candidates;
     for (const auto &entry : pairing_->devices()) {
@@ -778,8 +809,7 @@ void DeviceCompanion::pollLockStates() {
         } else ++it;
     }
     if (discarded) emit changed();
-    if (candidates.isEmpty() || !lockProbeId_.isEmpty()
-            || QGuiApplication::applicationState() != Qt::ApplicationActive) return;
+    if (candidates.isEmpty() || !lockProbeId_.isEmpty()) return;
     lockPollIndex_ %= candidates.size();
     const auto &next = candidates.at(lockPollIndex_++);
     lockProbeId_ = next.first;
@@ -860,7 +890,6 @@ bool DeviceCompanion::startSession(const QString &id, quint32 caps) {
         requested_ = caps;
         requestedDevice_ = id;
         androidTarget_ = row.value("device_type") == "phone";
-        if (lane_ == Lane::Tools) tick_.start();
         if (caps == Policy::Shutdown) shutdownAge_.start();
         setState("connecting", caps == Policy::Shutdown ? tr("Sending shutdown request…")
                                                        : tr("Waiting for approval on the other device…"));
@@ -980,10 +1009,8 @@ void DeviceCompanion::approve(bool control) {
 
 void DeviceCompanion::openAndroidInputSettings() {
 #ifdef Q_OS_ANDROID
-    if (state_ == "idle") {
-        tick_.start();
+    if (state_ == "idle")
         QJniObject::callStaticMethod<void>(activity, "openDeviceInputSettings", "()V");
-    }
 #endif
 }
 
@@ -1017,22 +1044,48 @@ void DeviceCompanion::disable() {
     emit changed();
 }
 
-void DeviceCompanion::updateMediaTick() {
-    if (lane_ == Lane::Tools) return;
-    if (state_ == "idle") tick_.stop();
-    else if (!tick_.isActive()) tick_.start();
+void DeviceCompanion::updateToolTick() {
+    // Active sessions retain the existing checks. Idle incoming readiness is
+    // driven by network/pairing changes, not by a repeating timer.
+    const bool active = state_ != "idle";
+    const bool watching = lane_ == Lane::Tools && wantsListener_ && watchLockStatus_
+        && QGuiApplication::applicationState() == Qt::ApplicationActive;
+    if (!active && !watching) {
+        tick_.stop();
+        return;
+    }
+    const int interval = active ? activeToolTickMs : lockPollMs;
+    if (tick_.interval() != interval) {
+        tick_.stop();
+        tick_.setTimerType(active ? Qt::CoarseTimer : Qt::PreciseTimer);
+        tick_.setInterval(interval);
+    }
+    if (!tick_.isActive()) tick_.start();
 }
 
-void DeviceCompanion::tick() {
-    const bool ready = wantsListener_ && peerHub_->active()
-        && !pairing_->devices().isEmpty();
-    if (lane_ == Lane::Tools && ready && !listening() && wire_.listenForOffers()) {
-        if (state_ == "idle" && message_.isEmpty()) setState("idle", tr("Ready for requests from linked devices on this network."));
+void DeviceCompanion::refreshIncomingListener() {
+    if (lane_ != Lane::Tools) return;
+    const bool ready = wantsListener_ && peerHub_->active() && !pairing_->devices().isEmpty();
+    if (ready && !listening() && wire_.listenForOffers()) {
+        if (state_ == "idle" && message_.isEmpty())
+            setState("idle", tr("Ready for requests from linked devices on this network."));
         else emit changed();
     } else if (!ready && listening()) {
         wire_.stopListening();
         emit changed();
     }
+}
+
+void DeviceCompanion::refreshAndroidInputState() {
+#ifdef Q_OS_ANDROID
+    const bool enabled = QJniObject::callStaticMethod<jboolean>(input, "controlEnabled", "()Z");
+    if (enabled == androidInputEnabled_) return;
+    androidInputEnabled_ = enabled;
+    emit changed();
+#endif
+}
+
+void DeviceCompanion::tick() {
     if (!peerHub_->active() && state_ != "idle") { stop(); return; }
 #ifdef Q_OS_ANDROID
     if (state_ == "systemMicPermission" && systemMicPermissionGranted_
@@ -1109,11 +1162,6 @@ void DeviceCompanion::tick() {
         return;
     }
 #ifdef Q_OS_ANDROID
-    const bool inputEnabled = QJniObject::callStaticMethod<jboolean>(input, "controlEnabled", "()Z");
-    if (androidInputEnabled_ != inputEnabled) {
-        androidInputEnabled_ = inputEnabled;
-        emit changed();
-    }
     if (state_ == "androidConsent" || state_ == "androidStartingInput" || state_ == "sharing") {
         const auto projectionState = QJniObject::callStaticMethod<jint>(projection, "state", "(J)I", jlong(androidSession_));
         if (state_ == "androidConsent") {
@@ -1129,7 +1177,8 @@ void DeviceCompanion::tick() {
             } else if (androidApprovalAge_.elapsed() > 50000
                        || (!projectionState && androidApprovalAge_.elapsed() > 1500)) wire_.refuse(SessionFailure::PlatformPermission);
         } else if (state_ == "androidStartingInput") {
-            if (projectionState != 2 || !inputEnabled || androidApprovalAge_.elapsed() > 3000)
+            if (projectionState != 2 || androidApprovalAge_.elapsed() > 3000
+                    || !QJniObject::callStaticMethod<jboolean>(input, "controlEnabled", "()Z"))
                 wire_.refuse(SessionFailure::PlatformPermission);
             else if (QJniObject::callStaticMethod<jboolean>(input, "active", "(J)Z", jlong(androidSession_))
                      && !wire_.approveLocally(Policy::Screen | Policy::Control)) stop();

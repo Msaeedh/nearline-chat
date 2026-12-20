@@ -1,5 +1,13 @@
 # Nearline Chat changelog
 
+## v1.7.1 Preview
+
+- Compact icon sidebar, fixes for Persian layout overflow, and consolidated online/offline My Devices.
+- Original Light as the fresh-install default, plus a new Daylight Blue theme.
+- Android touchpad drag, landscape workspace, and glyph-independent keyboard controls.
+- Less periodic work when Android Device Tools is idle.
+- See [release notes](docs/releases/v1.7.1.md) and [physical-device verification](docs/verification-1.7.1.md).
+
 ## v1.7.0 Preview
 
 - Linked-device tabs, saved names and short IDs, permission presets, and pause/forget controls.

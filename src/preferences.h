@@ -29,7 +29,7 @@ class Preferences final : public QObject {
 public:
     explicit Preferences(QObject *parent = nullptr) : QObject(parent) {
         const auto mode = settings_.value(QStringLiteral("appearance/theme")).toString();
-        mode_ = validTheme(mode) ? mode : QStringLiteral("dark");
+        mode_ = validTheme(mode) ? mode : QStringLiteral("light");
         chatFontSize_ = qBound(12, settings_.value(QStringLiteral("input/chatFontSize"), 15).toInt(), 24);
         showMessageTime_ = settings_.value(QStringLiteral("input/showMessageTime"), true).toBool();
         compactMessages_ = settings_.value(QStringLiteral("input/compactMessages"), false).toBool();
@@ -237,7 +237,8 @@ private:
     static bool validTheme(const QString &theme) {
         return theme == QStringLiteral("light") || theme == QStringLiteral("dark")
             || theme == QStringLiteral("hacker") || theme == QStringLiteral("violet")
-            || theme == QStringLiteral("chrome") || theme == QStringLiteral("peach");
+            || theme == QStringLiteral("chrome") || theme == QStringLiteral("peach")
+            || theme == QStringLiteral("daylight");
     }
     static bool validPalette(const QString &palette) {
         return palette == QStringLiteral("aurora") || palette == QStringLiteral("ember")
@@ -253,6 +254,6 @@ private:
     bool profilePhotoShared_ = false;
     uint wallpaperRevision_ = 0;
     QString language_ = QStringLiteral("en");
-    QString mode_ = QStringLiteral("dark");
+    QString mode_ = QStringLiteral("light");
     QString palette_ = QStringLiteral("aurora");
 };

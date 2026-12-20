@@ -1140,88 +1140,115 @@ Item {
                 sourceComponent: PhoneTouchpad { app: devicePanel.app; bridge: devicePanel.bridge }
             }
 
-            Action {
-                visible: devicePanel.viewerOrientationAvailable
-                text: devicePanel.viewerLandscape ? qsTr("Auto-rotate") : qsTr("Landscape")
-                Accessible.description: qsTr("Change orientation for this screen viewer only")
-                onClicked: devicePanel.viewerLandscape = !devicePanel.viewerLandscape
+            RowLayout {
+                Layout.fillWidth: true
+                visible: devicePanel.bridge.state !== "touchpad"
+                Action {
+                    visible: devicePanel.viewerOrientationAvailable
+                    text: devicePanel.viewerLandscape ? qsTr("Auto-rotate") : qsTr("Landscape")
+                    Accessible.description: qsTr("Change orientation for this screen viewer only")
+                    onClicked: devicePanel.viewerLandscape = !devicePanel.viewerLandscape
+                }
+                Action {
+                    objectName: "stopDeviceSession"
+                    text: qsTr("Stop device session")
+                    onClicked: { remoteText.clear(); devicePanel.bridge.stop() }
+                }
             }
 
-            Image {
-                id: remoteImage
-                objectName: "linkedRemoteImage"
+            GridLayout {
+                id: viewerGrid
+                objectName: "linkedViewerGrid"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 visible: devicePanel.bridge.state === "viewing"
-                fillMode: Image.PreserveAspectFit
-                source: devicePanel.bridge.imageUrl
-                cache: false
-                asynchronous: true
-                retainWhileLoading: true
-                focus: devicePanel.bridge.controlling
-                function normalized(point) {
-                    if (paintedWidth <= 0 || paintedHeight <= 0) return Qt.point(-1, -1)
-                    return Qt.point((point.x - (width - paintedWidth) / 2) / paintedWidth,
-                                    (point.y - (height - paintedHeight) / 2) / paintedHeight)
-                }
-                Keys.onPressed: function(event) {
-                    if (!devicePanel.bridge.controlling) return
-                    const keys = [Qt.Key_Backspace, Qt.Key_Tab, Qt.Key_Return, Qt.Key_Escape,
-                                  Qt.Key_Delete, Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down,
-                                  Qt.Key_Home, Qt.Key_End, Qt.Key_PageUp, Qt.Key_PageDown]
-                    if (event.key === Qt.Key_Escape) {
-                        devicePanel.bridge.stop()
-                        event.accepted = true
-                        return
+                readonly property bool beside: devicePanel.viewerTouchpad && width >= 600
+                columns: beside ? 2 : 1
+                rowSpacing: 4
+                columnSpacing: 8
+
+                Image {
+                    id: remoteImage
+                    objectName: "linkedRemoteImage"
+                    Layout.row: 0
+                    Layout.column: 0
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    visible: devicePanel.bridge.state === "viewing"
+                    fillMode: Image.PreserveAspectFit
+                    source: devicePanel.bridge.imageUrl
+                    cache: false
+                    asynchronous: true
+                    retainWhileLoading: true
+                    focus: devicePanel.bridge.controlling
+                    function normalized(point) {
+                        if (paintedWidth <= 0 || paintedHeight <= 0) return Qt.point(-1, -1)
+                        return Qt.point((point.x - (width - paintedWidth) / 2) / paintedWidth,
+                                        (point.y - (height - paintedHeight) / 2) / paintedHeight)
                     }
-                    const index = keys.indexOf(event.key)
-                    if (index >= 0) event.accepted = devicePanel.bridge.key(index)
-                }
-                TouchpadGesture {
-                    anchors.fill: parent
-                    visible: devicePanel.viewerTouchpad
-                    enabled: devicePanel.viewerTouchpad
-                    bridge: devicePanel.bridge
-                    pointerGain: viewerPad.item ? viewerPad.item.pointerGain : 1.0
-                    scrollGain: viewerPad.item ? viewerPad.item.scrollGain : 1.0
-                    dragGesture: viewerPad.item ? viewerPad.item.dragGesture : true
-                }
-                TapHandler {
-                    enabled: !devicePanel.viewerTouchpad && devicePanel.bridge.controlling && remoteImage.paintedWidth > 0
-                    onTapped: function(point) {
-                        const position = remoteImage.normalized(point.position)
-                        if (devicePanel.bridge.tap(position.x, position.y)) remoteImage.forceActiveFocus()
+                    Keys.onPressed: function(event) {
+                        if (!devicePanel.bridge.controlling) return
+                        const keys = [Qt.Key_Backspace, Qt.Key_Tab, Qt.Key_Return, Qt.Key_Escape,
+                                      Qt.Key_Delete, Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down,
+                                      Qt.Key_Home, Qt.Key_End, Qt.Key_PageUp, Qt.Key_PageDown]
+                        if (event.key === Qt.Key_Escape) {
+                            devicePanel.bridge.stop()
+                            event.accepted = true
+                            return
+                        }
+                        const index = keys.indexOf(event.key)
+                        if (index >= 0) event.accepted = devicePanel.bridge.key(index)
                     }
-                }
-                DragHandler {
-                    id: remoteSwipe
-                    target: null
-                    enabled: devicePanel.bridge.controlling && devicePanel.bridge.androidTarget
-                             && remoteImage.paintedWidth > 0
-                    property point swipeStart
-                    property point swipeEnd
-                    onActiveChanged: {
-                        if (active) {
-                            swipeStart = remoteImage.normalized(centroid.pressPosition)
-                            swipeEnd = remoteImage.normalized(centroid.position)
+                    TouchpadGesture {
+                        anchors.fill: parent
+                        visible: devicePanel.viewerTouchpad
+                        enabled: devicePanel.viewerTouchpad
+                        bridge: devicePanel.bridge
+                        pointerGain: viewerPad.item ? viewerPad.item.pointerGain : 1.0
+                        scrollGain: viewerPad.item ? viewerPad.item.scrollGain : 1.0
+                        dragGesture: viewerPad.item ? viewerPad.item.dragGesture : true
+                    }
+                    TapHandler {
+                        enabled: !devicePanel.viewerTouchpad && devicePanel.bridge.controlling && remoteImage.paintedWidth > 0
+                        onTapped: function(point) {
+                            const position = remoteImage.normalized(point.position)
+                            if (devicePanel.bridge.tap(position.x, position.y)) remoteImage.forceActiveFocus()
                         }
                     }
-                    onTranslationChanged: {
-                        if (active) swipeEnd = remoteImage.normalized(centroid.position)
-                    }
-                    onGrabChanged: function(transition) {
-                        if (transition === PointerDevice.UngrabExclusive && enabled)
-                            devicePanel.bridge.androidSwipe(swipeStart.x, swipeStart.y, swipeEnd.x, swipeEnd.y)
+                    DragHandler {
+                        id: remoteSwipe
+                        target: null
+                        enabled: devicePanel.bridge.controlling && devicePanel.bridge.androidTarget
+                                 && remoteImage.paintedWidth > 0
+                        property point swipeStart
+                        property point swipeEnd
+                        onActiveChanged: {
+                            if (active) {
+                                swipeStart = remoteImage.normalized(centroid.pressPosition)
+                                swipeEnd = remoteImage.normalized(centroid.position)
+                            }
+                        }
+                        onTranslationChanged: {
+                            if (active) swipeEnd = remoteImage.normalized(centroid.position)
+                        }
+                        onGrabChanged: function(transition) {
+                            if (transition === PointerDevice.UngrabExclusive && enabled)
+                                devicePanel.bridge.androidSwipe(swipeStart.x, swipeStart.y, swipeEnd.x, swipeEnd.y)
+                        }
                     }
                 }
-            }
-            Loader {
-                id: viewerPad
-                Layout.fillWidth: true
-                visible: active
-                active: devicePanel.viewerTouchpad
-                sourceComponent: PhoneTouchpad {
-                    app: devicePanel.app; bridge: devicePanel.bridge; controlsOnly: true
+                Loader {
+                    id: viewerPad
+                    Layout.row: viewerGrid.beside ? 0 : 1
+                    Layout.column: viewerGrid.beside ? 1 : 0
+                    Layout.fillWidth: !viewerGrid.beside
+                    Layout.preferredWidth: viewerGrid.beside ? 236 : -1
+                    Layout.alignment: Qt.AlignTop
+                    visible: active
+                    active: devicePanel.viewerTouchpad
+                    sourceComponent: PhoneTouchpad {
+                        app: devicePanel.app; bridge: devicePanel.bridge; controlsOnly: true
+                    }
                 }
             }
             RowLayout {
@@ -1270,12 +1297,6 @@ Item {
             Item {
                 Layout.fillHeight: true
                 visible: !["viewing", "touchpad", "storageBrowsing"].includes(devicePanel.bridge.state)
-            }
-            Action {
-                objectName: "stopDeviceSession"
-                visible: devicePanel.bridge.state !== "touchpad"
-                text: qsTr("Stop device session")
-                onClicked: { remoteText.clear(); devicePanel.bridge.stop() }
             }
         }
     }

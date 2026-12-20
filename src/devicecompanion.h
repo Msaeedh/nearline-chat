@@ -193,7 +193,9 @@ signals:
 private:
     enum class Lane { Tools, Playback, Microphone, Storage };
     DeviceCompanion(LocalPairing *, PeerHub *, Lane lane, QObject *parent);
-    void updateMediaTick();
+    void updateToolTick();
+    void refreshIncomingListener();
+    void refreshAndroidInputState();
     using Policy = NearlineDeviceSession::Policy;
     QString accessKey(const QString &id) const;
     void refreshTrustedAccess();

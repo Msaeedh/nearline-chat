@@ -1025,6 +1025,12 @@ int main(int argc, char **argv) {
         // live translation/RTL, then verify private wallpaper import and reset.
         window->setMinimumSize(QSize(320, 480));
         window->resize(360, 640);
+        QSettings fixtureSettings;
+        fixtureSettings.remove(QStringLiteral("appearance/theme"));
+        if (Preferences().themeMode() != QStringLiteral("light")) {
+            qCritical("Fresh preferences must use the original Light theme.");
+            return 61;
+        }
         preferences.setLanguage(QStringLiteral("en"));
         preferences.setThemeMode(QStringLiteral("light"));
         preferences.resetChatWallpaper();
@@ -1081,7 +1087,7 @@ int main(int argc, char **argv) {
             } else if (step == 2) {
                 auto *english = visibleControl("selectEnglish");
                 auto *wallpaper = visibleControl("settingsWallpaperSwatch");
-                if (!english || !wallpaper || !hasSelectedTheme(QStringLiteral("light"), 1) || window->title() != QStringLiteral("Nearline Chat")
+                if (!english || !wallpaper || !hasSelectedTheme(QStringLiteral("light"), 0) || window->title() != QStringLiteral("Nearline Chat")
                     || !wallpaper->property("defaultSource").toUrl().path().endsWith(QStringLiteral("/light.png")))
                     return fail();
                 englishBefore = english->mapToScene({0, 0}).x();
@@ -1091,7 +1097,7 @@ int main(int argc, char **argv) {
                 if (!english || english->mapToScene({0, 0}).x() <= englishBefore
                     || window->title() != QStringLiteral("چت Nearline")
                     || !window->property("rtl").toBool()
-                    || Preferences().language() != QStringLiteral("fa") || !hasSelectedTheme(QStringLiteral("light"), 1)) return fail();
+                    || Preferences().language() != QStringLiteral("fa") || !hasSelectedTheme(QStringLiteral("light"), 0)) return fail();
                 if (!preferences.chooseChatWallpaper(QUrl::fromLocalFile(firstImage))
                     || preferences.chooseChatWallpaper(QUrl::fromLocalFile(fixture.filePath(QStringLiteral("missing.jpeg")))))
                     return fail();
@@ -1100,39 +1106,66 @@ int main(int argc, char **argv) {
                 if (!wallpaper) return fail();
                 if (!wallpaper->property("customReady").toBool() && reads++ < 10) return;
                 if (!wallpaper->property("customReady").toBool() || Preferences().chatWallpaper().isEmpty()
-                    || !chooseTheme(0)) return fail();
+                    || !chooseTheme(5)) return fail();
             } else if (step == 5) {
                 auto *wallpaper = visibleControl("settingsWallpaperSwatch");
-                if (!wallpaper || !hasSelectedTheme(QStringLiteral("dark"), 0) || !preferences.chatWallpaper().isEmpty()
+                if (!wallpaper || !hasSelectedTheme(QStringLiteral("dark"), 5) || !preferences.chatWallpaper().isEmpty()
                     || !wallpaper->property("defaultSource").toUrl().path().endsWith(QStringLiteral("/dark.png"))
-                    || !chooseTheme(1)) return fail();
+                    || !chooseTheme(0)) return fail();
             } else if (step == 6) {
                 if (preferences.chatWallpaper().isEmpty() || !click("resetChatBackground")
                     || !preferences.chatWallpaper().isEmpty() || !click("selectEnglish")) return fail();
             } else if (step == 7) {
                 if (window->property("rtl").toBool() || window->title() != QStringLiteral("Nearline Chat")
-                    || Preferences().language() != QStringLiteral("en") || !chooseTheme(3)) return fail();
-            } else if (step < 11) {
-                const QStringList modes{QStringLiteral("violet"), QStringLiteral("chrome"), QStringLiteral("peach")};
-                const QStringList canvases{QStringLiteral("#151221"), QStringLiteral("#101a2b"), QStringLiteral("#fcf4e8")};
+                    || Preferences().language() != QStringLiteral("en") || !chooseTheme(1)) return fail();
+            } else if (step < 12) {
+                const QStringList modes{QStringLiteral("daylight"), QStringLiteral("peach"), QStringLiteral("violet"), QStringLiteral("chrome")};
+                const QStringList canvases{QStringLiteral("#eef5fa"), QStringLiteral("#fcf4e8"), QStringLiteral("#151221"), QStringLiteral("#101a2b")};
                 const int theme = step - 8;
                 auto *wallpaper = visibleControl("settingsWallpaperSwatch");
-                if (!hasSelectedTheme(modes.at(theme), 3 + theme)
+                if (!hasSelectedTheme(modes.at(theme), 1 + theme)
                     || window->property("canvas").value<QColor>() != QColor(canvases.at(theme))
                     || !wallpaper || !wallpaper->property("defaultSource").toUrl().path().endsWith(
                         QStringLiteral("/") + modes.at(theme) + QStringLiteral(".png"))) return fail();
-                if (theme == 2) {
-                    if (!click("closeSettings")) return fail();
-                } else if (!chooseTheme(4 + theme)) return fail();
-            } else if (step == 11) {
-                if (!click("mainNavigationButton") || !click("drawerSettingsButton")) return fail();
+                if (theme == 3) {
+                    if (!chooseTheme(6)) return fail();
+                } else if (!chooseTheme(2 + theme)) return fail();
             } else if (step == 12) {
-                if (!visibleControl("selectEnglish") && !click("appearanceSettingsTab")) return fail();
+                if (!hasSelectedTheme(QStringLiteral("hacker"), 6) || !click("closeSettings")) return fail();
             } else if (step == 13) {
-                if (!hasSelectedTheme(QStringLiteral("peach"), 5) || !click("closeSettings")) return fail();
-                preferences.setThemeMode(QStringLiteral("dark"));
-                if (!click("mainNavigationButton")) return fail();
+                if (!click("mainNavigationButton") || !click("drawerSettingsButton")) return fail();
             } else if (step == 14) {
+                if (!visibleControl("selectEnglish") && !click("appearanceSettingsTab")) return fail();
+            } else if (step == 15) {
+                if (!hasSelectedTheme(QStringLiteral("hacker"), 6) || !click("closeSettings")) return fail();
+                preferences.setThemeMode(QStringLiteral("dark"));
+                window->resize(840, 620);
+                preferences.setLanguage(QStringLiteral("fa"));
+                if (!click("homeRoomsTab") || !click("homeSelectConversations")) return fail();
+            } else if (step == 16 || step == 17) {
+                auto *pane = visibleControl("peoplePane");
+                auto *pin = visibleControl("homePinActions");
+                auto *read = visibleControl("homeReadActions");
+                auto *shared = visibleControl("profileSharedFilesShortcut");
+                auto *join = visibleControl("roomJoinOrCreate");
+                const auto inside = [pane](QQuickItem *item) {
+                    if (!item || !pane || item->width() < 1) return false;
+                    const auto rect = item->mapRectToItem(pane, item->boundingRect());
+                    return rect.left() >= 0 && rect.right() <= pane->width() + 1;
+                };
+                if (!inside(shared) || !pin || !read || (step == 16 && !inside(join))) return fail();
+                for (auto *group : {pin, read})
+                    for (auto *action : group->childItems())
+                        if (action->isVisible() && !inside(action)) return fail();
+                if (step == 16) {
+                    if (!click("homeNearbyTab")) return fail();
+                } else {
+                    if (!click("homeSelectConversations")) return fail();
+                    preferences.setLanguage(QStringLiteral("en"));
+                    window->resize(360, 640);
+                    if (!click("mainNavigationButton")) return fail();
+                }
+            } else if (step == 18) {
                 if (!companion.supported()) {
                     if (visibleControl("drawerDeviceConnectionsButton")) return fail();
                     app.exit(0);
