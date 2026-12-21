@@ -32,6 +32,10 @@
 #include <QTemporaryFile>
 
 #include <algorithm>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#include <shlobj.h>
+#endif
 #ifdef Q_OS_ANDROID
 #include "incomingsharecache.h"
 #include <QJniObject>
@@ -310,7 +314,7 @@ Attachments::~Attachments() {
 
 void Attachments::notice(const QString &message, int dismissAfterMs) {
     noticeDeadline_.stop();
-    if (dismissAfterMs > 0) noticeDeadline_.start(dismissAfterMs);
+    if (!message.isEmpty() && dismissAfterMs > 0) noticeDeadline_.start(dismissAfterMs);
     status_ = message;
     emit stateChanged();
 }
@@ -425,6 +429,32 @@ QVariantMap Attachments::prepareFileWithLimit(const QUrl &url, int limit) {
     auto payload = packet(QStringLiteral("file"), originalName(url, path), bytes);
     payload.insert(QStringLiteral("size"), bytes.size());
     return payload;
+}
+
+QVariantMap Attachments::prepareForwardedAttachment(const QVariantMap &payload, int limit, bool allowStream) {
+    if (limit <= 0 || limit > NearlineAttachment::maxBytes) return {};
+    const auto kind = payload.value("kind").toString();
+    const bool voice = kind == QLatin1String("voice") || kind == QLatin1String("room-voice");
+    if (!voice && kind != QLatin1String("file") && kind != QLatin1String("room-file")) return {};
+    const auto name = attachmentName(payload);
+    if (!(voice ? NearlineAttachment::validVoiceName(name) : NearlineAttachment::validName(name))) return {};
+
+    ExportSource source(payload);
+    if (source.changed || source.count <= 0) return {};
+    if (allowStream && !voice && source.file.isOpen()) {
+        const QFileInfo original(source.file.fileName());
+        const auto localPath = original.isFile() && !original.isSymLink() ? original.canonicalFilePath() : QString{};
+        if (!localPath.isEmpty())
+            return {{"kind", "file"}, {"name", name}, {"size", source.count},
+                    {"localSource", QUrl::fromLocalFile(localPath)}};
+    }
+    if (source.count > limit || (voice && source.count > NearlineAttachment::maxVoiceBytes)) return {};
+    const auto bytes = source.file.isOpen() ? source.file.read(source.count + 1) : source.bytes;
+    if (bytes.size() != source.count) return {};
+    // Copy content only; the destination sends a fresh message with a new ID.
+    auto result = packet(voice ? QStringLiteral("voice") : QStringLiteral("file"), name, bytes);
+    result.insert(QStringLiteral("size"), bytes.size());
+    return result;
 }
 
 QVariantMap Attachments::prepareClipboardPhoto(int limit) {
@@ -546,7 +576,7 @@ void Attachments::recordAuthorized() {
                 elapsed_.start();
                 startDeadline_.stop();
                 tick_.start();
-                notice(tr("Recording…"));
+                notice(tr("Recording…"), 0);
             } else if (state == QMediaRecorder::StoppedState && (recording_ || starting_)) {
                 completeRecording();
             }
@@ -587,7 +617,7 @@ void Attachments::recordAuthorized() {
     discard_ = false;
     starting_ = true;
     startDeadline_.start(3000);
-    notice(tr("Starting microphone…"));
+    notice(tr("Starting microphone…"), 0);
     recorder_->record();
 }
 
@@ -732,6 +762,29 @@ void Attachments::playAs(const QVariantMap &payload, const QString &key) {
 }
 
 bool Attachments::openInViewer(const QVariantMap &payload) {
+    return launchViewer(payload, false);
+}
+
+bool Attachments::openWith(const QVariantMap &payload) {
+    return launchViewer(payload, true);
+}
+
+bool Attachments::openSavedFileWith(const QString &name, const QUrl &file) {
+    if (file.isLocalFile()) return openWith({{"name", name}, {"localCopy", file.toLocalFile()}});
+#ifdef Q_OS_ANDROID
+    if (file.scheme() == QStringLiteral("content"))
+        return openWith({{"name", name}, {"localCopy", file.toString(QUrl::FullyEncoded)}});
+#endif
+    return false;
+}
+
+bool Attachments::launchViewer(const QVariantMap &payload, bool chooseApp) {
+#if !defined(Q_OS_WIN) && !defined(Q_OS_ANDROID)
+    if (chooseApp) {
+        notice(tr("The system app chooser is unavailable. Use Open or Save as."), 4500);
+        return false;
+    }
+#endif
     const auto name = payload.value("name").toString();
     const auto suffix = QFileInfo(name).suffix().toLower();
     static const QHash<QString, QString> types{
@@ -745,11 +798,25 @@ bool Attachments::openInViewer(const QVariantMap &payload) {
         {"xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"},
         {"pptx","application/vnd.openxmlformats-officedocument.presentationml.presentation"}
     };
-    const auto mime = types.value(suffix);
-    if (!NearlineAttachment::validName(name) || mime.isEmpty()) {
+    auto mime = types.value(suffix);
+    // Keep normal Open restricted to passive known types. Unknown files are
+    // only handed to an explicit system chooser, never executed directly.
+    static const QRegularExpression safeSuffix(QStringLiteral("^[a-z0-9]{1,24}$"));
+    static const QStringList activeSuffixes{
+        "exe", "com", "bat", "cmd", "msi", "msp", "lnk", "url", "scr", "pif", "cpl",
+        "hta", "ps1", "reg", "vbs", "jse", "wsf", "wsh", "appx", "msix", "apk", "apks", "xapk"
+    };
+    const bool eligible = NearlineAttachment::validName(name) && !activeSuffixes.contains(suffix);
+    if (!eligible || (!chooseApp && mime.isEmpty())) {
         notice(tr("Nearline opens common documents and media. Use Save as for this file type."), 4500);
         return false;
     }
+    if (mime.isEmpty()) {
+        // Android unknown types are handed to the explicit chooser as a
+        // generic file so the provider never advertises an installer type.
+        mime = QStringLiteral("application/octet-stream");
+    }
+    const auto chooserSuffix = safeSuffix.match(suffix).hasMatch() ? suffix : QStringLiteral("bin");
     const auto archive = payload.value("archivePath").toString();
     auto source = !archive.isEmpty() ? archive : payload.value("localCopy").toString();
     QFileInfo original(source);
@@ -759,6 +826,10 @@ bool Attachments::openInViewer(const QVariantMap &payload) {
         notice(tr("The original file has moved or changed."), 4500);
         return false;
     }
+#ifdef Q_OS_ANDROID
+    const auto contentSource = chooseApp && archive.isEmpty() && source.startsWith(QStringLiteral("content:"))
+        ? source : QString{};
+#endif
     source = original.isFile() && !original.isSymLink() ? original.canonicalFilePath() : QString{};
     bool needsPreview = source.isEmpty();
 #ifdef Q_OS_ANDROID
@@ -788,11 +859,25 @@ bool Attachments::openInViewer(const QVariantMap &payload) {
         }
         // Fixed filename stem avoids special shell names, alternate streams and
         // confusion between the selected viewer and a differently named file.
-        const auto target = previewDir_->filePath(QStringLiteral("Attachment-%1.%2").arg(stagedPreviews_ + 1).arg(suffix));
+        const auto target = previewDir_->filePath(QStringLiteral("Attachment-%1.%2").arg(stagedPreviews_ + 1).arg(chooserSuffix));
         bool materialized = false;
         if (!source.isEmpty()) {
             materialized = QFileInfo(source).size() <= NearlineAttachment::maxBytes && QFile::copy(source, target);
-        } else {
+        }
+#ifdef Q_OS_ANDROID
+        else if (!contentSource.isEmpty()) {
+            QFile input(contentSource);
+            if (input.open(QIODevice::ReadOnly)) {
+                const auto bytes = input.read(NearlineAttachment::maxBytes + 1);
+                if (input.atEnd() && input.error() == QFileDevice::NoError
+                    && bytes.size() <= NearlineAttachment::maxBytes) {
+                    QSaveFile save(target);
+                    materialized = save.open(QIODevice::WriteOnly) && save.write(bytes) == bytes.size() && save.commit();
+                }
+            }
+        }
+#endif
+        else {
             const auto bytes = NearlineAttachment::decode(payload.value("data").toString());
             if (!bytes.isEmpty()) {
                 QSaveFile save(target);
@@ -808,18 +893,33 @@ bool Attachments::openInViewer(const QVariantMap &payload) {
     }
 #ifdef Q_OS_ANDROID
     notice({});
-    QNativeInterface::QAndroidApplication::runOnAndroidMainThread([source, name, mime]() -> QVariant {
+    QNativeInterface::QAndroidApplication::runOnAndroidMainThread([source, name, mime, chooseApp]() -> QVariant {
         const auto context = QNativeInterface::QAndroidApplication::context();
         return context.isValid() && QJniObject::callStaticMethod<jboolean>(
             "com/saeed/nearlinechat/NearlineFilePreview", "open",
-            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z",
+            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)Z",
             context.object(), QJniObject::fromString(source).object<jstring>(),
-            QJniObject::fromString(name).object<jstring>(), QJniObject::fromString(mime).object<jstring>());
+            QJniObject::fromString(name).object<jstring>(), QJniObject::fromString(mime).object<jstring>(),
+            jboolean(chooseApp));
     }).then(this, [this](const QVariant &result) {
         if (!result.toBool()) notice(tr("No app could open this file. You can still use Save as."), 4500);
     });
     return true;
 #else
+#ifdef Q_OS_WIN
+    if (chooseApp) {
+        const auto nativePath = QDir::toNativeSeparators(source).toStdWString();
+        OPENASINFO info{};
+        info.pcszFile = nativePath.c_str();
+        // Request a one-time application choice, without exposing registration.
+        info.oaifInFlags = OAIF_EXEC;
+        const auto result = SHOpenWithDialog(GetActiveWindow(), &info);
+        if (result == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return false;
+        notice(SUCCEEDED(result) ? QString{} : tr("Could not open the Windows app chooser."),
+            SUCCEEDED(result) ? 0 : 4500);
+        return SUCCEEDED(result);
+    }
+#endif
     const auto launched = QDesktopServices::openUrl(QUrl::fromLocalFile(source));
     notice(launched ? QString{} : tr("No app could open this file. You can still use Save as."), launched ? 0 : 4500);
     return launched;
@@ -929,6 +1029,6 @@ bool Attachments::save(const QVariantMap &payload, const QUrl &url) {
         QSaveFile f(path);
         written = f.open(QIODevice::WriteOnly) && source.copy(f, path) && f.commit();
     }
-    notice(written ? tr("Attachment saved.") : tr("Could not save this attachment."));
+    notice(written ? tr("Attachment saved.") : tr("Could not save this attachment."), written ? 4000 : 6000);
     return written;
 }

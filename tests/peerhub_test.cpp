@@ -554,10 +554,11 @@ int main(int argc, char **argv) {
     CHECK(photoReplies == 3 && photo.isEmpty());
     CHECK(details(a, bId).value("photo").toUrl().isEmpty());
     CHECK(!a.send("no peer selected"));
-    a.selectPeer(bId);
     b->selectPeer(aId);
+    CHECK(a.sendTo(bId, "Hello from Alice 🖐"));
+    CHECK(a.selectedPeerId().isEmpty()); // forwarding does not change the open chat
+    a.selectPeer(bId);
     CHECK(a.selectedPeerName() == "بهرام" && b->selectedPeerName() == "Alice");
-    CHECK(a.send("Hello from Alice 🖐"));
     CHECK(until([&] { return message(a, 0).value("delivery").toString() == "sent"
         && message(*b, 0).value("text").toString() == "Hello from Alice 🖐"; }));
     CHECK(message(a, 0).value("outgoing").toBool());
@@ -699,7 +700,11 @@ int main(int argc, char **argv) {
         CHECK(!a.sendPayload({{"kind","file"},{"name","oversized.zip"},{"data",oversized}}));
     }
     const auto sample = QString::fromLatin1(QByteArray(NearlineAttachment::maxBytes, 'x').toBase64());
-    CHECK(a.sendPayload({{"kind","file"},{"name","sample.zip"},{"data",sample}}));
+    a.selectPeer({});
+    CHECK(a.sendPayloadTo(bId, {{"kind","file"},{"name","sample.zip"},{"data",sample},
+                              {"messageId","original-message"},{"senderName","Original Sender"}}));
+    CHECK(a.selectedPeerId().isEmpty());
+    a.selectPeer(bId);
     const bool attachmentDelivered = until([&] {
         return message(a, 2).value("delivery").toString() == "sent"
             && message(*b, 2).value("kind").toString() == "file";
@@ -710,6 +715,7 @@ int main(int argc, char **argv) {
     CHECK(attachmentDelivered);
     CHECK(message(*b,2).value("name").toString() == "sample.zip");
     CHECK(message(*b,2).value("data").toString() == sample);
+    CHECK(!message(*b,2).contains("senderName") && message(*b,2).value("messageId") != "original-message");
     const QString voice = QString::fromLatin1(QByteArray::fromHex(
         "524946462600000057415645666d74201000000001000100401f0000401f00000100080064617461020000008080").toBase64());
     CHECK(b->sendPayload({{"kind","voice"},{"name","Voice note.wav"},{"data",voice}}));

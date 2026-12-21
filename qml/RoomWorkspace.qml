@@ -55,6 +55,8 @@ Item {
 
     property bool refreshArmed: false
     property string sendNotice: ""
+    onSendNoticeChanged: if (sendNotice.length) sendNoticeExpiry.restart(); else sendNoticeExpiry.stop()
+    Timer { id: sendNoticeExpiry; interval: 6000; onTriggered: sendNotice = "" }
     property string pendingRoomSend: ""
     property string voiceDraftRoom: ""
     property string pendingVoiceSend: ""

@@ -17,6 +17,8 @@ Popup {
     property var selection: []
     property var pending: []
     property string notice: ""
+    onNoticeChanged: if (notice.length) noticeExpiry.restart(); else noticeExpiry.stop()
+    Timer { id: noticeExpiry; interval: 6000; onTriggered: notice = "" }
     property bool linkedAccount: false
     readonly property var rows: {
         if (!owner || key !== activeKey) return []
@@ -255,6 +257,17 @@ Popup {
                                 const payload = sheet.payloadFor(card.modelData)
                                 if (payload && payload.kind) {
                                     attachments.openInViewer(payload)
+                                    sheet.notice = attachments.statusText
+                                } else sheet.notice = qsTr("This file is unavailable.")
+                            }
+                        }
+                        FileAction {
+                            visible: card.available && sheet.appWindow.nativeFileChooser
+                            text: qsTr("Open with…")
+                            onClicked: {
+                                const payload = sheet.payloadFor(card.modelData)
+                                if (payload && payload.kind) {
+                                    attachments.openWith(payload)
                                     sheet.notice = attachments.statusText
                                 } else sheet.notice = qsTr("This file is unavailable.")
                             }

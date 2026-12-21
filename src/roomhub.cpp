@@ -417,6 +417,23 @@ void RoomHub::markAllChatsRead() {
         if (room.verified) room.client->markAllChatsRead();
 }
 
+bool RoomHub::sendForwardedText(const QString &roomId, const QString &text) {
+    const auto room = std::find_if(rooms_.cbegin(), rooms_.cend(), [&](const Room &r) {
+        return r.id == roomId && r.verified;
+    });
+    return room != rooms_.cend() && room->client->sendRoomText(text);
+}
+
+bool RoomHub::sendForwardedPayload(const QString &roomId, const QVariantMap &payload) {
+    const auto room = std::find_if(rooms_.cbegin(), rooms_.cend(), [&](const Room &r) {
+        return r.id == roomId && r.verified;
+    });
+    if (room == rooms_.cend()) return false;
+    if (payload.value("kind").toString() == QLatin1String("voice"))
+        return room->client->sendRoomPayload(payload);
+    return room->client->sendRoomFiles({payload});
+}
+
 bool RoomHub::activate(const QString &roomId) {
     auto it = std::find_if(rooms_.begin(), rooms_.end(),
                                  [&](const Room &r) { return r.id == roomId; });
@@ -485,6 +502,22 @@ void RoomHub::leaveAll() {
     if (!previous.isEmpty()) {
         saveRooms();
         emit roomListChanged();
+    }
+}
+
+void RoomHub::stopForQuit() {
+    pendingJoinId_.clear();
+    if (auto *reply = createReply_.data()) {
+        createReply_.clear();
+        reply->disconnect(this);
+        reply->abort();
+        reply->deleteLater();
+    }
+    // Disconnect before shutting down a relay: its final signals must not
+    // be mistaken for new profile/room changes during explicit exit.
+    for (const auto &room : rooms_) {
+        room.client->disconnect(this);
+        room.client->disconnectRelay();
     }
 }
 

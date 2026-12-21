@@ -122,6 +122,8 @@ public:
     Q_INVOKABLE bool deleteMessageForEveryone(const QString &id);
     Q_INVOKABLE bool sendReply(const QString &message, const QString &replyTo);
     Q_INVOKABLE bool send(const QString &message);
+    Q_INVOKABLE bool sendTo(const QString &recipient, const QString &message);
+    Q_INVOKABLE bool sendPayloadTo(const QString &recipient, const QVariantMap &payload);
     Q_INVOKABLE void markHomeRead(const QString &messageId);
     Q_INVOKABLE bool markChatRead(const QString &peerId);
     Q_INVOKABLE bool markVisibleRead(const QString &peerId, const QStringList &ids);
@@ -162,6 +164,7 @@ signals:
     void profilePhotoReady(const QString &peerId, const QUrl &photo);
 
 private:
+    bool sendTextTo(const QString &recipient, const QString &message, const QString &replyTo);
     bool markReadRows(const QString &peerId, const QStringList &ids, bool all);
     struct Peer {
         QString name;

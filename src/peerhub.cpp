@@ -2325,17 +2325,25 @@ void PeerHub::receiveConnections() {
 bool PeerHub::send(const QString &message) { return sendReply(message, {}); }
 
 bool PeerHub::sendReply(const QString &message, const QString &replyTo) {
+    return sendTextTo(selected_, message, replyTo);
+}
+
+bool PeerHub::sendTo(const QString &recipient, const QString &message) {
+    return sendTextTo(recipient, message, {});
+}
+
+bool PeerHub::sendTextTo(const QString &recipient, const QString &message, const QString &replyTo) {
     if (!replyTo.isEmpty() && !isId(replyTo)) return false;
     const auto text = message.trimmed();
     if (!validText(text)) {
         setNotice(tr("Enter a non-empty plain-text message under 3 KB."));
         return false;
     }
-    if (!active_ || selected_.isEmpty() || !peers_.contains(selected_)) {
+    const auto peerId = recipient;
+    if (!active_ || peerId.isEmpty() || !peers_.contains(peerId)) {
         setNotice(tr("Select a Nearby chat to send a message."));
         return false;
     }
-    const auto peerId = selected_;
     QVariantMap payload{{"kind", "text"}, {"text", text}, {"_nearbyQueued", true}, {"canCancel", true}};
     if (!replyTo.isEmpty()) payload["replyTo"] = replyTo;
     if (!recordMessage(peerId, newId(), payload, true, "queued")) {
@@ -2348,13 +2356,18 @@ bool PeerHub::sendReply(const QString &message, const QString &replyTo) {
 }
 
 bool PeerHub::sendPayload(const QVariantMap &payload) {
+    return sendPayloadTo(selected_, payload);
+}
+
+bool PeerHub::sendPayloadTo(const QString &recipient, const QVariantMap &payload) {
+    const auto peerId = recipient;
     const QVariantMap safe{{"kind", payload.value("kind").toString()}, {"name", payload.value("name").toString()},
                            {"data", payload.value("data").toString()}};
     if (!validAttachment(safe)) {
         setNotice(tr("Choose a file up to 50 MB or a voice note up to 5 MiB."));
         return false;
     }
-    const auto peer = peers_.constFind(selected_);
+    const auto peer = peers_.constFind(peerId);
     if (!active_ || peer == peers_.cend()) {
         setNotice(tr("Select a Nearby chat to send an attachment."));
         return false;
@@ -2376,7 +2389,7 @@ bool PeerHub::sendPayload(const QVariantMap &payload) {
     row["_nearbyQueued"] = true;
     row["_queueBytes"] = size;
     row["canCancel"] = true;
-    if (!recordMessage(selected_, newId(), row, true, "queued")) {
+    if (!recordMessage(peerId, newId(), row, true, "queued")) {
         setNotice(tr("Could not save this attachment in the local outbox."));
         return false;
     }

@@ -15,6 +15,9 @@
 #include <QProcess>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QTimer>
+#include <memory>
+#include <utility>
 #define NOMINMAX
 #include <windows.h>
 #include <string_view>
@@ -180,6 +183,51 @@ void WindowsTaskReminders::setEnabled(bool value) {
 #else
     Q_UNUSED(value)
 #endif
+}
+
+void WindowsTaskReminders::stopForQuit(std::function<void()> completed) {
+#ifdef NEARLINE_WINDOWS_TODO
+    const auto name = taskName();
+    // An alternate portable copy must not remove another copy's hooks.
+    if (enabled() && !name.isEmpty()) {
+        QSettings opts;
+        opts.remove(QLatin1String(pref));
+        opts.sync();
+        if (opts.status() != QSettings::NoError)
+            qWarning("Could not clear the Nearline Windows reminder registration preference");
+        wchar_t system[MAX_PATH]{};
+        const auto n = GetSystemDirectoryW(system, MAX_PATH);
+        if (n > 0 && n < MAX_PATH) {
+            auto *process = new QProcess(this);
+            auto *deadline = new QTimer(process);
+            deadline->setSingleShot(true);
+            auto done = std::make_shared<std::function<void()>>(std::move(completed));
+            const auto finish = [process, deadline, done](bool removed) {
+                if (!*done) return;
+                deadline->stop();
+                if (!removed) qWarning("Windows did not confirm removal of Nearline's reminder task");
+                process->deleteLater();
+                auto callback = std::exchange(*done, {});
+                callback();
+            };
+            connect(process, &QProcess::finished, this, [finish](int code, QProcess::ExitStatus status) {
+                finish(status == QProcess::NormalExit && code == 0);
+            });
+            connect(process, &QProcess::errorOccurred, this, [finish](QProcess::ProcessError error) {
+                if (error == QProcess::FailedToStart) finish(false);
+            });
+            connect(deadline, &QTimer::timeout, process, [process, finish] {
+                process->kill();
+                finish(false);
+            });
+            process->start(QDir(QString::fromWCharArray(system, n)).filePath(QStringLiteral("schtasks.exe")),
+                {QStringLiteral("/Delete"), QStringLiteral("/TN"), name, QStringLiteral("/F")});
+            deadline->start(4500);
+            return;
+        }
+    }
+#endif
+    completed();
 }
 
 int WindowsTaskReminders::notifyIfDue() {

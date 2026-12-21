@@ -88,6 +88,8 @@ int main(int argc, char **argv) {
                 playbackPosition = 0
             }
             function seekPlayback(position) { playbackPosition = position }
+            function displaySize(row) { return "" }
+            function discardIncomingShare(files) {}
         }
     )", QUrl());
     playback.reset(playbackComponent.create());
@@ -98,6 +100,9 @@ int main(int argc, char **argv) {
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
     CHECK(window && window->contentItem());
     auto *picker = window->findChild<QObject *>(QStringLiteral("messageReactionPicker"));
+    auto *chooser = window->findChild<QObject *>(QStringLiteral("incomingShare"));
+    CHECK(chooser);
+    const auto chooserOpened = [&] { return chooser->property("opened").toBool(); };
     CHECK(picker);
     auto control = [&](const char *name) { return findVisible(window->contentItem(), QString::fromLatin1(name)); };
     auto center = [](QQuickItem *item) { return item->mapToScene(QPointF(item->width() / 2, item->height() / 2)); };
@@ -118,7 +123,8 @@ int main(int argc, char **argv) {
     };
     CHECK(await([&] { return window->isExposed() && control("messageMenuTarget_a"); }));
     CHECK(openMenu("messageMenuTarget_a"));
-    CHECK(control("messageMenuCopy") && !control("messageMenuSave") && !control("messageMenuSeen"));
+    CHECK(control("messageMenuCopy") && !control("messageMenuSave") && !control("messageMenuSeen")
+          && !control("messageMenuOpenWith"));
     CHECK(click("messageMenuCopy") && await([&] { return !opened(); }));
     CHECK(window->property("copiedText").toString() == "Hello");
 
@@ -139,6 +145,29 @@ int main(int argc, char **argv) {
     CHECK(click("reactionChoice_0") && await([&] { return !opened(); }));
     CHECK(count() == 2 && window->property("submittedId").toString() == "a"
           && window->property("submittedEmoji").toString() == QString::fromUtf8("👍"));
+
+    // Both choices open the chooser with the same source; only the named
+    // mode supplies the original display name.
+    CHECK(openMenu("messageMenuTarget_a"));
+    CHECK(click("messageMenuForward") && await([&] { return control("messageForwardWithSender"); }));
+    CHECK(click("messageForwardWithSender"));
+    CHECK(await([&] { return !opened() && window->property("forwardingRequests").toInt() == 1; }));
+    CHECK(window->property("forwardedSource").toString() == "a"
+          && window->property("forwardedSender").toString() == "Alice Example");
+    CHECK(await(chooserOpened) && window->property("forwardingSubmissions").toInt() == 0);
+    CHECK(chooser->setProperty("destination", 0));
+    CHECK(await([&] { return control("shareConfirmDestination") && control("shareConfirmDestination")->isEnabled(); }));
+    CHECK(click("shareConfirmDestination") && await([&] { return !chooserOpened(); }));
+    CHECK(window->property("forwardingSubmissions").toInt() == 1
+          && window->property("forwardedTarget").toString() == "synthetic-peer");
+    CHECK(openMenu("messageMenuTarget_a"));
+    CHECK(click("messageMenuForward") && await([&] { return control("messageForwardCopy"); }));
+    CHECK(click("messageForwardCopy"));
+    CHECK(await([&] { return !opened() && window->property("forwardingRequests").toInt() == 2; }));
+    CHECK(window->property("forwardedSource").toString() == "a"
+          && window->property("forwardedSender").toString().isEmpty());
+    CHECK(await(chooserOpened) && window->property("forwardingSubmissions").toInt() == 1);
+    CHECK(QMetaObject::invokeMethod(chooser, "close") && await([&] { return !chooserOpened(); }));
 
     // Long touch opens the menu. A swipe should move the list rather than menu.
     auto *touchscreen = QTest::createTouchDevice();
@@ -213,10 +242,25 @@ int main(int argc, char **argv) {
     CHECK(await([&] { return !opened(); }));
     CHECK(window->property("savedName").toString() == "clip.wav");
     CHECK(openMenu("messageMenuTarget_voice"));
+    CHECK(click("messageMenuOpenWith") && await([&] { return !opened(); }));
+    CHECK(window->property("openedWithName").toString() == "clip.wav");
+    CHECK(openMenu("messageMenuTarget_voice"));
     CHECK(await([&] { return control("messageMenuQuickSave") && control("messageMenuQuickSave")->isEnabled(); }));
     CHECK(control("messageMenuQuickSave")->property("text").toString() == "Save to Music");
     CHECK(click("messageMenuQuickSave") && await([&] { return !opened(); }));
     CHECK(window->property("quickSavedName").toString() == "clip.wav");
+    CHECK(openMenu("messageMenuTarget_voice"));
+    CHECK(click("messageMenuForward") && await([&] { return control("messageForwardCopy"); }));
+    CHECK(click("messageForwardCopy"));
+    CHECK(await([&] { return !opened() && window->property("forwardingRequests").toInt() == 3; }));
+    CHECK(window->property("forwardedSource").toString() == "voice"
+          && window->property("forwardedSender").toString().isEmpty());
+    CHECK(await(chooserOpened) && chooser->setProperty("destination", 0));
+    CHECK(await([&] { return control("shareConfirmDestination") && control("shareConfirmDestination")->isEnabled(); }));
+    CHECK(click("shareConfirmDestination") && await([&] { return !chooserOpened(); }));
+    CHECK(window->property("forwardingSubmissions").toInt() == 2
+          && window->property("forwardedKind").toString() == "voice"
+          && window->property("forwardedSender").toString().isEmpty());
     CHECK(openMenu("messageMenuTarget_voice"));
     window->setProperty("conversation", "room:another");
     CHECK(await([&] { return !opened(); }) && count() == 3);

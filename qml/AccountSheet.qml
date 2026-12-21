@@ -89,6 +89,8 @@ Popup {
     property bool autoSendVoice: false
     property string voiceTarget: ""
     property string notice: ""
+    onNoticeChanged: if (notice.length) noticeExpiry.restart(); else noticeExpiry.stop()
+    Timer { id: noticeExpiry; interval: 6000; onTriggered: notice = "" }
     property string linkedQuoteContext: ""
     property var linkedQuoteMessage: null
     readonly property var activeLinkedQuote: linkedQuoteContext === account.selectedAccount ? linkedQuoteMessage : null
@@ -732,6 +734,19 @@ Popup {
         copyText: text => notices.copyText(text)
         replyToMessage: sheet.account.accountReplySupported && typeof sheet.account.sendReply === "function"
             ? row => sheet.chooseLinkedQuote(row) : null
+        openWithAttachment: sheet.app.nativeFileChooser ? (row => {
+            const payload = sheet.account.receivedPayload(row.id)
+            if (payload.kind) attachments.openWith(payload)
+            else sheet.notice = qsTr("This attachment is not available yet.")
+        }) : null
+        forwardSenderName: row => row.direction === "outgoing" ? sheet.account.name
+            : sheet.contact ? sheet.contact.name : sheet.ownConversation ? sheet.account.name : ""
+        forwardMessage: (row, sender) => {
+            const media = row.kind === "file" || row.kind === "voice"
+            const payload = media ? sheet.account.receivedPayload(row.id) : row
+            if (media && !payload.kind) sheet.notice = qsTr("This attachment is not available yet.")
+            else sheet.app.openForwardChooser(payload, sender)
+        }
         saveAttachment: row => {
             const payload = sheet.account.receivedPayload(row.id)
             if (payload.kind) sheet.app.saveAttachment(payload)

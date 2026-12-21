@@ -3,6 +3,7 @@
 #include <QDir>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -72,6 +73,20 @@ int main(int argc, char **argv) {
     CHECK(attachments.quickSaveLabel(music) == QStringLiteral("Save to Music"));
     CHECK(save(music) == QStringLiteral("Saved to Music."));
     CHECK(read("Music/clip.M4A") == folderAudio);
+    auto originalAttachment = music;
+    originalAttachment["kind"] = "room-voice";
+    originalAttachment["messageId"] = "original-message";
+    originalAttachment["replyTo"] = "original-reply";
+    originalAttachment["senderName"] = "Private sender";
+    originalAttachment["activityAuthor"] = "private-account-id";
+    const auto forwarded = attachments.prepareForwardedAttachment(originalAttachment, 1024, true);
+    CHECK(forwarded.value("kind").toString() == "voice" && forwarded.value("name").toString() == "clip.M4A");
+    CHECK(QByteArray::fromBase64(forwarded.value("data").toByteArray()) == folderAudio);
+    CHECK(forwarded.size() == 4 && !forwarded.contains("archivePath") && !forwarded.contains("senderName"));
+    CHECK(attachments.prepareForwardedAttachment(originalAttachment, 1, false).isEmpty());
+    const auto streamed = attachments.prepareForwardedAttachment(music, 1, true);
+    CHECK(streamed.value("localSource").toUrl().toLocalFile() == QFileInfo(archived).canonicalFilePath());
+    CHECK(streamed.value("name").toString() == "clip.M4A" && !streamed.contains("data"));
     const QVariantMap video{{"kind", "file"}, {"name", "movie.mp4"}, {"data", QString::fromLatin1(text.toBase64())}};
     CHECK(attachments.quickSaveLabel(video) == QStringLiteral("Save to Videos"));
     CHECK(save(video) == QStringLiteral("Saved to Videos."));
@@ -79,5 +94,17 @@ int main(int argc, char **argv) {
     CHECK(save({{"kind", "file"}, {"name", "broken.zip"}, {"data", "not-base64"}})
         == QStringLiteral("Could not save this attachment."));
     CHECK(!QFile::exists(directory.filePath("Downloads/broken.zip")));
+
+    QEventLoop expiry;
+    bool cleared = false;
+    QObject::connect(&attachments, &Attachments::stateChanged, &expiry, [&] {
+        if (attachments.statusText().isEmpty()) { cleared = true; expiry.quit(); }
+    });
+    CHECK(attachments.save(document, QUrl::fromLocalFile(directory.filePath("save-as.pdf"))));
+    CHECK(attachments.statusText() == QStringLiteral("Attachment saved.") && attachments.statusDismissible());
+    QTimer::singleShot(5500, &expiry, &QEventLoop::quit);
+    expiry.exec();
+    CHECK(cleared && attachments.statusText().isEmpty() && !attachments.statusDismissible());
+    CHECK(read("save-as.pdf") == text);
     return 0;
 }

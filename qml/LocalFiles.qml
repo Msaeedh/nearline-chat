@@ -443,6 +443,20 @@ Popup {
                             }
                         }
                         FileAction {
+                            visible: sheet.appWindow.nativeFileChooser
+                                && (sheet.page === "downloads" || (sheet.page === "own" && !sheet.selecting))
+                            enabled: sheet.page === "downloads" || fileRow.modelData.size >= 0
+                            text: qsTr("Open with…")
+                            onClicked: {
+                                const file = fileRow.modelData
+                                const url = sheet.page === "own" ? sheet.transferStore.ownShareUrl(file.id)
+                                    : sheet.transferStore.copyUrl(file.id)
+                                sheet.openFeedbackRequested = true
+                                if (url.toString()) attachments.openSavedFileWith(file.name, url)
+                                else sheet.bulkFeedback = qsTr("This file is unavailable.")
+                            }
+                        }
+                        FileAction {
                             visible: sheet.page === "downloads"
                             text: qsTr("Save as…")
                             onClicked: {

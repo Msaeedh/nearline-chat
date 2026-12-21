@@ -477,27 +477,6 @@ int main(int argc, char **argv) {
     });
     QAction quitNearlineAction;
     bool quitting = false;
-    const auto quitNearline = [&] {
-        if (quitting) return;
-        quitting = true;
-        // Don't erase preferences or joined rooms. Only stop this session.
-        voice.suspend();
-        attachments.cancelRecording();
-        attachments.stopPlayback();
-        accountClient.setSyncEnabled(false);
-        mesh.setActive(false);
-        deviceHost.stop();
-        notices.stopBackgroundDeliveryForSession();
-        notices.clearIncomingCallAlert();
-#ifdef Q_OS_ANDROID
-        QJniObject::callStaticMethod<void>("com/saeed/nearlinechat/NearlineActivity",
-                                          "finishNearline", "()V");
-#endif
-        // Explicit Quit is not a window-close request: normal close/back can
-        // instead hide the UI (tray hosting) or navigate within Android.
-        app.exit(0);
-    };
-    QObject::connect(&quitNearlineAction, &QAction::triggered, &app, quitNearline);
     PreferencesTranslator translator;
     TaskStore privateTaskStore(&accountClient);
     WindowsTaskReminders windowsTaskReminders(!(capture || smoke));
@@ -520,7 +499,7 @@ int main(int argc, char **argv) {
             && QJniObject::callStaticMethod<jboolean>(androidTaskAlarm, "configure",
                 "(Landroid/content/Context;Ljava/lang/String;Z)Z", ctx.object<jobject>(),
                 QJniObject::fromString(nativeTaskReminderPath).object<jstring>(),
-                jboolean(notices.enabled() && notices.systemAlerts()));
+                jboolean(!quitting && notices.enabled() && notices.systemAlerts()));
     };
     const auto refreshTaskAlarm = [&] {
         const auto ctx = QNativeInterface::QAndroidApplication::context();
@@ -783,6 +762,41 @@ int main(int argc, char **argv) {
 #endif
     QTimer deviceScheduleTimer;
     deviceScheduleTimer.setTimerType(Qt::PreciseTimer);
+    const auto quitNearline = [&] {
+        if (quitting) return;
+        quitting = true;
+        quitNearlineAction.setEnabled(false);
+        deviceScheduleTimer.stop();
+        privateTaskReminders.stop();
+        // Preserve the saved account, rooms, chat history and downloads.
+        // Quiesce workers before releasing the desktop instance lock.
+        voice.suspend();
+        attachments.cancelRecording();
+        attachments.stopPlayback();
+        accountClient.setSyncEnabled(false);
+        localPairing.cancel();
+        companion.disable();
+        presenterRemote.disconnectPc();
+        localPresenter.closeOutput();
+        rooms.stopForQuit();
+        driverSetup.stopForQuit();
+        mesh.setActive(false);
+        deviceHost.stop();
+        notices.stopBackgroundDeliveryForSession();
+        notices.clearIncomingCallAlert();
+#ifdef Q_OS_ANDROID
+        if (!(capture || smoke)) configureTaskAlarm();
+        QJniObject::callStaticMethod<void>("com/saeed/nearlinechat/NearlineActivity",
+                                          "finishNearline", "()V");
+#endif
+#ifdef Q_OS_WIN
+        // Explicit Quit also removes this copy's opt-in relaunch hooks.
+        // Ordinary Close keeps the original tray/reminder behavior.
+        if (notices.windowsStartAtSignIn()) notices.setWindowsStartAtSignIn(false);
+#endif
+        windowsTaskReminders.stopForQuit([&app] { app.exit(0); });
+    };
+    QObject::connect(&quitNearlineAction, &QAction::triggered, &app, quitNearline);
     const auto executeSchedule = [&](const QString &action) -> QString {
         if (quitting) return QStringLiteral("blocked");
         if (action == "reminder") {
@@ -1719,7 +1733,13 @@ int main(int argc, char **argv) {
             auto *quit = window->findChild<QObject *>(QStringLiteral("quitNearlineSettings"));
             auto *prompt = window->findChild<QObject *>(QStringLiteral("quitNearlineConfirm"));
             auto *confirm = window->findChild<QObject *>(QStringLiteral("confirmQuitNearline"));
-            if (!name || !save || !settings || !navigation || !settingsSheet || !quit || !prompt || !confirm
+            const auto joined = rooms.join(QUrl(QStringLiteral("https://127.0.0.1:9")),
+                QStringLiteral("quit-fixture"), QStringLiteral("QuitFixtureOnly_").repeated(4),
+                QStringLiteral("Preview user"));
+            auto *relay = rooms.active();
+            if (!joined || rooms.roomList().size() != 1
+                || relay->state() == QStringLiteral("disconnected")
+                || !name || !save || !settings || !navigation || !settingsSheet || !quit || !prompt || !confirm
                 || !name->setProperty("text", QStringLiteral("Preview user"))
                 || !QMetaObject::invokeMethod(save, "clicked")
                 || !mesh.active()
@@ -1729,7 +1749,9 @@ int main(int argc, char **argv) {
                 || !QMetaObject::invokeMethod(quit, "clicked")
                 || !prompt->property("visible").toBool()
                 || !QMetaObject::invokeMethod(confirm, "clicked")
-                || !quitting || mesh.active()) {
+                || !quitting || mesh.active() || companion.listening() || deviceHost.active()
+                || privateTaskReminders.isActive() || deviceScheduleTimer.isActive()
+                || relay->state() != QStringLiteral("disconnected") || rooms.roomList().size() != 1) {
                 qCritical("Settings confirmation did not quit the Nearline session");
                 app.exit(20);
             }

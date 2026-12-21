@@ -11,6 +11,7 @@ Rectangle {
     required property color ink
     required property color surface
     required property color accent
+    property string inlineError: ""
     property string titleText: ""
     property string bodyText: ""
     property var knownIds: []
@@ -25,11 +26,17 @@ Rectangle {
     Accessible.role: Accessible.StaticText
     Accessible.name: label.text
 
+    function matchesInlineError(title, body) {
+        const error = inlineError.trim()
+        return error.length > 0 && (String(title || "").trim() === error || String(body || "").trim() === error)
+    }
+
     function identifyEntries() {
         const previous = knownIds
         knownIds = (entries || []).map(row => row.id)
         if (!windowReady) return
         const novel = (entries || []).find(row => !previous.includes(row.id) && !row.read
+            && !matchesInlineError(row.title, row.body)
             && (row.important || row.kind === "connection" || row.kind === "call" || row.kind === "host-online" || row.kind === "tool-access"))
         if (!novel) return
         const signature = [novel.kind, novel.title, novel.body, novel.roomId].join("\u001f")
@@ -43,6 +50,7 @@ Rectangle {
     }
     Component.onCompleted: knownIds = (entries || []).map(row => row.id)
     onEntriesChanged: identifyEntries()
+    onInlineErrorChanged: if (matchesInlineError(titleText, bodyText)) remaining.stop()
     onWindowReadyChanged: if (!windowReady) remaining.stop()
     onVisibleChanged: if (visible) Accessible.announce(label.text)
 

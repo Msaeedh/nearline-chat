@@ -19,6 +19,19 @@
 #include <wintrust.h>
 #endif
 
+void WindowsDriverSetup::stopForQuit() {
+    stopping_ = true;
+    // Cancel app-owned work, not an already authorized vendor installer
+    // running in its own elevated window.
+    for (auto *timer : findChildren<QTimer *>()) timer->stop();
+    for (auto *reply : findChildren<QNetworkReply *>()) {
+        if (!reply->isFinished()) reply->abort();
+    }
+    for (auto *process : findChildren<QProcess *>()) {
+        if (process->state() != QProcess::NotRunning) process->kill();
+    }
+}
+
 void WindowsDriverSetup::setState(bool busy, const QString &status) {
     busy_ = busy;
     status_ = status;
@@ -71,7 +84,7 @@ struct InstallJob {
 
 void WindowsDriverSetup::installVbCable(const QUrl &archive) {
 #if defined(Q_OS_WIN) && defined(Q_PROCESSOR_X86_64)
-    if (busy_) return;
+    if (busy_ || stopping_) return;
     if (!archive.isLocalFile()) {
         setState(false, tr("Choose the official VB-CABLE Pack46 ZIP downloaded from VB-Audio."));
         return;
@@ -92,7 +105,7 @@ void WindowsDriverSetup::installVbCable(const QUrl &archive) {
 
 void WindowsDriverSetup::downloadAndInstallVbCable() {
 #if defined(Q_OS_WIN) && defined(Q_PROCESSOR_X86_64)
-    if (busy_) return;
+    if (busy_ || stopping_) return;
     constexpr qint64 limit = 2 * 1024 * 1024;
     QNetworkRequest request(QUrl(QStringLiteral("https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip")));
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
@@ -119,6 +132,7 @@ void WindowsDriverSetup::downloadAndInstallVbCable() {
         const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const auto ok = reply->error() == QNetworkReply::NoError && status == 200;
         network->deleteLater();
+        if (stopping_) return;
         if (*tooLarge) {
             setState(false, tr("The VB-Audio download exceeded the allowed size. Nothing was run."));
         } else if (!ok) {
@@ -171,12 +185,13 @@ void WindowsDriverSetup::installVerifiedArchive(const QByteArray &bytes) {
     connect(timeout, &QTimer::timeout, extract, &QProcess::kill);
     connect(extract, &QProcess::errorOccurred, this, [this, extract, job](QProcess::ProcessError error) {
         if (error != QProcess::FailedToStart) return;
-        setState(false, tr("Windows could not start archive extraction. Nothing was run."));
         extract->deleteLater();
+        if (!stopping_) setState(false, tr("Windows could not start archive extraction. Nothing was run."));
     });
     connect(extract, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
         [this, extract, job, extractPath](int rc, QProcess::ExitStatus result) {
             extract->deleteLater();
+            if (stopping_) return;
             if (rc != 0 || result != QProcess::NormalExit) {
                 setState(false, tr("Windows did not finish extracting the reviewed ZIP. Nothing was run."));
                 return;

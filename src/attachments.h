@@ -49,6 +49,7 @@ public:
     Q_INVOKABLE QUrl sharedPhotoPreview(const QUrl &file) const;
     Q_INVOKABLE QVariantMap prepareFile(const QUrl &url);
     Q_INVOKABLE QVariantMap prepareFileWithLimit(const QUrl &url, int limit);
+    Q_INVOKABLE QVariantMap prepareForwardedAttachment(const QVariantMap &payload, int limit, bool allowStream);
     Q_INVOKABLE QVariantMap prepareClipboardPhoto(int limit);
     Q_INVOKABLE bool isLocalDropFile(const QUrl &url) const;
     Q_INVOKABLE bool fileStageBlockedByAudio() const { return recording_ || starting_ || permissionPending_; }
@@ -68,6 +69,8 @@ public:
         return file.isLocalFile() && openInViewer({{"name", name}, {"localCopy", file.toLocalFile()}});
     }
     Q_INVOKABLE bool openInViewer(const QVariantMap &payload);
+    Q_INVOKABLE bool openWith(const QVariantMap &payload);
+    Q_INVOKABLE bool openSavedFileWith(const QString &name, const QUrl &file);
     Q_INVOKABLE bool save(const QVariantMap &payload, const QUrl &url);
     Q_INVOKABLE QString quickSaveLabel(const QVariantMap &payload) const;
     Q_INVOKABLE bool quickSave(const QVariantMap &payload);
@@ -82,7 +85,9 @@ signals:
     void saveDestinationChosen(const QUrl &url, const QString &owner, const QString &error);
     void chatFilesChosen(const QList<QUrl> &urls, const QString &error);
 private:
-    void notice(const QString &message, int dismissAfterMs = 0);
+    bool launchViewer(const QVariantMap &payload, bool chooseApp);
+    // Most messages are transient. Active recording status opts out explicitly.
+    void notice(const QString &message, int dismissAfterMs = 6000);
     void playAs(const QVariantMap &payload, const QString &key);
     void recordAuthorized();
     void completeRecording();

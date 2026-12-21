@@ -21,15 +21,15 @@ ColumnLayout {
 
     FileDialog {
         id: filePicker
-        title: qsTr("Choose a local PDF")
+        title: qsTr("Choose a local presentation file")
         fileMode: FileDialog.OpenFile
-        nameFilters: [qsTr("PDF presentations (*.pdf)")]
+        nameFilters: [qsTr("Presentation files (*.pdf *.jpg *.jpeg *.png *.webp *.mp4 *.webm *.wav *.mp3 *.m4a *.ogg *.flac)")]
         onAccepted: view.host.stage(selectedFile)
     }
 
     Label {
         Layout.fillWidth: true
-        text: qsTr("Presentation · Windows PDF preview")
+        text: qsTr("Presentation · Windows audience display")
         font.bold: true
         color: view.app.ink
     }
@@ -70,7 +70,7 @@ ColumnLayout {
         objectName: "presenterChoosePdf"
         visible: view.host.opened && !view.host.live
         enabled: view.host.ready && !view.host.busy
-        text: qsTr("Choose PDF on this PC")
+        text: qsTr("Choose file on this PC")
         onClicked: filePicker.open()
     }
     Label {

@@ -40,6 +40,7 @@ public:
     QVariantMap externalSharePayload(const QString &id, bool pruneMissing);
     Q_INVOKABLE QVariantMap draft(const QUrl &file) const;
     Q_INVOKABLE bool offer(const QString &peerId, const QUrl &file);
+    Q_INVOKABLE bool offerForwarded(const QString &peerId, const QUrl &file, const QString &name);
     Q_INVOKABLE bool retryIncoming(const QString &peerId, const QString &messageId);
     Q_INVOKABLE bool browse(const QString &peerId);
     Q_INVOKABLE bool addShare(const QUrl &file);
@@ -56,6 +57,7 @@ public:
     Q_INVOKABLE bool removeConversationCopy(const QString &peer, const QVariantMap &row);
     Q_INVOKABLE bool saveDownloadAs(const QString &id, const QUrl &destination);
     Q_INVOKABLE QUrl copyUrl(const QString &id) const;
+    Q_INVOKABLE QUrl ownShareUrl(const QString &id) const;
     QString downloadLocation() const;
     bool customDownloadLocation() const;
     Q_INVOKABLE bool setDownloadsFolder(const QUrl &folder);

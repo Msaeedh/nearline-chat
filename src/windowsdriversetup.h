@@ -18,11 +18,13 @@ public:
     QString status() const { return status_; }
     Q_INVOKABLE void installVbCable(const QUrl &archive);
     Q_INVOKABLE void downloadAndInstallVbCable();
+    void stopForQuit();
 signals:
     void changed();
 private:
     void installVerifiedArchive(const QByteArray &bytes);
     void setState(bool busy, const QString &status);
     bool busy_ = false;
+    bool stopping_ = false;
     QString status_;
 };

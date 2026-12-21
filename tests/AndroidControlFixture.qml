@@ -6,6 +6,8 @@ Window {
     visible: true
     width: 650
     height: 600
+    property string savedMicRoute: ""
+    property bool micRouteAvailable: true
     property int tapCount: 0
     property int swipeCount: 0
     property int navigation: -1
@@ -20,6 +22,8 @@ Window {
     property int savedAccess: -1
     property string savedPlaybackRoute: ""
     property string target: ""
+    property alias microphoneMessage: recorder.microphoneMessage
+    property var toastEntries: []
     QtObject {
         id: theme
         property real width: win.width
@@ -55,6 +59,7 @@ Window {
         property string microphoneMessage: "Phone microphone active"
         onPlaybackStateChanged: changed()
         onMicrophoneStateChanged: changed()
+        onMicrophoneMessageChanged: changed()
         property string playbackPeer: ""
         property string microphonePeer: ""
         function requestAudio(id) { playbackPeer = id; playbackState = "audioListening"; return true }
@@ -110,9 +115,8 @@ Window {
         property var windowsPlaybackDevices: [
             { label: "Fixture VAC", token: "fixture-vac-render" }
         ]
-        property var systemMicOutputs: [
-            { label: "Fixture VB-CABLE", token: "fixture-vb-render" }
-        ]
+        property var systemMicOutputs: win.micRouteAvailable
+            ? [{ label: "Fixture VB-CABLE", token: "fixture-vb-render" }] : []
         property string savedPlayback: "fixture-vac-render"
         function accessPlaybackOutput(id) { return id === "fixture-phone" ? savedPlayback : "" }
         function setAccessPlaybackOutput(id, token) {
@@ -120,8 +124,12 @@ Window {
             win.savedPlaybackRoute = token
             return true
         }
-        function accessSystemMicOutput(id) { return "" }
-        function setAccessSystemMicOutput(id, token) { return id === "fixture-phone" && token === "fixture-vb-render" }
+        function accessSystemMicOutput(id) { return id === "fixture-phone" ? win.savedMicRoute : "" }
+        function setAccessSystemMicOutput(id, token) {
+            if (id !== "fixture-phone" || token !== "fixture-vb-render" || !win.micRouteAvailable) return false
+            win.savedMicRoute = token
+            return true
+        }
         function refreshSystemMicOutputs() {}
         property int savedPermission: -1
         function accessPermissions(id) { return savedPermission }
@@ -182,6 +190,17 @@ Window {
         app: theme
         bridge: recorder
         presenter: localDeck
+    }
+    ImportantToast {
+        anchors.bottom: parent.bottom
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: 400
+        entries: win.toastEntries
+        windowReady: true
+        inlineError: conn.opened ? conn.latestError : ""
+        ink: theme.ink
+        surface: theme.raised
+        accent: theme.accent
     }
     Component.onCompleted: {
         conn.open()

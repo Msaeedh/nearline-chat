@@ -1,8 +1,8 @@
-name: "Test-only: Nearline 1.7.1"
+name: "Test-only: Nearline issue 29"
 
 on:
   push:
-    branches: [work/nearline-1.7.1]
+    branches: [work/nearline-issue-29]
   workflow_dispatch:
 
 permissions:
@@ -23,7 +23,7 @@ jobs:
     steps:
       - id: version
         shell: bash
-        run: echo "label=v1.7.1" >> "$GITHUB_OUTPUT"
+        run: echo "label=test-${GITHUB_SHA:0:12}" >> "$GITHUB_OUTPUT"
 
   windows:
     needs: version
@@ -165,41 +165,17 @@ jobs:
         shell: bash
         env:
           PACKAGE_VERSION: ${{ needs.version.outputs.label }}
-          NEARLINE_ANDROID_PACKAGE_KIND: unsigned
-          NEARLINE_EXPLORER_EXPERIMENT: "ON"
-          QT_ANDROID_ROOT: ${{ steps.qt.outputs.qt-root-dir }}
-          QT_HOST_PATH: ${{ steps.qt.outputs.qt-host-path }}
-        run: bash packaging/AndroidPreview.sh "$PACKAGE_VERSION"
-      - name: Sign the APK with the compatible Preview-only key
-        shell: bash
-        env:
-          PACKAGE_VERSION: ${{ needs.version.outputs.label }}
-          NEARLINE_PREVIEW_KEYSTORE_B64: ${{ secrets.NEARLINE_PREVIEW_KEYSTORE_B64 }}
-          NEARLINE_PREVIEW_KEYSTORE_PASSWORD: ${{ secrets.NEARLINE_PREVIEW_KEYSTORE_PASSWORD }}
-          NEARLINE_PREVIEW_CERT_SHA256: ${{ vars.NEARLINE_PREVIEW_CERT_SHA256 }}
-        run: bash packaging/SignAndroidPreview.sh "$PACKAGE_VERSION"
-      - name: Install and launch the exact Android ARM64 preview
-        shell: bash
-        env:
-          PACKAGE_VERSION: ${{ needs.version.outputs.label }}
-        run: bash tests/android_launch_smoke.sh "out/release/NearlineChat-$PACKAGE_VERSION-android-arm64-preview.apk"
-      - name: Build a disposable debug fixture for the reboot reminder test
-        shell: bash
-        env:
-          PACKAGE_VERSION: ${{ needs.version.outputs.label }}
           NEARLINE_ANDROID_PACKAGE_KIND: preview
           NEARLINE_EXPLORER_EXPERIMENT: "ON"
           QT_ANDROID_ROOT: ${{ steps.qt.outputs.qt-root-dir }}
           QT_HOST_PATH: ${{ steps.qt.outputs.qt-host-path }}
-        run: |
-          export NEARLINE_ANDROID_BUILD_DIR="$RUNNER_TEMP/nearline-alarm-debug-build"
-          bash packaging/AndroidPreview.sh "$PACKAGE_VERSION" "$RUNNER_TEMP/nearline-alarm-fixture"
-      - name: Exercise reboot reminder delivery with the debug fixture
+        run: bash packaging/AndroidPreview.sh "$PACKAGE_VERSION"
+      - name: Launch the disposable Android test package and check reboot reminders
         shell: bash
         env:
           PACKAGE_VERSION: ${{ needs.version.outputs.label }}
           NEARLINE_TEST_ANDROID_ALARM: "1"
-        run: bash tests/android_launch_smoke.sh "$RUNNER_TEMP/nearline-alarm-fixture/NearlineChat-$PACKAGE_VERSION-android-arm64-preview.apk"
+        run: bash tests/android_launch_smoke.sh "out/release/NearlineChat-$PACKAGE_VERSION-android-arm64-preview.apk"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: nearline-android-candidate

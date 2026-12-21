@@ -17,3 +17,16 @@ Still separate: native PowerPoint rendering and notes, queues, laser pointer, ta
 - Build the Microsoft C++ Windows target and confirm the PDF renderer is present, then build Android. A Linux compile or Android emulator launch does not validate Windows PDF or Windows display behavior.
 - On actual PC + extended output + linked Android, use a harmless multi-page local PDF. Confirm cover is visible first, phone preview is private, only the selected display changes, page jumps are exact, and pause/resume returns to the same page. Confirm Cancel, unreadable/password-protected PDFs and loss of the selected display do not publish the primary desktop through Nearline.
 - Connect the unselected paired phone and an unpaired phone: neither should see the PDF name or preview. Verify granting/revoking, PC lock, switching Windows to Duplicate, Wi-Fi drop/reconnect, and leaving the phone panel. From the Android system picker stage an on-device PDF and a content-provider PDF, cancel mid-copy, then try disconnecting mid-copy. Confirm no partial file remains or appears on the audience screen. Reconnect must not move the page.
+
+### Additional presentation files
+
+Choose a PDF, JPEG, PNG, WebP, MP4, WebM, WAV, MP3, M4A, Ogg audio, or FLAC on
+the PC or upload it from the paired phone (up to 80 MiB for phone uploads).
+A photo previews privately before **Present**. Video and audio show a private
+placeholder: playback starts only after **Present**, and **Pause** mutes the PC
+output and covers the audience display. Audio uses the Windows audio output;
+the presentation tool does not stream it to the phone. **End and keep covered**
+stops playback and releases the temporary upload. Codec support depends on the
+Windows multimedia backend. PPTX still needs PDF export, and websites and local
+HTML are not supported by this covered presenter. For a static web page, print
+it to PDF in your browser and choose the PDF.

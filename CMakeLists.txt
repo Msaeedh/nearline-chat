@@ -150,10 +150,10 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
     add_executable(NearlineAndroidControlUiTest tests/android_control_qml_test.cpp)
     target_link_libraries(NearlineAndroidControlUiTest PRIVATE Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::QuickDialogs2)
     qt_add_resources(NearlineAndroidControlUiTest nearline_android_control_test_qml PREFIX "/nearline" FILES
-        tests/AndroidControlFixture.qml qml/DeviceConnections.qml qml/DriverSetupPanel.qml qml/LinkedStorageBrowser.qml qml/FileDropTarget.qml qml/NearbyPairing.qml
+        tests/AndroidControlFixture.qml qml/DeviceConnections.qml qml/ImportantToast.qml qml/DriverSetupPanel.qml qml/LinkedStorageBrowser.qml qml/FileDropTarget.qml qml/NearbyPairing.qml
         qml/PhoneTouchpad.qml qml/TouchpadGesture.qml qml/NLButton.qml qml/NLComboBox.qml qml/PresenterHost.qml qml/PresenterPhone.qml qml/wallpapers/dark.png)
     add_test(NAME nearline-qml-android-control COMMAND NearlineAndroidControlUiTest)
-    set_tests_properties(nearline-qml-android-control PROPERTIES TIMEOUT 20
+    set_tests_properties(nearline-qml-android-control PROPERTIES TIMEOUT 30
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
 
     add_executable(NearlineTaskEditorUiTest tests/private_task_editor_test.cpp)
@@ -350,7 +350,8 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
         target_compile_options(NearlineReactionPickerTest PRIVATE /utf-8)
     endif()
     qt_add_resources(NearlineReactionPickerTest nearline_reaction_test_qml PREFIX "/nearline" FILES
-        tests/ReactionPickerFixture.qml qml/ConversationBrowser.qml qml/MessageInteractions.qml qml/MessageMenuTrigger.qml qml/MessageSelectionBar.qml qml/ReactionPicker.qml qml/VoiceNoteControls.qml qml/NLButton.qml qml/ChatIconButton.qml)
+        tests/ReactionPickerFixture.qml qml/ConversationBrowser.qml qml/MessageInteractions.qml qml/MessageMenuTrigger.qml qml/MessageSelectionBar.qml qml/ReactionPicker.qml qml/VoiceNoteControls.qml qml/NLButton.qml qml/ChatIconButton.qml
+        qml/IncomingShare.qml qml/NLComboBox.qml qml/AttachmentReviewRow.qml)
     add_test(NAME nearline-qml-reaction-picker COMMAND NearlineReactionPickerTest)
     set_tests_properties(nearline-qml-reaction-picker PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 15)
@@ -451,6 +452,9 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
             add_executable(NearlineVoiceTest tests/voiceclient_test.cpp src/voiceclient.cpp src/voiceclient.h
                 src/attachments.cpp src/attachments.h src/microphoneaccess.h)
             target_link_libraries(NearlineVoiceTest PRIVATE nearline-network Qt6::Gui Qt6::Multimedia)
+            if(WIN32)
+                target_link_libraries(NearlineVoiceTest PRIVATE Shell32 User32)
+            endif()
             if(MSVC)
                 target_compile_options(NearlineVoiceTest PRIVATE /utf-8)
             endif()

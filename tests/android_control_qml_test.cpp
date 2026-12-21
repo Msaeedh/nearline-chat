@@ -179,6 +179,30 @@ int main(int argc, char **argv)
     CHECK(tap(item("saveTrustedDeviceAccess")) && window->property("savedAccess").toInt() == 639
           && window->property("savedPlaybackRoute").toString() == "fixture-vac-render"
           && !page->property("editingAccess").toBool());
+    CHECK(QMetaObject::invokeMethod(page, "setupAccess"));
+    CHECK(page->setProperty("accessDraft", 639 | 2048));
+    wait(80);
+    auto *micRoute = item("systemMicRoutePicker");
+    CHECK(micRoute && micRoute->property("currentValue").toString() == "fixture-vb-render"
+          && item("recheckSystemMicRoutes"));
+    auto *saveAccess = item("saveTrustedDeviceAccess");
+    CHECK(saveAccess && QMetaObject::invokeMethod(saveAccess, "clicked"));
+    CHECK(window->property("savedMicRoute") == "fixture-vb-render"
+          && window->property("savedAccess").toInt() == (639 | 2048)
+          && !page->property("editingAccess").toBool());
+    CHECK(QMetaObject::invokeMethod(page, "setupAccess"));
+    window->setProperty("micRouteAvailable", false);
+    wait(80);
+    CHECK(!item("systemMicRoutePicker"));
+    auto *saveWithoutMicRoute = item("saveTrustedDeviceAccess");
+    CHECK(saveWithoutMicRoute && QMetaObject::invokeMethod(saveWithoutMicRoute, "clicked"));
+    CHECK(page->property("editingAccess").toBool()
+          && page->property("accessError").toString().contains("cannot verify CABLE Input"));
+    window->setProperty("micRouteAvailable", true);
+    wait(80);
+    CHECK(item("systemMicRoutePicker")
+          && QMetaObject::invokeMethod(item("saveTrustedDeviceAccess"), "clicked")
+          && !page->property("editingAccess").toBool());
     CHECK(tap(item("deviceTool_audio")) && page->property("toolId").toString().isEmpty());
     CHECK(window->property("playbackStage").toString() == "audioListening");
     CHECK(item("deviceToolsGrid") && item("deviceTool_control")->isEnabled());
@@ -204,6 +228,31 @@ int main(int argc, char **argv)
           && window->property("microphoneStage") == "systemMicSending");
     CHECK(tap(item("phonePcSpeakerSwitch")) && tap(item("stopPhoneSpeakerAndMic")));
     CHECK(window->property("playbackStage") == "idle" && window->property("microphoneStage") == "idle");
+    const auto denied = QStringLiteral("Saved permissions do not allow this phone microphone. [NL-1342]");
+    const auto postToast = [window](const char *id, const QString &body) {
+        window->setProperty("toastEntries", QVariantList{QVariantMap{{"id", id}, {"kind", "connection"},
+            {"title", "Device Tools"}, {"body", body}}});
+    };
+    CHECK(item("phoneMicrophoneStatus"));
+    postToast("before-banner", denied);
+    CHECK(item("importantNoticeToast"));
+    window->setProperty("microphoneMessage", denied);
+    CHECK(item("deviceErrorBanner") && !item("phoneMicrophoneStatus") && !item("importantNoticeToast"));
+    postToast("during-banner", denied);
+    CHECK(!item("importantNoticeToast"));
+    postToast("separate-message", QStringLiteral("A different notice"));
+    CHECK(item("importantNoticeToast"));
+    CHECK(tap(item("dismissDeviceError")) && !item("deviceErrorBanner") && !item("phoneMicrophoneStatus"));
+
+    // A changed error is shown once, then clears on its own rather than
+    // reappearing as the lower status text when the banner expires.
+    window->setProperty("microphoneMessage", QStringLiteral("No compatible route. [NL-1370]"));
+    CHECK(item("deviceErrorBanner") && !item("phoneMicrophoneStatus"));
+    for (int i = 0; i < 230 && item("deviceErrorBanner"); ++i) wait(50);
+    CHECK(!item("deviceErrorBanner"));
+    CHECK(!item("phoneMicrophoneStatus") && !item("importantNoticeToast"));
+    window->setProperty("microphoneMessage", QStringLiteral("Phone microphone off."));
+    CHECK(item("phoneMicrophoneStatus"));
     CHECK(tap(back) && QMetaObject::invokeMethod(window, "openMyDevices"));
     window->setProperty("deviceRows", QVariantList{QVariantMap{{"device_id", "fixture-phone"},
         {"device_name", "Studio phone"}, {"device_type", "phone"}, {"localSessionAvailable", false}}});

@@ -15,10 +15,23 @@ Popup {
     required property var submitReaction
     required property var copyText
     required property var saveAttachment
+    property var openWithAttachment: null
     property var quickSaveAttachment: null
     property var quickSaveLabel: null
     readonly property string saveTargetLabel: media && quickSaveLabel ? quickSaveLabel(target) : ""
     property var replyToMessage: null
+    property var forwardMessage: null
+    property var forwardSenderName: null
+    readonly property string originalSender: target && forwardSenderName
+        ? String(forwardSenderName(target) || "").replace(/[\s\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g, " ").trim().slice(0, 100)
+        : ""
+    function forward(withAttribution) {
+        const row = target
+        const sender = withAttribution ? originalSender : ""
+        if (!row || !forwardMessage || (withAttribution && !sender.length)) return
+        close()
+        Qt.callLater(() => picker.forwardMessage(row, sender))
+    }
     property var setPinned: null
     property var deleteHere: null
     property var messageSelection: null
@@ -122,7 +135,8 @@ Popup {
             text: !picker.target ? qsTr("Message no longer available") : picker.page === "reactions" ? qsTr("React to message")
                 : picker.page === "seen" ? qsTr("Seen by · ") + picker.readers.length
                 : picker.page === "edit" ? qsTr("Edit message") : picker.page === "delete" ? qsTr("Delete for everyone?")
-                : picker.page === "manage" ? qsTr("Manage message") : qsTr("Message actions")
+                : picker.page === "manage" ? qsTr("Manage message")
+                : picker.page === "forward" ? qsTr("Forward message") : qsTr("Message actions")
             color: picker.app.ink
             font.weight: Font.DemiBold
             Layout.fillWidth: true
@@ -149,6 +163,29 @@ Popup {
             }
         }
         Choice {
+            objectName: "messageMenuForward"
+            visible: picker.page === "actions" && !!picker.target && !!picker.forwardMessage
+                && (picker.media ? picker.storedMedia : !!picker.target.text)
+            text: qsTr("Forward…")
+            Layout.fillWidth: true
+            onClicked: picker.page = "forward"
+        }
+        Choice {
+            objectName: "messageForwardWithSender"
+            visible: picker.page === "forward" && !!picker.target
+            enabled: picker.originalSender.length > 0
+            text: qsTr("Include original sender")
+            Layout.fillWidth: true
+            onClicked: picker.forward(true)
+        }
+        Choice {
+            objectName: "messageForwardCopy"
+            visible: picker.page === "forward" && !!picker.target
+            text: qsTr("Send without sender name")
+            Layout.fillWidth: true
+            onClicked: picker.forward(false)
+        }
+        Choice {
             objectName: "messageMenuQuickSave"
             visible: picker.page === "actions" && picker.media && !!picker.quickSaveAttachment && picker.saveTargetLabel.length > 0
             enabled: picker.storedMedia
@@ -158,6 +195,18 @@ Popup {
                 const row = picker.target
                 picker.close()
                 picker.quickSaveAttachment(row)
+            }
+        }
+        Choice {
+            objectName: "messageMenuOpenWith"
+            visible: picker.page === "actions" && picker.media && !!picker.openWithAttachment
+            enabled: picker.storedMedia
+            text: qsTr("Open with…")
+            Layout.fillWidth: true
+            onClicked: {
+                const row = picker.target
+                picker.close()
+                picker.openWithAttachment(row)
             }
         }
         Choice {

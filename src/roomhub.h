@@ -50,6 +50,8 @@ public:
     Q_INVOKABLE void cancelJoin();
     Q_INVOKABLE bool create(const QUrl &url, const QString &name);
     Q_INVOKABLE bool activate(const QString &roomId);
+    Q_INVOKABLE bool sendForwardedText(const QString &roomId, const QString &text);
+    Q_INVOKABLE bool sendForwardedPayload(const QString &roomId, const QVariantMap &payload);
     Q_INVOKABLE void refreshRooms();
     Q_INVOKABLE void restoreRooms(const QString &name);
     Q_INVOKABLE void setViewedRoom(const QString &roomId);
@@ -57,6 +59,7 @@ public:
     Q_INVOKABLE void markAllChatsRead();
     Q_INVOKABLE bool leave(const QString &roomId);
     Q_INVOKABLE void leaveAll();
+    void stopForQuit();
     void setSharedProfilePhoto(const QByteArray &jpeg);
     Q_INVOKABLE void setDisplayName(const QString &name);
     Q_INVOKABLE bool showInvite(const QString &roomId = {});

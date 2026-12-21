@@ -34,9 +34,9 @@ ColumnLayout {
 
     FileDialog {
         id: pdfPicker
-        title: qsTr("Choose a PDF on this phone")
+        title: qsTr("Choose a presentation file on this phone")
         fileMode: FileDialog.OpenFile
-        nameFilters: [qsTr("PDF presentations (*.pdf)")]
+        nameFilters: [qsTr("Presentation files (*.pdf *.jpg *.jpeg *.png *.webp *.mp4 *.webm *.wav *.mp3 *.m4a *.ogg *.flac)")]
         onAccepted: if (view.link.connected) view.link.uploadPdf(selectedFile)
     }
 
@@ -51,7 +51,7 @@ ColumnLayout {
 
     Label {
         Layout.fillWidth: true
-        text: qsTr("Presentation remote · PDF preview")
+        text: qsTr("Presentation remote · Private preview")
         font.bold: true
         color: view.app.ink
     }
@@ -59,7 +59,7 @@ ColumnLayout {
         Layout.fillWidth: true
         text: view.link.connected
             ? (view.pageValid ? (view.snapshot.live ? qsTr("Live on the selected PC display") : qsTr("Audience display covered"))
-                            : qsTr("Choose a PDF on this phone or open one on the linked PC."))
+                            : qsTr("Choose a presentation file on this phone or choose one on the linked PC."))
             : view.link.message || qsTr("Enable this phone on the presentation panel on your PC.")
         wrapMode: Text.Wrap
         color: view.app.hint
@@ -68,7 +68,7 @@ ColumnLayout {
         objectName: "presenterUploadPdf"
         visible: view.link.connected && !!view.snapshot.canStage && !view.uploading
         enabled: !view.busy
-        text: qsTr("Choose PDF on this phone")
+        text: qsTr("Choose file on this phone")
         onClicked: pdfPicker.open()
     }
     ColumnLayout {
@@ -80,12 +80,12 @@ ColumnLayout {
             to: Math.max(1, view.link.uploadSize || 0)
             value: view.link.uploaded || 0
             indeterminate: !view.link.uploadSize || !view.link.uploadCancelable
-            Accessible.name: qsTr("Uploading PDF")
+            Accessible.name: qsTr("Uploading presentation file")
         }
         PresenterAction {
             objectName: "presenterCancelPdf"
             visible: !!view.link.uploadCancelable
-            text: qsTr("Cancel PDF upload")
+            text: qsTr("Cancel file upload")
             onClicked: view.link.cancelUpload()
         }
     }
@@ -126,7 +126,7 @@ ColumnLayout {
     PresenterAction {
         objectName: "presenterGalleryToggle"
         visible: view.pageValid && view.activeDeck.length > 0
-        text: view.galleryOpen ? qsTr("Back to presentation") : qsTr("Browse PDF pages")
+        text: view.galleryOpen ? qsTr("Back to presentation") : qsTr("Browse pages")
         enabled: !view.busy
         onClicked: {
             if (view.galleryOpen) view.leaveGallery()

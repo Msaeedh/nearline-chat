@@ -15,6 +15,10 @@ ApplicationWindow {
     property color hint: "#adbbb1"
     property color divider: "#36453d"
     property color accent: "#a8e7c1"
+    property color accentInk: "#10241a"
+    property color canvas: "#10241a"
+    property bool rtl: false
+    property int keyboardLift: 0
     property string conversation: "direct:one"
     property string reason: ""
     property bool acceptsReaction: true
@@ -23,7 +27,14 @@ ApplicationWindow {
     property int attempts: 0
     property int delegateGeneration: 0
     property string copiedText: ""
+    property string forwardedSender: ""
+    property string forwardedSource: ""
+    property int forwardingRequests: 0
+    property int forwardingSubmissions: 0
+    property string forwardedTarget: ""
+    property string forwardedKind: ""
     property string savedName: ""
+    property string openedWithName: ""
     property string quickSavedName: ""
     property alias timeline: messages
     function formattedDuration(seconds) {
@@ -113,6 +124,19 @@ ApplicationWindow {
         rows: win.rows
     }
 
+    IncomingShare {
+        id: chooser
+        app: win
+        destinations: [{id: "synthetic-peer", name: "Synthetic peer"}]
+        onForwardChosen: (target, payload, sender) => {
+            ++win.forwardingSubmissions
+            win.forwardedTarget = target.id
+            win.forwardedKind = payload.kind
+            win.forwardedSender = sender
+            staged()
+        }
+    }
+
     ReactionPicker {
         id: picker
         app: win
@@ -121,7 +145,16 @@ ApplicationWindow {
         messageSelection: selection
         blockedReason: win.reason
         copyText: text => win.copiedText = text
+        forwardSenderName: () => "Alice  Example"
+        forwardMessage: (row, sender) => {
+            ++win.forwardingRequests
+            win.forwardedSource = row.messageId
+            win.forwardedSender = sender
+            chooser.presentForward(row.kind === "voice" ? {kind: "voice", name: row.name}
+                : {kind: "text", text: row.text}, sender)
+        }
         saveAttachment: payload => win.savedName = payload.name
+        openWithAttachment: row => win.openedWithName = row.name
         quickSaveAttachment: row => win.quickSavedName = row.name
         quickSaveLabel: row => row.kind === "voice" ? "Save to Music" : "Save to Downloads"
         submitReaction: (id, emoji) => {

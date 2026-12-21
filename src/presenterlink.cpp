@@ -214,7 +214,7 @@ void Link::close(const QString &status, bool graceful) {
     remote_.clear();
     snapshot_ = {};
     waitingPdfPreview_ = false;
-    if (uploading()) clearUpload(target_.isEmpty() ? QString{} : tr("Upload interrupted. Reconnect and choose the PDF again."));
+    if (uploading()) clearUpload(target_.isEmpty() ? QString{} : tr("Upload interrupted. Reconnect and choose the file again."));
     clearStaging();
     clearThumbnails();
     disconnect(socket, nullptr, this, nullptr);
@@ -241,7 +241,7 @@ void Link::inspect() {
     if (uploading() && uploadAge_.elapsed() >= uploadDeadlineMs) {
         const auto id = uploadId_;
         if (!send({{"op","pdf-cancel"}, {"id",id}})) { close(); return; }
-        clearUpload(tr("The PDF upload timed out. Choose the file again to retry."));
+        clearUpload(tr("The presentation upload timed out. Choose the file again to retry."));
     }
     if (!stagingId_.isEmpty() && stagingAge_.elapsed() >= uploadDeadlineMs) {
         const auto id = stagingId_;
@@ -301,7 +301,7 @@ void Link::read() {
                 else if (reason == "display-not-ready")
                     close(tr("On the PC, choose a separate extended display and select Cover audience display."));
                 else if (reason == "unavailable")
-                    close(tr("This PC does not support Nearline’s Windows PDF presentation."));
+                    close(tr("This PC does not support Nearline’s Windows presentation."));
                 else close();
                 return;
             }
@@ -365,12 +365,12 @@ bool Link::uploadPdf(const QUrl &url) {
     const auto title = PdfStaging::normalizedTitle(pdfSourceTitle(url, path));
     uploadSource_.setFileName(path);
     if (path.isEmpty() || title.isEmpty() || !uploadSource_.open(QIODevice::ReadOnly)) {
-        clearUpload(tr("Choose a readable PDF on this phone."));
+        clearUpload(tr("Choose a readable PDF, photo, video, or audio file on this phone."));
         return false;
     }
     const auto size = uploadSource_.size();
     if (size > PdfStaging::MaxBytes || (size > 0 && size < 5)) {
-        clearUpload(tr("Choose a PDF up to 80 MiB."));
+        clearUpload(tr("Choose a presentation file up to 80 MiB."));
         return false;
     }
     uploadSize_ = size > 0 ? int(size) : 0;
@@ -407,7 +407,7 @@ void Link::clearStaging() {
 void Link::cancelUpload() {
     if (!uploadCancelable()) return;
     if (!send({{"op","pdf-cancel"}, {"id", uploadId_}})) { close(); return; }
-    clearUpload(tr("PDF upload canceled."));
+    clearUpload(tr("Presentation upload canceled."));
 }
 
 void Link::pumpUpload() {
@@ -423,7 +423,7 @@ void Link::pumpUpload() {
     }
     if (chunk.isEmpty() || chunk.size() > remaining) {
         if (!send({{"op","pdf-cancel"}, {"id", uploadId_}})) { close(); return; }
-        clearUpload(tr("The PDF could not be read completely or exceeds 80 MiB."));
+        clearUpload(tr("The file could not be read completely or exceeds 80 MiB."));
         return;
     }
     const auto offset = uploadSent_;
@@ -439,7 +439,7 @@ bool Link::receiveUploadReply(const QJsonObject &item) {
     if (id != uploadId_) return true;  // A queued reply for a canceled selection.
     const auto op = item.value("op").toString();
     if (op == "pdf-rejected" && item.size() == 2) {
-        clearUpload(tr("The PC could not accept this PDF. Keep the audience display covered and try again."));
+        clearUpload(tr("The PC could not accept this file. Update both devices and check the file type. Keep the audience display covered and try again."));
         return true;
     }
     if (!uploadWaiting_) return false;
@@ -453,7 +453,7 @@ bool Link::receiveUploadReply(const QJsonObject &item) {
     }
     if (op == "pdf-accepted" && uploadFinishing_ && item.size() == 2) {
         waitingPdfPreview_ = true;
-        clearUpload(tr("PDF transferred. The PC is preparing a private preview."));
+        clearUpload(tr("File transferred. The PC is preparing a private preview."));
         return true;
     }
     return false;

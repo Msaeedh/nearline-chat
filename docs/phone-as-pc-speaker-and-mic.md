@@ -7,11 +7,21 @@ open the paired phone's Device Tools and configure its audio routes. Enable
 - For the speaker, choose the Windows playback endpoint used by the calling
   app. It can be a real sound device or a separate virtual cable. Nearline does
   not change the Windows sound defaults or the calling app's configuration.
-- For the microphone, select a verified VB-CABLE playback endpoint in Nearline.
-  In the calling app, select **CABLE Output** as the microphone. If VB-CABLE
-  is missing, Nearline offers to download the vendor's Pack46 package or use a
-  local copy. It verifies the archive and signed installer, and Windows will
-  ask for approval. Follow the vendor setup and restart if requested.
+- For the microphone, open **Device Tools → select the phone → Edit access to
+  this device** on Windows. Check **Accept microphone audio from this phone**,
+  select the verified **CABLE Input** playback destination and save permissions.
+  In your calling app, select **CABLE Output** as the microphone. Changing the
+  Windows recording default won't make the playback destination appear.
+- If the route is absent, confirm **CABLE Input** is enabled under **Windows
+  Settings → System → Sound → Output**, then use **Recheck VB-CABLE playback
+  devices**. If the driver is missing, Nearline offers **Download and install
+  VB-CABLE** (the vendor's Pack46 package) or **Use local ZIP** on the same
+  permissions page. It verifies the archive and signed installer, and Windows
+  will ask for approval. Follow the vendor setup and restart if requested.
+- **NL-1342** during a phone microphone request means the PC's currently
+  saved permissions don't allow that tool. Selecting a Windows recording
+  input does not save Nearline's separate per-phone permission. If the mic
+  route can't be saved yet, playback can still be configured separately.
 - The two output routes must be separate. For example, the calling app can
   play to VAC **Line 1** while Nearline feeds phone mic audio into VB-CABLE
   **CABLE Input**. Different names for endpoints on the same cable don't make

@@ -263,6 +263,8 @@ ApplicationWindow {
     }
     property bool mobileConversation: false
     property string composerNotice: ""
+    onComposerNoticeChanged: if (composerNotice.length) composerNoticeExpiry.restart(); else composerNoticeExpiry.stop()
+    Timer { id: composerNoticeExpiry; interval: 6000; onTriggered: composerNotice = "" }
     property var fileBatch: []
     readonly property int fileBatchCount: fileBatch.length
     readonly property var fileDraft: fileBatch.length ? fileBatch[0] : null
@@ -782,6 +784,7 @@ ApplicationWindow {
     function openNearbySharedFiles(id, name) { localFiles.openNearby(id, name) }
     function openMySharedFiles() { localFiles.openOwn() }
     function openLocalDownloads() { localFiles.openDownloads() }
+    readonly property bool nativeFileChooser: Qt.platform.os === "windows" || Qt.platform.os === "android"
     function clearAttachment() {
         pendingVoiceSend = ""
         fileBatch = []
@@ -2956,6 +2959,7 @@ ApplicationWindow {
         width: Math.min(510, Math.max(0, parent.width - 24))
         z: 8
         entries: notices.entries
+        inlineError: deviceConnections.opened ? deviceConnections.latestError : ""
         windowReady: win.active && !win.needsProfile && !noticeSheet.opened && !settings.opened
                      && (!accountSheet.opened || accountSheet.docked)
                      && !localFiles.opened && !inviteSheet.opened && !peerProfileSheet.opened
@@ -3253,7 +3257,11 @@ ApplicationWindow {
         messageSelection: roomWide ? roomWorkspace.messageSelection : directSelection
         copyText: text => notices.copyText(text)
         replyToMessage: row => roomWide ? roomWorkspace.chooseReply(row) : win.chooseDirectReply(row)
+        forwardSenderName: row => row.outgoing ? (roomWide ? win.relay.displayName : win.mesh.displayName)
+            : roomWide ? row.senderName : win.mesh.selectedPeerName
+        forwardMessage: (row, sender) => win.openForwardChooser(row, sender)
         saveAttachment: payload => win.saveAttachment(payload)
+        openWithAttachment: win.nativeFileChooser ? (row => attachments.openWith(row)) : null
         quickSaveAttachment: payload => attachments.quickSave(payload)
         quickSaveLabel: payload => attachments.quickSaveLabel(payload)
         setPinned: (id, value) => (roomWide || win.internetMode)
@@ -4005,6 +4013,80 @@ ApplicationWindow {
         }
         return choices
     }
+    readonly property var forwardTargets: {
+        const choices = incomingShareTargets.slice()
+        if (accountClient.authenticated) {
+            for (const contact of accountClient.contacts)
+                if (contact.account_id && contact.name)
+                    choices.push({kind: "account", id: contact.account_id, name: qsTr("Account · %1").arg(contact.name)})
+            if (accountClient.accountId)
+                choices.push({kind: "account", id: accountClient.accountId, name: qsTr("Saved messages")})
+        }
+        return choices
+    }
+    function openForwardChooser(row, sender) {
+        const kind = row.kind || "text"
+        // Never preserve the old message ID, reply metadata, sender account or
+        // device ID. Attachment backing paths stay local until the bytes are read.
+        const payload = ["voice", "room-voice", "file", "room-file"].includes(kind)
+            ? {kind: kind, name: row.name || row.filename || "", data: row.data || "",
+                size: row.size || row._fileSize || 0, archivePath: row.archivePath || "",
+                localCopy: row.localCopy || ""}
+            : {kind: "text", text: row.text || ""}
+        if (row.localSourceModified !== undefined) {
+            payload.localSourceModified = row.localSourceModified
+            payload.localSourceLength = row.localSourceLength
+        }
+        if (payload.kind === "text" ? !payload.text.trim() : !payload.name.length) return false
+        return incomingShare.presentForward(payload, sender)
+    }
+    function submitForward(target, payload, sender) {
+        if (!target || !payload || incomingShare.forwardSubmitted) return
+        if (!forwardTargets.some(choice => choice.kind === target.kind && choice.id === target.id)) {
+            incomingShare.problem = qsTr("This destination is no longer available.")
+            return
+        }
+        function sendText(text) {
+            if (target.kind === "nearby") return lanMesh.sendTo(target.id, text)
+            if (target.kind === "room") return rooms.sendForwardedText(target.id, text)
+            if (target.kind === "account") return accountClient.sendText(target.id, text)
+            return false
+        }
+        const attribution = sender.length ? qsTr("Forwarded from %1").arg(sender) : ""
+        if (payload.kind === "text") {
+            if (sendText(attribution.length ? attribution + "\n" + payload.text : payload.text)) {
+                incomingShare.forwardSubmitted = true
+                incomingShare.staged()
+            } else incomingShare.problem = qsTr("The message could not be forwarded to this destination.")
+            return
+        }
+        const limit = target.kind === "room" ? 5 * 1024 * 1024
+                    : target.kind === "account" ? 4 * 1024 * 1024 : 50000000
+        const canStream = target.kind === "nearby"
+            && (lanMesh.localTransferAvailable(target.id) || !nearbyById[target.id]?.online)
+        const file = attachments.prepareForwardedAttachment(payload, limit, canStream)
+        if (!file.kind) {
+            incomingShare.problem = qsTr("The attachment is unavailable or too large for this destination.")
+            return
+        }
+        const accepted = target.kind === "nearby"
+            ? (file.localSource ? localTransfers.offerForwarded(target.id, file.localSource, file.name)
+                                : lanMesh.sendPayloadTo(target.id, file))
+                       : target.kind === "room" ? rooms.sendForwardedPayload(target.id, file)
+                       : target.kind === "account" ? accountClient.sendPayload(target.id, file) : false
+        if (!accepted) {
+            incomingShare.problem = qsTr("The attachment could not be forwarded to this destination.")
+            return
+        }
+        // Confirm that the attachment was accepted into the outgoing queue
+        // before sending the separate name note; otherwise it would be orphaned.
+        incomingShare.forwardSubmitted = true
+        if (attribution.length && !sendText(qsTr("%1 · %2").arg(attribution).arg(file.name))) {
+            incomingShare.problem = qsTr("The attachment was queued, but the sender-name note could not be sent.")
+            return
+        }
+        incomingShare.staged()
+    }
     function stageIncomingShare(target, urls, plain) {
         if (activeAttachment || roomWorkspace.hasRoomFiles || attachments.fileStageBlockedByAudio()
                 || accountSheet.outgoingFile) {
@@ -4122,8 +4204,9 @@ ApplicationWindow {
     IncomingShare {
         id: incomingShare
         app: win
-        destinations: win.incomingShareTargets
+        destinations: forwarding ? win.forwardTargets : win.incomingShareTargets
         clipboardEnabled: deviceCompanion.clipboardEnabled
+        onForwardChosen: (target, payload, sender) => win.submitForward(target, payload, sender)
         onClipboardChosen: (urls, plain) => {
             if (linkedClipboard.sendShared(urls, plain)) {
                 incomingShare.close()

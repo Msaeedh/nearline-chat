@@ -510,14 +510,19 @@ Popup {
             LayoutMirroring.childrenInherit: true
             spacing: 10
             Title { text: qsTr("Quit Nearline?") }
-            Helper { text: qsTr("This closes Nearline and stops background delivery and any rooms you’re hosting.") }
+            Helper { text: qsTr("This closes Nearline and stops its background work and any rooms you’re hosting. On Windows, it also turns off Nearline startup and scheduled reminders for this copy.") }
             RowLayout {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
-                Action { text: qsTr("Cancel"); onClicked: quitPrompt.close() }
+                Action {
+                    text: qsTr("Cancel")
+                    enabled: quitNearlineAction.enabled
+                    onClicked: quitPrompt.close()
+                }
                 EmAction {
                     objectName: "confirmQuitNearline"
-                    text: qsTr("Quit")
+                    text: quitNearlineAction.enabled ? qsTr("Quit") : qsTr("Quitting…")
+                    enabled: quitNearlineAction.enabled
                     onClicked: quitNearlineAction.trigger()
                 }
             }

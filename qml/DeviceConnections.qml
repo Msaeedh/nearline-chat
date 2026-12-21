@@ -21,10 +21,13 @@ Item {
     property string latestError: ""
     property string lastBridgeMessage: ""
     property var recentErrors: []
-    readonly property bool bridgeHasError: /\[NL-\d+\]$/.test(String(bridge.message || ""))
+    readonly property bool bridgeHasError: isDiagnostic(bridge.message)
     property var lastMediaErrors: ({})
+    function isDiagnostic(message) {
+        return /\[NL-\d+\]$/.test(String(message || "").trim())
+    }
     function captureError(message) {
-        if (!opened || !/\[NL-\d+\]$/.test(message)) return
+        if (!opened || !isDiagnostic(message) || message === latestError) return
         latestError = message
         recentErrors = [{ message: message, time: Date.now() }].concat(recentErrors).slice(0, 8)
         errorExpiry.restart()
@@ -94,6 +97,7 @@ Item {
     Component.onDestruction: if (viewerLandscape) bridge.setViewerLandscape(false)
     property bool editingAccess: false
     property int accessDraft: 639
+    property string systemMicRouteDraft: ""
     property string accessError: ""
     readonly property var accessOptions: [
         { bit: 1, title: qsTr("View this screen") },
@@ -114,6 +118,7 @@ Item {
         if (!device) return
         const saved = bridge.accessPermissions(selectedId)
         accessDraft = saved < 0 ? (pc ? 639 : 59) : saved
+        systemMicRouteDraft = String(bridge.accessSystemMicOutput(selectedId) || "")
         accessError = ""
         editingAccess = true
     }
@@ -128,7 +133,7 @@ Item {
         {id:"phonePcAudio", tag:"AUDIO", title:qsTr("Phone as PC Speaker & Mic"), detail:qsTr("Hear PC sound and use your phone microphone at the same time."), tone:"#d19875", shown: (android && targetPc) || (windows && !!device && device.device_type === "phone"), local: windows},
         {id:"shutdown", tag:"POWER", title:qsTr("Shut down PC"), detail:qsTr("Ask Windows to shut down without forcing apps closed."), tone:"#c88789", shown: android && targetPc},
         {id:"presenter", tag:"PRES", title:qsTr("Presentation"),
-            detail:localPresentation ? qsTr("Set up and present a PDF on another display.") : qsTr("Control a presentation running on your PC."),
+            detail:localPresentation ? qsTr("Present a PDF, photo, video, or audio file on another display.") : qsTr("Control a presentation running on your PC."),
             tone:"#a389d8", shown: localPresentation || remotePresentation, local: localPresentation},
         {id:"lock", tag:"LOCK", title:qsTr("Device lock"), detail:qsTr("Send a lock request to the selected device."), tone:"#c88789", shown: targetPc || !!device && device.canRequestPhoneLock === true}
     ]
@@ -495,6 +500,7 @@ Item {
         }
 
         Rectangle {
+            objectName: "deviceErrorBanner"
             visible: devicePanel.latestError.length > 0
             Layout.fillWidth: true
             Layout.maximumWidth: 690
@@ -514,6 +520,7 @@ Item {
                     Accessible.role: Accessible.AlertMessage
                 }
                 Action {
+                    objectName: "dismissDeviceError"
                     text: "×"
                     Accessible.name: qsTr("Dismiss error")
                     onClicked: devicePanel.dismissError()
@@ -535,6 +542,7 @@ Item {
                 visible: modelData.active
                 Muted {
                     Layout.fillWidth: true
+                    visible: !devicePanel.isDiagnostic(modelData.message)
                     text: modelData.message
                     textFormat: Text.PlainText
                 }
@@ -826,7 +834,8 @@ Item {
                     }
                     Muted {
                         Layout.fillWidth: true
-                        visible: devicePanel.android
+                        objectName: "phonePlaybackStatus"
+                        visible: devicePanel.android && !devicePanel.isDiagnostic(devicePanel.bridge.playbackMessage)
                         text: devicePanel.bridge.playbackMessage || qsTr("Speaker off")
                         textFormat: Text.PlainText
                     }
@@ -845,7 +854,8 @@ Item {
                     }
                     Muted {
                         Layout.fillWidth: true
-                        visible: devicePanel.android
+                        objectName: "phoneMicrophoneStatus"
+                        visible: devicePanel.android && !devicePanel.isDiagnostic(devicePanel.bridge.microphoneMessage)
                         text: devicePanel.bridge.microphoneMessage || qsTr("Microphone off")
                         textFormat: Text.PlainText
                     }
@@ -993,21 +1003,26 @@ Item {
                         NLComboBox {
                             theme: devicePanel.app
                             id: savedMicPicker
+                            objectName: "systemMicRoutePicker"
                             Layout.fillWidth: true
                             visible: devicePanel.windows && !!(devicePanel.accessDraft & 2048) && count > 0
                             model: devicePanel.windows && devicePanel.editingAccess ? (devicePanel.bridge.systemMicOutputs || []) : []
                             textRole: "label"
                             valueRole: "token"
-                            currentIndex: model.findIndex(row => row.token === devicePanel.bridge.accessSystemMicOutput(devicePanel.selectedId))
-                            displayText: currentIndex < 0 ? qsTr("Choose the VB-CABLE playback output") : currentText
-                            Accessible.name: qsTr("VB-CABLE playback output for this phone")
+                            currentIndex: {
+                                const selected = model.findIndex(row => row.token === devicePanel.systemMicRouteDraft)
+                                return selected < 0 && !devicePanel.systemMicRouteDraft && model.length === 1 ? 0 : selected
+                            }
+                            onActivated: index => { devicePanel.systemMicRouteDraft = model[index].token }
+                            displayText: currentIndex < 0 ? qsTr("Choose where Nearline sends the phone mic") : currentText
+                            Accessible.name: qsTr("VB-CABLE playback destination for the phone microphone")
                         }
                         Muted {
                             Layout.fillWidth: true
                             visible: devicePanel.windows && !!(devicePanel.accessDraft & 2048)
                             text: savedMicPicker.count === 0
-                                ? qsTr("No verified VB-CABLE output found. Check Windows Sound or set up the driver below.")
-                                : qsTr("Choose CABLE Output as the recording input in your Windows app. Nearline does not change Windows defaults.")
+                                ? qsTr("Nearline could not verify an active VB-CABLE playback device. In Windows Sound, check that CABLE Input is enabled under Output, then recheck. CABLE Output under Input is not enough.")
+                                : qsTr("Nearline sends the phone mic to CABLE Input (playback). In your calling app, choose CABLE Output as the microphone. Nearline does not change Windows defaults.")
                         }
                         Loader {
                             Layout.fillWidth: true
@@ -1026,6 +1041,12 @@ Item {
                                 if (devicePanel.editingAccess && !devicePanel.driverSetup.busy)
                                     devicePanel.bridge.refreshSystemMicOutputs()
                             }
+                        }
+                        Action {
+                            objectName: "recheckSystemMicRoutes"
+                            visible: devicePanel.windows && !!(devicePanel.accessDraft & 2048)
+                            text: qsTr("Recheck VB-CABLE playback devices")
+                            onClicked: devicePanel.bridge.refreshSystemMicOutputs()
                         }
                         Action {
                             visible: devicePanel.windows && !!(devicePanel.accessDraft & 2048)
@@ -1058,7 +1079,9 @@ Item {
                                 const wantsMic = devicePanel.windows && !!(devicePanel.accessDraft & 2048)
                                 if (wantsMic && (savedMicPicker.currentIndex < 0
                                         || !devicePanel.bridge.setAccessSystemMicOutput(devicePanel.selectedId, savedMicPicker.currentValue))) {
-                                    devicePanel.accessError = qsTr("Choose a verified VB-CABLE playback output, or disable microphone access.")
+                                    devicePanel.accessError = savedMicPicker.count === 0
+                                        ? qsTr("Microphone access was not saved: Nearline cannot verify CABLE Input on this PC. Check the playback device or turn off microphone access to save the other permissions.")
+                                        : qsTr("Microphone access was not saved. Choose an available VB-CABLE playback device and try again.")
                                     return
                                 }
                                 if (savedPlaybackPicker.visible && (savedPlaybackPicker.currentIndex < 0
@@ -1088,6 +1111,7 @@ Item {
             Muted {
                 Layout.fillWidth: true
                 text: devicePanel.storageBridge.message || ""
+                visible: text.length > 0 && !devicePanel.isDiagnostic(text)
                 textFormat: Text.PlainText
             }
             Muted {

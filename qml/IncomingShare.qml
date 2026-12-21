@@ -10,6 +10,11 @@ Popup {
     signal clipboardChosen(var urls, string plain)
     property bool clipboardEnabled: false
     signal destinationChosen(var target, var urls, string plain)
+    signal forwardChosen(var target, var payload, string sender)
+    property var forwardPayload: null
+    property string forwardSender: ""
+    property bool forwardSubmitted: false
+    readonly property bool forwarding: !!forwardPayload
     property var files: []
     property string plain: ""
     readonly property bool hasShare: files.length > 0 || plain.length > 0
@@ -54,13 +59,31 @@ Popup {
         photo = files.length === 1 && files[0].image ? attachments.sharedPhotoPreview(files[0].url) : ""
         open()
     }
+    function presentForward(payload, sender) {
+        if (visible) return false
+        const media = payload.kind !== "text"
+        forwardPayload = payload
+        forwardSender = sender
+        forwardSubmitted = false
+        files = media ? [payload] : []
+        plain = media ? "" : payload.text
+        problem = ""
+        destination = -1
+        retainedByChat = false
+        photo = ""
+        open()
+        return true
+    }
     function staged() {
         retainedByChat = true
         close()
     }
     onClosed: {
         profileConfirm.close()
-        if (!retainedByChat) attachments.discardIncomingShare(files)
+        if (!retainedByChat && !forwarding) attachments.discardIncomingShare(files)
+        forwardPayload = null
+        forwardSender = ""
+        forwardSubmitted = false
         files = []
         plain = ""
         photo = ""
@@ -72,13 +95,19 @@ Popup {
                 Layout.fillWidth: true
                 font.pixelSize: 20
                 font.bold: true
-                text: qsTr("Share to Nearline")
+                text: sheet.forwarding ? qsTr("Forward message") : qsTr("Share to Nearline")
             }
-            Action { text: qsTr("Cancel"); onClicked: sheet.close() }
+            Action { text: sheet.forwardSubmitted ? qsTr("Close") : qsTr("Cancel"); onClicked: sheet.close() }
         }
         Caption {
             Layout.fillWidth: true
-            text: qsTr("Choose a destination. Nothing is sent until you press Send in the conversation.")
+            text: sheet.forwarding
+                ? (sheet.forwardSender.length
+                    ? (sheet.files.length
+                        ? qsTr("Forwarded from %1. The sender name is sent as a separate note with the file.").arg(sheet.forwardSender)
+                        : qsTr("Forwarded from %1").arg(sheet.forwardSender))
+                    : qsTr("The original sender name will not be added. Existing text and file contents are unchanged."))
+                : qsTr("Choose a destination. Nothing is sent until you press Send in the conversation.")
             visible: sheet.hasShare
         }
         Image {
@@ -125,6 +154,7 @@ Popup {
             Layout.fillWidth: true
             visible: sheet.hasShare
             model: sheet.destinations
+            enabled: !sheet.forwardSubmitted
             textRole: "name"
             currentIndex: sheet.destination
             displayText: currentIndex < 0 ? qsTr("Select a chat or Room") : currentText
@@ -142,14 +172,19 @@ Popup {
             Layout.preferredHeight: childrenRect.height
             spacing: 6
             Action {
-                text: qsTr("Open conversation")
-                visible: sheet.hasShare
+                objectName: "shareConfirmDestination"
+                text: sheet.forwarding ? qsTr("Forward") : qsTr("Open conversation")
+                visible: sheet.hasShare && !sheet.forwardSubmitted
                 enabled: sheet.destination >= 0 && sheet.destination < sheet.destinations.length
-                onClicked: sheet.destinationChosen(sheet.destinations[sheet.destination], sheet.files.map(file => file.url), sheet.plain)
+                onClicked: {
+                    const target = sheet.destinations[sheet.destination]
+                    if (sheet.forwarding) sheet.forwardChosen(target, sheet.forwardPayload, sheet.forwardSender)
+                    else sheet.destinationChosen(target, sheet.files.map(file => file.url), sheet.plain)
+                }
             }
             Action {
                 text: qsTr("Send to linked clipboards")
-                visible: sheet.clipboardEnabled && ((sheet.plain.length > 0 && !sheet.files.length)
+                visible: !sheet.forwarding && sheet.clipboardEnabled && ((sheet.plain.length > 0 && !sheet.files.length)
                           || (sheet.files.length === 1 && sheet.files[0].image))
                 onClicked: sheet.clipboardChosen(sheet.files.map(file => file.url), sheet.plain)
             }

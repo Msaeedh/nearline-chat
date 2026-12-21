@@ -266,6 +266,18 @@ bool LocalTransfers::offer(const QString &peer, const QUrl &file) {
     return start(peer, "offer", {}, path, name, size);
 }
 
+bool LocalTransfers::offerForwarded(const QString &peer, const QUrl &file, const QString &name) {
+    if (!file.isLocalFile() || !NearlineAttachment::validName(name)) return false;
+    const QFileInfo source(file.toLocalFile());
+    const auto path = source.isFile() && !source.isSymLink() ? source.canonicalFilePath() : QString{};
+    const auto size = path.isEmpty() ? -1 : sizeOf(path);
+    if (size <= 0) return false;
+    // Archive names on disk are usually opaque; only send the display
+    // name, never the source path or an original conversation identifier.
+    if (!hub_->localTransferAvailable(peer)) return queueOffer(peer, path, name, size);
+    return start(peer, "offer", {}, path, name, size);
+}
+
 bool LocalTransfers::retryIncoming(const QString &peerId, const QString &messageId) {
     if (lookup(messageId)) return false;
     const auto row = hub_->failedStreamedFile(peerId, messageId, false);
@@ -630,6 +642,19 @@ void LocalTransfers::exportCompletedDownload(const QString &tree, const QString 
 #else
     Q_UNUSED(tree); Q_UNUSED(path); Q_UNUSED(name);
 #endif
+}
+QUrl LocalTransfers::ownShareUrl(const QString &id) const {
+    for (const auto &entry : shares_) {
+        const auto row = entry.toMap();
+        if (row.value("id").toString() != id) continue;
+        const auto path = row.value("path").toString();
+        if (!isRegularOriginal(path)) return {};
+#ifdef Q_OS_ANDROID
+        if (isContentFile(path)) return QUrl(path);
+#endif
+        return QUrl::fromLocalFile(path);
+    }
+    return {};
 }
 QUrl LocalTransfers::copyUrl(const QString &id) const {
     const auto path = storedFile(id);

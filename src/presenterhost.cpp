@@ -4,6 +4,11 @@
 
 #include <QBackingStore>
 #include <QBuffer>
+#include <QAudioOutput>
+#include <QImageReader>
+#include <QMediaPlayer>
+#include <QVideoFrame>
+#include <QVideoSink>
 #include <QEvent>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -47,6 +52,44 @@ QString identity(const QScreen *screen)
     const auto rect = screen->geometry();
     return QStringLiteral("%1/%2,%3,%4,%5").arg(screen->name()).arg(rect.x()).arg(rect.y()).arg(rect.width()).arg(rect.height());
 }
+PdfPreview renderSource(const QString &path, int page, int width = 1200, int height = 900)
+{
+    const auto kind = sourceKind(path);
+    if (kind == SourceKind::Pdf) return renderPdf(path, page, width, height);
+    PdfPreview result;
+    QFile file(path);
+    if (page != 0 || !QFileInfo(file).isFile() || !file.open(QIODevice::ReadOnly)
+        || !validSourceHeader(path, file.peek(12))) return result;
+    if (kind == SourceKind::Photo) {
+        QImageReader reader(&file);
+        reader.setAutoTransform(true);
+        const auto size = reader.size();
+        if (!size.isValid() || qint64(size.width()) * size.height() > 48'000'000) return result;
+        if (size.width() > width || size.height() > height)
+            reader.setScaledSize(size.scaled(width, height, Qt::KeepAspectRatio));
+        result.image = reader.read();
+    } else if (kind == SourceKind::Audio || kind == SourceKind::Video) {
+        // Private staging never plays audio or decodes live video.
+        result.image = QImage(QSize(width, height), QImage::Format_RGB32);
+        result.image.fill(QColor(20, 25, 34));
+        QPainter painter(&result.image);
+        painter.setRenderHint(QPainter::Antialiasing);
+        const QPointF c(width / 2.0, height / 2.0);
+        const qreal radius = qMin(width, height) * 0.18;
+        painter.setBrush(QColor(55, 74, 102));
+        painter.setPen(Qt::NoPen);
+        painter.drawEllipse(c, radius, radius);
+        painter.setBrush(Qt::white);
+        QPolygonF play;
+        play << QPointF(c.x() - radius/3, c.y() - radius/2)
+             << QPointF(c.x() + radius/2, c.y())
+             << QPointF(c.x() - radius/3, c.y() + radius/2);
+        painter.drawPolygon(play);
+    }
+    if (!result.image.isNull()) result.pages = 1;
+    return result;
+}
+
 }
 
 class OutputWindow final : public QWindow {
@@ -130,7 +173,7 @@ Host::Host(QObject *parent) : QObject(parent)
     updateScreenList();
 }
 
-Host::~Host() = default;
+Host::~Host() { clearMedia(); }
 bool Host::available() const { return nativePdfAvailable(); }
 bool Host::opened() const { return output_ != nullptr; }
 bool Host::ready() const { return output_ && output_->coverPainted() && unlocked(); }
@@ -183,7 +226,12 @@ bool Host::openOutput(const QString &token, int cover)
 
 void Host::stage(const QUrl &file)
 {
-    if (!canStage() || !file.isLocalFile()) return;
+    if (!canStage()) return;
+    if (!file.isLocalFile() || sourceKind(file.toLocalFile()) == SourceKind::Invalid) {
+        status_ = tr("Choose a supported local PDF, photo, video, or audio file. Websites and HTML are not supported.");
+        emit changed();
+        return;
+    }
     render(file.toLocalFile(), 0, Session::Action::SelectPreview, true);
 }
 bool Host::stageTransferred(StagedPdf file)
@@ -207,21 +255,38 @@ void Host::jump(int page)
 void Host::start()
 {
     if (!ready() || busy() || frame_.isNull()) return;
-    if (session_.apply(session_.state().revision, Session::Action::Start)) updateOutput();
+    if (session_.apply(session_.state().revision, Session::Action::Start)) {
+        updateOutput();
+        if (isTimedMedia()) playMedia();
+    }
 }
 void Host::pause(int cover)
 {
-    if (session_.apply(session_.state().revision, Session::Action::Pause, -1, safeCover(cover))) updateOutput();
+    if (session_.apply(session_.state().revision, Session::Action::Pause, -1, safeCover(cover))) {
+        if (player_) {
+            mediaAudio_->setMuted(true);
+            player_->pause();
+        }
+        updateOutput();
+    }
 }
 void Host::resume()
 {
     if (!ready() || busy() || session_.state().audience < 0 || live()) return;
+    if (isTimedMedia()) {
+        if (session_.apply(session_.state().revision, Session::Action::Resume)) {
+            updateOutput();
+            playMedia();
+        }
+        return;
+    }
     render(file_, session_.state().audience, Session::Action::Resume);
 }
 void Host::endCovered(int cover)
 {
     if (!opened()) return;
     if (!session_.apply(session_.state().revision, Session::Action::EndCovered, -1, safeCover(cover))) return;
+    clearMedia();
     frame_ = {};
     preview_ = QUrl();
     file_.clear();
@@ -241,6 +306,7 @@ void Host::closeOutput()
     }
     output_.reset();
     target_.clear();
+    clearMedia();
     frame_ = {};
     preview_ = QUrl();
     file_.clear();
@@ -258,7 +324,7 @@ void Host::render(const QString &file, int page, Session::Action action, bool st
     const auto lease = staging ? incoming.directory : sourceLease_.directory;
     auto *worker = QThread::create([file, page, rendered, lease] {
         Q_UNUSED(lease)
-        *rendered = renderPdf(file, page);
+        *rendered = renderSource(file, page);
     });
     renderThread_ = worker;
     status_ = tr("Preparing private preview…");
@@ -271,7 +337,7 @@ void Host::render(const QString &file, int page, Session::Action action, bool st
         }
         if (!rendered->error.isEmpty() || rendered->image.isNull()
             || (!staging && rendered->pages != pageCount())) {
-            status_ = tr("The selected PDF or page could not be opened.");
+            status_ = tr("This file or page could not be opened. Check the file format and contents.");
             emit changed();
             return;
         }
@@ -289,6 +355,8 @@ void Host::render(const QString &file, int page, Session::Action action, bool st
             return;
         }
         if (staging) {
+            clearMedia();
+            sourceKind_ = sourceKind(file);
             file_ = file;
             title_ = incoming ? incoming.title : QFileInfo(file).fileName();
             sourceLease_ = std::move(incoming);
@@ -312,7 +380,7 @@ bool Host::requestThumbnail(const QString &deck, int page, std::function<void(QU
     auto rendered = std::make_shared<PdfPreview>();
     auto *worker = QThread::create([path, lease, page, rendered] {
         Q_UNUSED(lease)
-        *rendered = renderPdf(path, page, 192, 144);
+        *rendered = renderSource(path, page, 192, 144);
     });
     thumbnailThread_ = worker;
     connect(worker, &QThread::finished, this, [this, deck, rendered, done = std::move(done)] {
@@ -334,10 +402,56 @@ bool Host::requestThumbnail(const QString &deck, int page, std::function<void(QU
     return true;
 }
 
+bool Host::isTimedMedia() const
+{
+    return sourceKind_ == SourceKind::Audio || sourceKind_ == SourceKind::Video;
+}
+
+void Host::playMedia()
+{
+    if (!live() || !ready() || !isTimedMedia()) return;
+    if (!player_) {
+        mediaAudio_ = std::make_shared<QAudioOutput>();
+        mediaVideo_ = std::make_shared<QVideoSink>();
+        player_ = std::make_shared<QMediaPlayer>();
+        player_->setAudioOutput(mediaAudio_.get());
+        if (sourceKind_ == SourceKind::Video) player_->setVideoSink(mediaVideo_.get());
+        connect(mediaVideo_.get(), &QVideoSink::videoFrameChanged, this, [this](const QVideoFrame &video) {
+            if (!live() || !unlocked() || !output_ || !video.isValid()
+                || video.width() > 4096 || video.height() > 4096
+                || qint64(video.width()) * video.height() > 9'000'000) return;
+            const auto image = video.toImage();
+            if (!image.isNull()) output_->updateFrame(Qt::black, image);
+        });
+        connect(player_.get(), &QMediaPlayer::errorOccurred, this, [this](QMediaPlayer::Error, const QString &) {
+            if (live()) pause(static_cast<int>(session_.state().cover));
+            status_ = tr("Windows could not play this media file. Check its format and available codecs.");
+            emit changed();
+        });
+        connect(player_.get(), &QMediaPlayer::mediaStatusChanged, this, [this](QMediaPlayer::MediaStatus status) {
+            if (status == QMediaPlayer::EndOfMedia && live())
+                pause(static_cast<int>(session_.state().cover));
+        });
+        player_->setSource(QUrl::fromLocalFile(file_));
+    }
+    if (!live()) return;
+    mediaAudio_->setMuted(false);
+    player_->play();
+}
+
+void Host::clearMedia()
+{
+    if (mediaAudio_) mediaAudio_->setMuted(true);
+    player_.reset();
+    mediaVideo_.reset();
+    mediaAudio_.reset();
+    sourceKind_ = SourceKind::Invalid;
+}
+
 void Host::updateOutput()
 {
     if (output_)
-        output_->updateFrame(coverColor(session_.state().cover), live() ? frame_ : QImage());
+        output_->updateFrame(coverColor(session_.state().cover), live() && !isTimedMedia() ? frame_ : QImage());
     emit changed();
 }
 }

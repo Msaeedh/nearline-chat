@@ -59,9 +59,9 @@ public final class NearlineFilePreview extends ContentProvider {
     }
 
     /** Must be called on Android's main thread. Returns true if the system chooser was launched. */
-    public static boolean open(Context context, String path, String name, String mime) {
+    public static boolean open(Context context, String path, String name, String mime, boolean chooseApp) {
         if (context == null || path == null || name == null || mime == null
-                || Looper.myLooper() != Looper.getMainLooper() || !allowedMime(name, mime)) return false;
+                || Looper.myLooper() != Looper.getMainLooper() || !allowedMime(name, mime, chooseApp)) return false;
         final File file = allowedFile(context, new File(path));
         if (file == null) return false;
         final String token = UUID.randomUUID().toString().replace("-", "");
@@ -147,12 +147,12 @@ public final class NearlineFilePreview extends ContentProvider {
             && file.getPath().startsWith(expected.getPath() + File.separator);
     }
 
-    private static boolean allowedMime(String name, String mime) {
+    private static boolean allowedMime(String name, String mime, boolean chooseApp) {
         if (name.length() > 255 || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0
                 || name.codePoints().anyMatch(Character::isISOControl)) return false;
         final int dot = name.lastIndexOf('.');
-        if (dot <= 0) return false;
-        switch (name.substring(dot + 1).toLowerCase(Locale.ROOT)) {
+        final String suffix = dot < 0 ? "" : name.substring(dot + 1).toLowerCase(Locale.ROOT);
+        switch (suffix) {
         case "pdf": return "application/pdf".equals(mime);
         case "txt": case "log": case "md": case "markdown": case "tsv":
             return "text/plain".equals(mime);
@@ -177,7 +177,9 @@ public final class NearlineFilePreview extends ContentProvider {
         case "docx": return "application/vnd.openxmlformats-officedocument.wordprocessingml.document".equals(mime);
         case "xlsx": return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".equals(mime);
         case "pptx": return "application/vnd.openxmlformats-officedocument.presentationml.presentation".equals(mime);
-        default: return false;
+        case "apk": case "apks": case "xapk":
+            return false;
+        default: return chooseApp && "application/octet-stream".equals(mime);
         }
     }
 

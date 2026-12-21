@@ -6,6 +6,10 @@
 
 namespace NearlinePresenter {
 
+enum class SourceKind { Invalid, Pdf, Photo, Video, Audio };
+SourceKind sourceKind(const QString &name);
+bool validSourceHeader(const QString &name, const QByteArray &header);
+
 struct StagedPdf {
     std::shared_ptr<QTemporaryDir> directory;
     QString path;

@@ -13,6 +13,9 @@
 #include "presenterstaging.h"
 
 class QScreen;
+class QMediaPlayer;
+class QAudioOutput;
+class QVideoSink;
 class QThread;
 
 namespace NearlinePresenter {
@@ -69,6 +72,9 @@ private:
     void updateScreenList();
     void render(const QString &file, int page, Session::Action action, bool staging = false, StagedPdf incoming = {});
     void updateOutput();
+    bool isTimedMedia() const;
+    void playMedia();
+    void clearMedia();
     Session session_;
     QTimer screenSafety_;
     std::unique_ptr<OutputWindow> output_;
@@ -78,5 +84,9 @@ private:
     QUrl preview_;
     QString title_, status_, file_, deckId_;
     StagedPdf sourceLease_;
+    SourceKind sourceKind_ = SourceKind::Invalid;
+    std::shared_ptr<QMediaPlayer> player_;
+    std::shared_ptr<QAudioOutput> mediaAudio_;
+    std::shared_ptr<QVideoSink> mediaVideo_;
 };
 }
