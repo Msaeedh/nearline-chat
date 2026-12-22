@@ -118,6 +118,23 @@ int main(int argc, char **argv) {
     CHECK(file.open(QIODevice::ReadOnly) && file.readAll() == attachment);
     file.close();
     CHECK(await([&] { return onlinePeer(*a, "Bob") == bobId && onlinePeer(*b, "Alice") == aliceId; }));
+    // A linked chat must remain selectable after discovery disappears, in
+    // either direction. A saved pairing record is not a new network route.
+    const auto phonePair = QVariantList{QVariantMap{{"device_id", bobId}, {"device_name", "Bob"},
+        {"device_type", "phone"}, {"fingerprint", a->nearbyPinnedCertificate(bobId)}}};
+    const auto pcPair = QVariantList{QVariantMap{{"device_id", aliceId}, {"device_name", "Alice"},
+        {"device_type", "pc"}, {"fingerprint", b->nearbyPinnedCertificate(aliceId)}}};
+    a->setLinkedProfileMembers(phonePair);
+    b->setLinkedProfileMembers(pcPair);
+    a->setActive(false);
+    CHECK(await([&] { return onlinePeer(*b, "Alice").isEmpty(); }));
+    b->selectPeer(aliceId);
+    CHECK(b->selectedPeerId() == aliceId && b->messages().size() == 2);
+    CHECK(!b->localTransferAvailable(aliceId));
+    a->setActive(true);
+    CHECK(await([&] { return onlinePeer(*a, "Bob") == bobId && onlinePeer(*b, "Alice") == aliceId; }));
+    a->setLinkedProfileMembers({});
+    b->setLinkedProfileMembers({});
     // Queue while the recipient is unavailable, including across sender
     // restart, and deliver both in order against the same peer identity.
     b->setActive(false);
@@ -134,6 +151,10 @@ int main(int argc, char **argv) {
     CHECK(a->messages().size() == 4);
     CHECK(a->messages().at(2).toMap().value("delivery") == "queued");
     CHECK(a->messages().at(2).toMap().value("messageId") == firstId);
+    a->setLinkedProfileMembers(phonePair);
+    CHECK(a->selectedPeerId() == bobId && !a->localTransferAvailable(bobId)
+          && QFile::exists(archived));
+    a->setLinkedProfileMembers({});
     b->setActive(true);
     CHECK(await([&] {
         return b->messages().size() == 4

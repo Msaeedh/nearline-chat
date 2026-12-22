@@ -3,6 +3,7 @@
 #include <QObject>
 #include <QString>
 #include <functional>
+#include <vector>
 
 class WindowsTaskReminders final : public QObject {
     Q_OBJECT
@@ -15,11 +16,13 @@ public:
     bool enabled() const;
     QString status() const { return status_; }
     Q_INVOKABLE void setEnabled(bool value);
-    void stopForQuit(std::function<void()> completed);
+    void stopForQuit(std::function<void(bool)> completed);
     static int notifyIfDue();
 signals:
     void changed();
 private:
     bool realProfile_;
+    bool cleanupRunning_ = false;
+    std::vector<std::function<void(bool)>> cleanupCallbacks_;
     QString status_;
 };

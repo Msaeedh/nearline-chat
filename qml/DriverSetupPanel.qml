@@ -23,15 +23,20 @@ ColumnLayout {
         wrapMode: Text.Wrap
         color: card.app.hint
     }
-    RowLayout {
+    Flow {
+        Layout.fillWidth: true
+        Layout.preferredHeight: implicitHeight
+        spacing: 5
         NLButton {
             base: card.app.raised; ink: card.app.ink; stroke: card.app.divider; focusColor: card.app.accent
+            width: Math.min(implicitWidth, parent.width)
             text: qsTr("Download and install VB-CABLE")
             enabled: !card.backend.busy
             onClicked: { card.fetchOnline = true; confirmation.open() }
         }
         NLButton {
             base: card.app.raised; ink: card.app.ink; stroke: card.app.divider; focusColor: card.app.accent
+            width: Math.min(implicitWidth, parent.width)
             text: qsTr("Use local ZIP…")
             enabled: !card.backend.busy
             onClicked: picker.open()

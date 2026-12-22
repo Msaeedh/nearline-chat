@@ -1211,5 +1211,12 @@
   "Phone touchpad and keyboard": "صفحهٔ لمسی و صفحه‌کلید گوشی",
   "Use the phone microphone": "استفاده از میکروفون گوشی",
   "File access with the screen off": "دسترسی به فایل‌ها با صفحهٔ خاموش",
-  "Control presentations": "کنترل ارائه"
+  "Control presentations": "کنترل ارائه",
+  "My Device Chats": "گفت‌وگو با دستگاه‌های من",
+  "Screen, control and files": "صفحه‌نمایش، کنترل و فایل‌ها",
+  "Audio and presentation": "صدا و ارائه",
+  "Enable shared clipboard for linked devices": "فعال کردن کلیپ‌بورد مشترک دستگاه‌های متصل",
+  "Back to Device Tools (discard unsaved permission changes)": "بازگشت به ابزارهای دستگاه (لغو تغییرات ذخیره‌نشده)",
+  "Discard unsaved permission changes?": "تغییرات ذخیره‌نشدهٔ دسترسی‌ها لغو شوند؟",
+  "Keep editing": "ادامهٔ ویرایش"
 }

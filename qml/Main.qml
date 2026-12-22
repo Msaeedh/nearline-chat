@@ -36,6 +36,8 @@ ApplicationWindow {
     readonly property var pairedNearbyIds: (localPairing.devices || []).map(device => device.device_id)
     readonly property var knownLinkedIds: (localPairing.knownDevices || localPairing.devices || []).map(device => device.device_id)
     readonly property var ownNearbyDevices: (deviceCompanion.devices || [])
+    readonly property var ownConversationDevices: ownNearbyDevices.filter(device =>
+        device.localSessionAvailable || !!nearbyById[device.device_id])
     // Device IDs still address their individual chats and linked tools. Only
     // fold the public list on a reciprocally verified live profile claim.
     readonly property var sortedNearby: sortedChats(lanMesh.peers, "peer:")
@@ -1660,22 +1662,23 @@ ApplicationWindow {
                                         spacing: 5
                                             ColumnLayout {
                                                 Layout.fillWidth: true
-                                                visible: localPairingSheet.activeDevices.length > 0
+                                                visible: win.ownConversationDevices.length > 0
                                                 spacing: 3
-                                                BadgeText { text: qsTr("Connected Devices"); Layout.fillWidth: true }
+                                                BadgeText { text: qsTr("My Device Chats"); Layout.fillWidth: true }
                                                 ListView {
                                                     id: connectedList
                                                     Layout.fillWidth: true
                                                     Layout.preferredHeight: Math.min(contentHeight, win.compact ? 100 : 138)
                                                     clip: true
                                                     spacing: 3
-                                                    model: localPairingSheet.activeDevices
+                                                    model: win.ownConversationDevices
                                                     ScrollBar.vertical: ScrollBar { LayoutMirroring.enabled: false; anchors.right: parent.right; policy: ScrollBar.AsNeeded }
                                                     delegate: Action {
                                                         required property var modelData
                                                         width: connectedList.width - 6
-                                                        text: localPairingSheet.rowName(modelData)
+                                                        text: localPairingSheet.rowName(modelData) + (localPairingSheet.rowOnline(modelData) ? "" : qsTr(" · Offline"))
                                                         Accessible.description: qsTr("Open linked-device chat")
+                                                        enabled: !!win.nearbyById[localPairingSheet.rowId(modelData)]
                                                         onClicked: win.enterNearby(localPairingSheet.rowId(modelData))
                                                     }
                                                 }

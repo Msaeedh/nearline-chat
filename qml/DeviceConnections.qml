@@ -96,6 +96,18 @@ Item {
     onViewerLandscapeChanged: bridge.setViewerLandscape(viewerLandscape)
     Component.onDestruction: if (viewerLandscape) bridge.setViewerLandscape(false)
     property bool editingAccess: false
+    property string settingsTargetId: ""
+    property int initialAccessDraft: 0
+    property string initialMicRoute: ""
+    property bool routeDraftTouched: false
+    function finishSettings() {
+        settingsMode = false
+        editingAccess = false
+        if (settingsAction.visible) settingsAction.forceActiveFocus()
+    }
+    function settingsDirty() {
+        return accessDraft !== initialAccessDraft || systemMicRouteDraft !== initialMicRoute || routeDraftTouched
+    }
     property int accessDraft: 639
     property string systemMicRouteDraft: ""
     property string accessError: ""
@@ -120,7 +132,13 @@ Item {
         accessDraft = saved < 0 ? (pc ? 639 : 59) : saved
         systemMicRouteDraft = String(bridge.accessSystemMicOutput(selectedId) || "")
         accessError = ""
+        settingsTargetId = selectedId
+        initialAccessDraft = accessDraft
+        initialMicRoute = systemMicRouteDraft
+        routeDraftTouched = false
         editingAccess = true
+        accessScroll.contentItem.contentY = 0
+        settingsBack.forceActiveFocus()
     }
     readonly property var tools: [
         {id:"view", tag:"VIEW", title:qsTr("Screen viewer"), detail:qsTr("Watch the other device without sending input."), tone:"#6da5cf"},
@@ -168,6 +186,7 @@ Item {
         // Keep the page marked open until stop clears any incoming offer. The
         // lock watcher emits changed synchronously and must not reopen this page.
         shutdownConfirmation.close()
+        discardSettings.close()
         errorHistory.close()
         dismissError()
         bridge.watchLockStatus(false)
@@ -185,7 +204,10 @@ Item {
         toolId = ""
     }
     function back() {
-        if (presenting) {
+        if (editingAccess) {
+            if (settingsDirty()) discardSettings.open()
+            else finishSettings()
+        } else if (presenting) {
             leavePresentation()
             toolsScroll.contentItem.contentY = 0
         } else if (phoneAudioOpen) {
@@ -196,8 +218,7 @@ Item {
             if (showingPrimary) backgroundPrimaryTool = toolId
             toolId = ""
             toolsScroll.contentItem.contentY = 0
-        } else if (editingAccess) editingAccess = false
-        else close()
+        } else close()
     }
     function startTool(id) {
         if (editingAccess) return
@@ -255,7 +276,13 @@ Item {
         }
     }
 
-    onSelectedIdChanged: shutdownConfirmation.close()
+    onSelectedIdChanged: {
+        shutdownConfirmation.close()
+        if (editingAccess && selectedId !== settingsTargetId) {
+            discardSettings.close()
+            finishSettings()
+        }
+    }
     onReachableChanged: if (!reachable) shutdownConfirmation.close()
 
     Dialog {
@@ -362,14 +389,11 @@ Item {
         }
     }
 
-    component ClipboardToggle: Basic.CheckBox {
+    component CompactCheck: Basic.CheckBox {
         id: clipboardToggle
-        objectName: "linkedClipboardToggle"
         Layout.fillWidth: true
         Layout.minimumHeight: 44
         spacing: 9
-        text: qsTr("Enable shared clipboard for linked devices")
-        checked: devicePanel.bridge.clipboardEnabled
         palette.text: devicePanel.app.ink
         palette.windowText: devicePanel.app.ink
         palette.highlight: devicePanel.app.accent
@@ -397,7 +421,6 @@ Item {
             }
         }
         contentItem: Label {
-            objectName: "linkedClipboardLabel"
             text: clipboardToggle.text
             font: clipboardToggle.font
             color: clipboardToggle.enabled ? devicePanel.app.ink : devicePanel.app.hint
@@ -406,7 +429,27 @@ Item {
             leftPadding: clipboardToggle.mirrored ? 0 : clipboardToggle.indicator.width + clipboardToggle.spacing
             rightPadding: clipboardToggle.mirrored ? clipboardToggle.indicator.width + clipboardToggle.spacing : 0
         }
+    }
+    component ClipboardToggle: CompactCheck {
+        objectName: "linkedClipboardToggle"
+        text: qsTr("Enable shared clipboard for linked devices")
+        checked: devicePanel.bridge.clipboardEnabled
         onToggled: devicePanel.bridge.clipboardEnabled = checked
+    }
+    component AccessToggle: CompactCheck {
+        required property var option
+        objectName: "deviceAccess_" + option.bit
+        text: option.title
+        enabled: !option.requires || !!(devicePanel.accessDraft & option.requires)
+        checked: !!(devicePanel.accessDraft & option.bit)
+        onToggled: {
+            if (checked) devicePanel.accessDraft |= option.bit
+            else {
+                devicePanel.accessDraft &= ~option.bit
+                if (option.bit === 1) devicePanel.accessDraft &= ~2
+                if (option.bit === 32) devicePanel.accessDraft &= ~4096
+            }
+        }
     }
 
     Popup {
@@ -445,6 +488,8 @@ Item {
     Rectangle { anchors.fill: parent; color: devicePanel.app.canvas }
 
     ColumnLayout {
+        id: toolsPage
+        visible: !devicePanel.editingAccess
         anchors.fill: parent
         anchors.margins: devicePanel.wide ? 16 : 9
         spacing: 8
@@ -645,26 +690,12 @@ Item {
                             text: qsTr("Open My Devices")
                             onClicked: devicePanel.pairRequested()
                         }
-                        RowLayout {
-                            Layout.fillWidth: true
+                        Action {
+                            id: settingsAction
+                            objectName: "editTrustedDeviceAccess"
                             visible: !!devicePanel.device && !devicePanel.toolId
-                            Action {
-                                text: qsTr("Tools")
-                                enabled: devicePanel.editingAccess || devicePanel.settingsMode
-                                onClicked: {
-                                    devicePanel.settingsMode = false
-                                    devicePanel.editingAccess = false
-                                }
-                            }
-                            Action {
-                                objectName: "editTrustedDeviceAccess"
-                                text: qsTr("Device Settings")
-                                enabled: !devicePanel.editingAccess
-                                onClicked: {
-                                    devicePanel.settingsMode = true
-                                    devicePanel.setupAccess()
-                                }
-                            }
+                            text: qsTr("Device Settings")
+                            onClicked: devicePanel.setupAccess()
                         }
                     }
                 }
@@ -675,7 +706,7 @@ Item {
                 }
                 Muted {
                     Layout.fillWidth: true
-                    visible: !devicePanel.toolId && !devicePanel.editingAccess && !!devicePanel.device
+                    visible: !devicePanel.toolId && !!devicePanel.device
                     text: qsTr("Choose a tool. Access follows the permissions saved on the other device.")
                 }
                 RowLayout {
@@ -711,15 +742,15 @@ Item {
                 }
                 Action {
                     objectName: "openLinkedClipboard"
-                    Layout.fillWidth: true
-                    visible: !devicePanel.toolId && !devicePanel.editingAccess && devicePanel.bridge.clipboardEnabled
+                    Layout.alignment: Qt.AlignLeft
+                    visible: !devicePanel.toolId && devicePanel.bridge.clipboardEnabled
                     text: qsTr("Send clipboard")
                     onClicked: devicePanel.app.openLinkedClipboard()
                 }
                 GridLayout {
                     objectName: "deviceToolsGrid"
                     Layout.fillWidth: true
-                    visible: !devicePanel.toolId && !devicePanel.editingAccess && devicePanel.visibleTools.length > 0
+                    visible: !devicePanel.toolId && devicePanel.visibleTools.length > 0
                     columns: devicePanel.wide ? 3 : devicePanel.width >= 555 ? 2 : 1
                     uniformCellWidths: true
                     uniformCellHeights: true
@@ -767,13 +798,15 @@ Item {
                         }
                     }
                 }
-                RowLayout {
-                    visible: !devicePanel.toolId && !devicePanel.editingAccess
+                Flow {
+                    visible: !devicePanel.toolId
                     Layout.fillWidth: true
+                    Layout.preferredHeight: implicitHeight
+                    spacing: 6
                     Action {
                         objectName: "deviceToolsSchedulesButton"
                         text: qsTr("Scheduled device actions")
-                        Layout.fillWidth: true
+                        width: Math.min(implicitWidth, parent.width)
                         onClicked: devicePanel.schedulesRequested()
                     }
                     Action {
@@ -785,7 +818,7 @@ Item {
                 ColumnLayout {
                     objectName: "phoneAsPcSpeakerMic"
                     Layout.fillWidth: true
-                    visible: devicePanel.phoneAudioOpen && !devicePanel.editingAccess
+                    visible: devicePanel.phoneAudioOpen
                     spacing: 8
                     Copy {
                         Layout.fillWidth: true
@@ -882,223 +915,7 @@ Item {
                     visible: active
                     sourceComponent: PresenterPhone { app: devicePanel.app; link: devicePanel.presenterLink }
                 }
-                Rectangle {
-                    Layout.fillWidth: true
-                    visible: !!devicePanel.device && devicePanel.editingAccess
-                    implicitHeight: accessContent.implicitHeight + 24
-                    radius: 13
-                    color: devicePanel.app.sidebar
-                    border.color: devicePanel.app.divider
-                    ColumnLayout {
-                        id: accessContent
-                        anchors.fill: parent
-                        anchors.margins: 12
-                        spacing: 8
-                        Copy {
-                            Layout.fillWidth: true
-                            visible: !!devicePanel.device
-                            text: devicePanel.device ? qsTr("Original name: %1 · Device ID: %2")
-                                .arg(devicePanel.device.device_name).arg(devicePanel.device.device_suffix || "") : ""
-                        }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            visible: devicePanel.pc && !!devicePanel.pairingBridge && !!devicePanel.device
-                            TextField {
-                                id: nicknameField
-                                Layout.fillWidth: true
-                                maximumLength: 60
-                                placeholderText: qsTr("Device nickname")
-                                text: devicePanel.device ? devicePanel.device.device_nickname || "" : ""
-                                color: devicePanel.app.ink
-                                placeholderTextColor: devicePanel.app.hint
-                                background: Rectangle {
-                                    radius: 6
-                                    color: devicePanel.app.raised
-                                    border.color: nicknameField.activeFocus ? devicePanel.app.accent : devicePanel.app.divider
-                                }
-                            }
-                            Action {
-                                text: qsTr("Save name")
-                                onClicked: if (!devicePanel.pairingBridge.setDeviceNickname(devicePanel.selectedId, nicknameField.text))
-                                    devicePanel.accessError = qsTr("Could not save this device name.")
-                            }
-                        }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            visible: !!devicePanel.pairingBridge && !!devicePanel.device
-                            Action {
-                                visible: devicePanel.pc
-                                text: devicePanel.device && devicePanel.device.device_disabled ? qsTr("Reactivate") : qsTr("Disable")
-                                onClicked: if (!devicePanel.pairingBridge.setDeviceDisabled(
-                                        devicePanel.selectedId, !devicePanel.device.device_disabled))
-                                    devicePanel.accessError = qsTr("Could not change this device’s status.")
-                            }
-                            Action {
-                                text: qsTr("Unpair")
-                                onClicked: devicePanel.unpairRequested(devicePanel.selectedId, devicePanel.device.device_label)
-                            }
-                        }
-                        Copy { Layout.fillWidth: true; text: qsTr("What this linked device may do"); font.bold: true }
-                        Muted {
-                            Layout.fillWidth: true
-                            text: qsTr("Save once to enable these tools without another Nearline prompt. You can change or revoke access here. Your operating system may still ask for permission.")
-                        }
-                        Repeater {
-                            model: devicePanel.accessOptions.filter(option => option.shown !== false)
-                            CheckBox {
-                                required property var modelData
-                                Layout.fillWidth: true
-                                text: modelData.title
-                                palette.windowText: devicePanel.app.ink
-                                palette.highlight: devicePanel.app.accent
-                                enabled: !modelData.requires || !!(devicePanel.accessDraft & modelData.requires)
-                                checked: !!(devicePanel.accessDraft & modelData.bit)
-                                onToggled: {
-                                    if (checked) devicePanel.accessDraft |= modelData.bit
-                                    else {
-                                        devicePanel.accessDraft &= ~modelData.bit
-                                        if (modelData.bit === 1) devicePanel.accessDraft &= ~2
-                                        if (modelData.bit === 32) devicePanel.accessDraft &= ~4096
-                                    }
-                                }
-                            }
-                        }
-                        NLComboBox {
-                            theme: devicePanel.app
-                            id: savedDisplayPicker
-                            Layout.fillWidth: true
-                            visible: devicePanel.pc && !!(devicePanel.accessDraft & 512) && count > 0
-                            model: devicePanel.pc && devicePanel.editingAccess ? devicePanel.bridge.availableExtendedDisplays() : []
-                            textRole: "label"
-                            valueRole: "token"
-                            currentIndex: model.findIndex(row => row.token === devicePanel.bridge.accessDisplay(devicePanel.selectedId))
-                            displayText: currentIndex < 0 ? qsTr("Choose an extended display") : currentText
-                            Accessible.name: qsTr("Extended display to share")
-                            palette.text: devicePanel.app.ink
-                            palette.buttonText: devicePanel.app.ink
-                            palette.base: devicePanel.app.sidebar
-                            palette.button: devicePanel.app.raised
-                            palette.highlight: devicePanel.app.accent
-                            palette.highlightedText: devicePanel.app.accentInk
-                        }
-                        NLComboBox {
-                            theme: devicePanel.app
-                            id: savedPlaybackPicker
-                            Layout.fillWidth: true
-                            visible: devicePanel.windows && !!(devicePanel.accessDraft & 8)
-                            model: devicePanel.windows && devicePanel.editingAccess
-                                ? [{ label: qsTr("Follow the Windows playback default"), token: "" }].concat(devicePanel.bridge.windowsPlaybackDevices || [])
-                                : []
-                            textRole: "label"
-                            valueRole: "token"
-                            currentIndex: model.findIndex(row => row.token === devicePanel.bridge.accessPlaybackOutput(devicePanel.selectedId))
-                            displayText: currentIndex < 0 ? qsTr("Choose an available Windows playback output") : currentText
-                            Accessible.name: qsTr("Windows playback output to send to this device")
-                        }
-                        Muted {
-                            Layout.fillWidth: true
-                            visible: savedPlaybackPicker.visible
-                            text: qsTr("For calls, choose the same output in the Windows calling app. To also use the phone mic, playback must use a separate device from its VB-CABLE route.")
-                        }
-                        NLComboBox {
-                            theme: devicePanel.app
-                            id: savedMicPicker
-                            objectName: "systemMicRoutePicker"
-                            Layout.fillWidth: true
-                            visible: devicePanel.windows && !!(devicePanel.accessDraft & 2048) && count > 0
-                            model: devicePanel.windows && devicePanel.editingAccess ? (devicePanel.bridge.systemMicOutputs || []) : []
-                            textRole: "label"
-                            valueRole: "token"
-                            currentIndex: {
-                                const selected = model.findIndex(row => row.token === devicePanel.systemMicRouteDraft)
-                                return selected < 0 && !devicePanel.systemMicRouteDraft && model.length === 1 ? 0 : selected
-                            }
-                            onActivated: index => { devicePanel.systemMicRouteDraft = model[index].token }
-                            displayText: currentIndex < 0 ? qsTr("Choose where Nearline sends the phone mic") : currentText
-                            Accessible.name: qsTr("VB-CABLE playback destination for the phone microphone")
-                        }
-                        Muted {
-                            Layout.fillWidth: true
-                            visible: devicePanel.windows && !!(devicePanel.accessDraft & 2048)
-                            text: savedMicPicker.count === 0
-                                ? qsTr("Nearline could not verify an active VB-CABLE playback device. In Windows Sound, check that CABLE Input is enabled under Output, then recheck. CABLE Output under Input is not enough.")
-                                : qsTr("Nearline sends the phone mic to CABLE Input (playback). In your calling app, choose CABLE Output as the microphone. Nearline does not change Windows defaults.")
-                        }
-                        Loader {
-                            Layout.fillWidth: true
-                            active: devicePanel.windows && devicePanel.driverSetup !== null && devicePanel.editingAccess
-                                && ((!!(devicePanel.accessDraft & 2048) && savedMicPicker.count === 0)
-                                    || (!!(devicePanel.accessDraft & 8) && savedPlaybackPicker.count <= 1))
-                            visible: active && item !== null
-                            sourceComponent: DriverSetupPanel {
-                                app: devicePanel.app
-                                backend: devicePanel.driverSetup
-                            }
-                        }
-                        Connections {
-                            target: devicePanel.driverSetup
-                            function onChanged() {
-                                if (devicePanel.editingAccess && !devicePanel.driverSetup.busy)
-                                    devicePanel.bridge.refreshSystemMicOutputs()
-                            }
-                        }
-                        Action {
-                            objectName: "recheckSystemMicRoutes"
-                            visible: devicePanel.windows && !!(devicePanel.accessDraft & 2048)
-                            text: qsTr("Recheck VB-CABLE playback devices")
-                            onClicked: devicePanel.bridge.refreshSystemMicOutputs()
-                        }
-                        Action {
-                            visible: devicePanel.windows && !!(devicePanel.accessDraft & 2048)
-                            text: qsTr("Open Windows sound settings")
-                            onClicked: devicePanel.bridge.openSystemSoundSettings()
-                        }
-                        ClipboardToggle {}
-                        Action {
-                            visible: devicePanel.android
-                            text: qsTr("Android input settings")
-                            onClicked: devicePanel.bridge.openAndroidInputSettings()
-                        }
-                        Action {
-                            visible: devicePanel.android
-                            text: devicePanel.bridge.androidLockAllowed ? qsTr("Disable Android lock permission") : qsTr("Enable Android lock permission")
-                            onClicked: devicePanel.bridge.setAndroidLockPermission(!devicePanel.bridge.androidLockAllowed)
-                        }
-                        Muted {
-                            Layout.fillWidth: true
-                            visible: devicePanel.android && !!(devicePanel.accessDraft & 4096)
-                            text: qsTr("An already-open session can still read and change shared files while the screen is off, even if Android locks. Start while unlocked. Requires Background delivery and its notification. To end access, stop the session or turn the screen on to the lock screen.")
-                        }
-                        Muted { Layout.fillWidth: true; visible: text.length > 0; text: devicePanel.accessError }
-                        Primary {
-                            objectName: "saveTrustedDeviceAccess"
-                            text: qsTr("Save permissions")
-                            onClicked: {
-                                const token = savedDisplayPicker.visible && savedDisplayPicker.currentIndex >= 0
-                                    ? savedDisplayPicker.currentValue : ""
-                                const wantsMic = devicePanel.windows && !!(devicePanel.accessDraft & 2048)
-                                if (wantsMic && (savedMicPicker.currentIndex < 0
-                                        || !devicePanel.bridge.setAccessSystemMicOutput(devicePanel.selectedId, savedMicPicker.currentValue))) {
-                                    devicePanel.accessError = savedMicPicker.count === 0
-                                        ? qsTr("Microphone access was not saved: Nearline cannot verify CABLE Input on this PC. Check the playback device or turn off microphone access to save the other permissions.")
-                                        : qsTr("Microphone access was not saved. Choose an available VB-CABLE playback device and try again.")
-                                    return
-                                }
-                                if (savedPlaybackPicker.visible && (savedPlaybackPicker.currentIndex < 0
-                                        || !devicePanel.bridge.setAccessPlaybackOutput(devicePanel.selectedId, savedPlaybackPicker.currentValue))) {
-                                    devicePanel.accessError = qsTr("Choose an available Windows playback output.")
-                                    return
-                                }
-                                if (!devicePanel.bridge.setAccessDisplay(devicePanel.selectedId, token)
-                                        || !devicePanel.bridge.setAccessPermissions(devicePanel.selectedId, devicePanel.accessDraft)) {
-                                    devicePanel.accessError = qsTr("Could not save access settings. Check the pairing and try again.")
-                                    return
-                                }
-                                devicePanel.editingAccess = false
-                            }
-                        }
-                    }
-                }
+
             }
         }
 
@@ -1321,6 +1138,318 @@ Item {
             Item {
                 Layout.fillHeight: true
                 visible: !["viewing", "touchpad", "storageBrowsing"].includes(devicePanel.bridge.state)
+            }
+        }
+    }
+
+    Popup {
+        id: discardSettings
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(380, parent.width - 24)
+        modal: true
+        focus: true
+        background: Rectangle { radius: 10; color: devicePanel.app.sidebar; border.color: devicePanel.app.divider }
+        contentItem: ColumnLayout {
+            Copy { Layout.fillWidth: true; text: qsTr("Discard unsaved permission changes?") }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                Action { text: qsTr("Keep editing"); onClicked: discardSettings.close() }
+                Action {
+                    text: qsTr("Discard")
+                    onClicked: { discardSettings.close(); devicePanel.finishSettings() }
+                }
+            }
+        }
+    }
+
+    // The Settings layer never destroys or closes the Tools page underneath.
+    Rectangle {
+        id: settingsLayer
+        objectName: "deviceSettingsPage"
+        anchors.fill: parent
+        color: devicePanel.app.canvas
+        visible: devicePanel.editingAccess
+        z: 5
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: devicePanel.wide ? 16 : 9
+            spacing: 6
+            RowLayout {
+                Layout.fillWidth: true
+                Action {
+                    id: settingsBack
+                    objectName: "deviceSettingsBack"
+                    text: qsTr("Back")
+                    Accessible.name: qsTr("Back to Device Tools (discard unsaved permission changes)")
+                    onClicked: devicePanel.back()
+                }
+                Copy {
+                    Layout.fillWidth: true
+                    text: qsTr("Device Settings")
+                    font.pixelSize: 20
+                    font.bold: true
+                    Accessible.role: Accessible.Heading
+                }
+            }
+            ScrollView {
+                id: accessScroll
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                contentWidth: availableWidth
+                clip: true
+                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                ScrollBar.vertical: ScrollBar { LayoutMirroring.enabled: false; anchors.right: parent.right }
+                ColumnLayout {
+                    width: Math.max(1, accessScroll.availableWidth)
+                    spacing: 5
+                        Copy {
+                            Layout.fillWidth: true
+                            visible: !!devicePanel.device
+                            text: devicePanel.device ? qsTr("Original name: %1 · Device ID: %2")
+                                .arg(devicePanel.device.device_name).arg(devicePanel.device.device_suffix || "") : ""
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: devicePanel.pc && !!devicePanel.pairingBridge && !!devicePanel.device
+                            TextField {
+                                id: nicknameField
+                                Layout.fillWidth: true
+                                maximumLength: 60
+                                placeholderText: qsTr("Device nickname")
+                                text: devicePanel.device ? devicePanel.device.device_nickname || "" : ""
+                                color: devicePanel.app.ink
+                                placeholderTextColor: devicePanel.app.hint
+                                background: Rectangle {
+                                    radius: 6
+                                    color: devicePanel.app.raised
+                                    border.color: nicknameField.activeFocus ? devicePanel.app.accent : devicePanel.app.divider
+                                }
+                            }
+                            Action {
+                                text: qsTr("Save name")
+                                onClicked: if (!devicePanel.pairingBridge.setDeviceNickname(devicePanel.selectedId, nicknameField.text))
+                                    devicePanel.accessError = qsTr("Could not save this device name.")
+                            }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: !!devicePanel.pairingBridge && !!devicePanel.device
+                            Action {
+                                visible: devicePanel.pc
+                                text: devicePanel.device && devicePanel.device.device_disabled ? qsTr("Reactivate") : qsTr("Disable")
+                                onClicked: if (!devicePanel.pairingBridge.setDeviceDisabled(
+                                        devicePanel.selectedId, !devicePanel.device.device_disabled))
+                                    devicePanel.accessError = qsTr("Could not change this device’s status.")
+                            }
+                            Action {
+                                text: qsTr("Unpair")
+                                onClicked: devicePanel.unpairRequested(devicePanel.selectedId, devicePanel.device.device_label)
+                            }
+                        }
+                        Copy { Layout.fillWidth: true; text: qsTr("What this linked device may do"); font.bold: true }
+                        Muted {
+                            Layout.fillWidth: true
+                            text: qsTr("Save once to enable these tools without another Nearline prompt. You can change or revoke access here. Your operating system may still ask for permission.")
+                        }
+
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: devicePanel.wide ? 2 : 1
+                        columnSpacing: 14
+                        rowSpacing: 4
+                        uniformCellWidths: true
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            Layout.alignment: Qt.AlignTop
+                            spacing: 2
+                        Copy { Layout.fillWidth: true; text: qsTr("Screen, control and files"); font.bold: true }
+                        Repeater {
+                            model: devicePanel.accessOptions.filter(option => option.shown !== false && ![8, 512, 2048, 8192].includes(option.bit))
+                            AccessToggle {
+                                required property var modelData
+                                option: modelData
+                            }
+                        }
+                        ClipboardToggle {}
+                        Action {
+                            visible: devicePanel.android
+                            text: qsTr("Android input settings")
+                            onClicked: devicePanel.bridge.openAndroidInputSettings()
+                        }
+                        Action {
+                            visible: devicePanel.android
+                            text: devicePanel.bridge.androidLockAllowed ? qsTr("Disable Android lock permission") : qsTr("Enable Android lock permission")
+                            onClicked: devicePanel.bridge.setAndroidLockPermission(!devicePanel.bridge.androidLockAllowed)
+                        }
+                        Muted {
+                            Layout.fillWidth: true
+                            visible: devicePanel.android && !!(devicePanel.accessDraft & 4096)
+                            text: qsTr("An already-open session can still read and change shared files while the screen is off, even if Android locks. Start while unlocked. Requires Background delivery and its notification. To end access, stop the session or turn the screen on to the lock screen.")
+                        }
+                        Item { Layout.fillHeight: true }
+
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            Layout.alignment: Qt.AlignTop
+                            spacing: 2
+                        Copy { Layout.fillWidth: true; text: qsTr("Audio and presentation"); font.bold: true }
+                        AccessToggle {
+                            option: devicePanel.accessOptions.find(row => row.bit === 8)
+                            visible: option.shown !== false
+                        }
+                        NLComboBox {
+                            theme: devicePanel.app
+                            id: savedPlaybackPicker
+                            Layout.fillWidth: true
+                            visible: devicePanel.windows && !!(devicePanel.accessDraft & 8)
+                            model: devicePanel.windows && devicePanel.editingAccess
+                                ? [{ label: qsTr("Follow the Windows playback default"), token: "" }].concat(devicePanel.bridge.windowsPlaybackDevices || [])
+                                : []
+                            textRole: "label"
+                            valueRole: "token"
+                            currentIndex: model.findIndex(row => row.token === devicePanel.bridge.accessPlaybackOutput(devicePanel.selectedId))
+                            displayText: currentIndex < 0 ? qsTr("Choose an available Windows playback output") : currentText
+                            onActivated: devicePanel.routeDraftTouched = true
+                            Accessible.name: qsTr("Windows playback output to send to this device")
+                        }
+                        Muted {
+                            Layout.fillWidth: true
+                            visible: savedPlaybackPicker.visible
+                            text: qsTr("For calls, choose the same output in the Windows calling app. To also use the phone mic, playback must use a separate device from its VB-CABLE route.")
+                        }
+                        AccessToggle {
+                            option: devicePanel.accessOptions.find(row => row.bit === 2048)
+                            visible: option.shown !== false
+                        }
+                        NLComboBox {
+                            theme: devicePanel.app
+                            id: savedMicPicker
+                            objectName: "systemMicRoutePicker"
+                            Layout.fillWidth: true
+                            visible: devicePanel.windows && !!(devicePanel.accessDraft & 2048) && count > 0
+                            model: devicePanel.windows && devicePanel.editingAccess ? (devicePanel.bridge.systemMicOutputs || []) : []
+                            textRole: "label"
+                            valueRole: "token"
+                            currentIndex: {
+                                const selected = model.findIndex(row => row.token === devicePanel.systemMicRouteDraft)
+                                return selected < 0 && !devicePanel.systemMicRouteDraft && model.length === 1 ? 0 : selected
+                            }
+                            onActivated: index => { devicePanel.systemMicRouteDraft = model[index].token }
+                            displayText: currentIndex < 0 ? qsTr("Choose where Nearline sends the phone mic") : currentText
+                            Accessible.name: qsTr("VB-CABLE playback destination for the phone microphone")
+                        }
+                        Muted {
+                            Layout.fillWidth: true
+                            visible: devicePanel.windows && !!(devicePanel.accessDraft & 2048)
+                            text: savedMicPicker.count === 0
+                                ? qsTr("Nearline could not verify an active VB-CABLE playback device. In Windows Sound, check that CABLE Input is enabled under Output, then recheck. CABLE Output under Input is not enough.")
+                                : qsTr("Nearline sends the phone mic to CABLE Input (playback). In your calling app, choose CABLE Output as the microphone. Nearline does not change Windows defaults.")
+                        }
+                        Loader {
+                            Layout.fillWidth: true
+                            active: devicePanel.windows && devicePanel.driverSetup !== null && devicePanel.editingAccess
+                                && ((!!(devicePanel.accessDraft & 2048) && savedMicPicker.count === 0)
+                                    || (!!(devicePanel.accessDraft & 8) && savedPlaybackPicker.count <= 1))
+                            visible: active && item !== null
+                            sourceComponent: DriverSetupPanel {
+                                app: devicePanel.app
+                                backend: devicePanel.driverSetup
+                            }
+                        }
+                        Connections {
+                            target: devicePanel.driverSetup
+                            function onChanged() {
+                                if (devicePanel.editingAccess && !devicePanel.driverSetup.busy)
+                                    devicePanel.bridge.refreshSystemMicOutputs()
+                            }
+                        }
+                        Flow {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: implicitHeight
+                            visible: devicePanel.windows && !!(devicePanel.accessDraft & 2048)
+                            spacing: 5
+                        Action {
+                            objectName: "recheckSystemMicRoutes"
+                            width: Math.min(implicitWidth, parent.width)
+                            text: qsTr("Recheck VB-CABLE playback devices")
+                            onClicked: devicePanel.bridge.refreshSystemMicOutputs()
+                        }
+                        Action {
+                            width: Math.min(implicitWidth, parent.width)
+                            text: qsTr("Open Windows sound settings")
+                            onClicked: devicePanel.bridge.openSystemSoundSettings()
+                        }
+                        }
+                        AccessToggle {
+                            option: devicePanel.accessOptions.find(row => row.bit === 512)
+                            visible: option.shown !== false
+                        }
+                        NLComboBox {
+                            theme: devicePanel.app
+                            id: savedDisplayPicker
+                            Layout.fillWidth: true
+                            visible: devicePanel.pc && !!(devicePanel.accessDraft & 512) && count > 0
+                            model: devicePanel.pc && devicePanel.editingAccess ? devicePanel.bridge.availableExtendedDisplays() : []
+                            textRole: "label"
+                            valueRole: "token"
+                            currentIndex: model.findIndex(row => row.token === devicePanel.bridge.accessDisplay(devicePanel.selectedId))
+                            displayText: currentIndex < 0 ? qsTr("Choose an extended display") : currentText
+                            onActivated: devicePanel.routeDraftTouched = true
+                            Accessible.name: qsTr("Extended display to share")
+                            palette.text: devicePanel.app.ink
+                            palette.buttonText: devicePanel.app.ink
+                            palette.base: devicePanel.app.sidebar
+                            palette.button: devicePanel.app.raised
+                            palette.highlight: devicePanel.app.accent
+                            palette.highlightedText: devicePanel.app.accentInk
+                        }
+                        AccessToggle {
+                            option: devicePanel.accessOptions.find(row => row.bit === 8192)
+                            visible: option.shown !== false
+                        }
+                        Item { Layout.fillHeight: true }
+
+                        }
+                    }
+                }
+            }
+            Muted { Layout.fillWidth: true; visible: text.length > 0; text: devicePanel.accessError }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                Action { text: qsTr("Cancel"); onClicked: devicePanel.finishSettings() }
+                        Primary {
+                            objectName: "saveTrustedDeviceAccess"
+                            text: qsTr("Save permissions")
+                            onClicked: {
+                                const token = savedDisplayPicker.visible && savedDisplayPicker.currentIndex >= 0
+                                    ? savedDisplayPicker.currentValue : ""
+                                const wantsMic = devicePanel.windows && !!(devicePanel.accessDraft & 2048)
+                                if (wantsMic && (savedMicPicker.currentIndex < 0
+                                        || !devicePanel.bridge.setAccessSystemMicOutput(devicePanel.selectedId, savedMicPicker.currentValue))) {
+                                    devicePanel.accessError = savedMicPicker.count === 0
+                                        ? qsTr("Microphone access was not saved: Nearline cannot verify CABLE Input on this PC. Check the playback device or turn off microphone access to save the other permissions.")
+                                        : qsTr("Microphone access was not saved. Choose an available VB-CABLE playback device and try again.")
+                                    return
+                                }
+                                if (savedPlaybackPicker.visible && (savedPlaybackPicker.currentIndex < 0
+                                        || !devicePanel.bridge.setAccessPlaybackOutput(devicePanel.selectedId, savedPlaybackPicker.currentValue))) {
+                                    devicePanel.accessError = qsTr("Choose an available Windows playback output.")
+                                    return
+                                }
+                                if (!devicePanel.bridge.setAccessDisplay(devicePanel.selectedId, token)
+                                        || !devicePanel.bridge.setAccessPermissions(devicePanel.selectedId, devicePanel.accessDraft)) {
+                                    devicePanel.accessError = qsTr("Could not save access settings. Check the pairing and try again.")
+                                    return
+                                }
+                                devicePanel.finishSettings()
+                            }
+                        }
             }
         }
     }

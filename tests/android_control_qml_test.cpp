@@ -1,5 +1,6 @@
 #include <QEventLoop>
 #include <QGuiApplication>
+#include <QImage>
 #include <QPointingDevice>
 #include <QQmlApplicationEngine>
 #include <QQuickItem>
@@ -144,7 +145,7 @@ int main(int argc, char **argv)
     CHECK(tap(pairedTool));
     wait(220);
     CHECK(page->isVisible() && page->property("selectedId").toString() == "fixture-phone");
-    if (page->property("editingAccess").toBool()) CHECK(tap(back) && page->isVisible());
+    if (page->property("editingAccess").toBool()) CHECK(tap(item("deviceSettingsBack")) && page->isVisible());
     CHECK(!item("deviceDisconnectedBanner") && item("deviceTool_control")->isEnabled());
     CHECK(tap(back) && !page->isVisible());
     window->setProperty("deviceRows", QVariantList{QVariantMap{{"device_id", "fixture-phone"},
@@ -203,9 +204,35 @@ int main(int argc, char **argv)
     CHECK(item("systemMicRoutePicker")
           && QMetaObject::invokeMethod(item("saveTrustedDeviceAccess"), "clicked")
           && !page->property("editingAccess").toBool());
+    window->resize(1000, 850);
+    wait(80);
+    window->setProperty("clipboardEnabled", true);
+    wait(60);
+    auto *scheduleAction = item("deviceToolsSchedulesButton");
+    auto *clipboardAction = item("openLinkedClipboard");
+    CHECK(scheduleAction && clipboardAction && scheduleAction->width() < page->width() / 2
+          && clipboardAction->width() < page->width() / 2);
+    CHECK(tap(item("editTrustedDeviceAccess")) && item("deviceSettingsPage") && !item("deviceToolsGrid"));
+    auto *micToggle = item("deviceAccess_2048");
+    auto *presentationToggle = item("deviceAccess_8192");
+    auto *micPicker = item("systemMicRoutePicker");
+    CHECK(micToggle && presentationToggle && micPicker);
+    const auto indicator = [](QQuickItem *control) {
+        return qobject_cast<QQuickItem *>(control->property("indicator").value<QObject *>());
+    };
+    CHECK(indicator(micToggle) && indicator(clipboard) && indicator(micToggle)->width() == indicator(clipboard)->width());
+    CHECK(micToggle->mapToScene({0, 0}).y() < micPicker->mapToScene({0, 0}).y()
+          && micPicker->mapToScene({0, 0}).y() < presentationToggle->mapToScene({0, 0}).y());
+    const auto capture = qEnvironmentVariable("NEARLINE_SETTINGS_TEST_SCREENSHOT");
+    if (!capture.isEmpty()) CHECK(window->grabWindow().save(capture));
+    CHECK(tap(item("deviceSettingsBack")) && item("deviceToolsGrid")
+          && page->property("selectedId").toString() == "fixture-phone");
     CHECK(tap(item("deviceTool_audio")) && page->property("toolId").toString().isEmpty());
     CHECK(window->property("playbackStage").toString() == "audioListening");
     CHECK(item("deviceToolsGrid") && item("deviceTool_control")->isEnabled());
+    CHECK(tap(item("editTrustedDeviceAccess")) && item("deviceSettingsPage"));
+    CHECK(tap(item("deviceSettingsBack")) && item("deviceToolsGrid")
+          && window->property("playbackStage").toString() == "audioListening");
     window->setProperty("microphoneStage", "systemMicReceiving");
     wait(60);
     CHECK(tap(item("deviceTool_view")) && window->property("stage").toString() == "connecting");

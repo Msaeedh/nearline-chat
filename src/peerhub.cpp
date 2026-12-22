@@ -734,18 +734,49 @@ void PeerHub::finishStreamedFile(const QString &peerId, const QString &transferI
 
 void PeerHub::setLinkedProfileMembers(const QVariantList &devices) {
     QHash<QString, QByteArray> members;
-    if (pairingDeviceType() == QStringLiteral("desktop")) {
-        for (const auto &entry : devices) {
-            if (members.size() >= kMaxProfileMembers) break;
-            const auto row = entry.toMap();
-            const auto id = row.value("device_id").toString();
-            const auto pin = row.value("fingerprint").toByteArray();
-            if (row.value("device_type") == QStringLiteral("phone") && isId(id)
-                    && id != id_ && pin.size() == 32)
-                members.insert(id, pin);
+    bool addedHistory = false;
+    QSet<QString> linkedChats;
+    for (const auto &entry : devices) {
+        const auto row = entry.toMap();
+        const auto id = row.value("device_id").toString();
+        const auto pin = row.value("fingerprint").toByteArray();
+        if (!isId(id) || id == id_ || pin.size() != 32) continue;
+        linkedChats.insert(id);
+        // A locally saved pairing identifies a durable conversation, not a
+        // live transport route. Restore its local history even when discovery
+        // has not yet seen the device (including after a restart).
+        if (!peers_.contains(id) && peers_.size() < kMaxPeers) {
+            Peer peer;
+            peer.name = cleanName(row.value("device_name").toString());
+            peer.messages = history_.load(id);
+            peer.discardedIncoming = history_.discardedIncoming(id);
+            peer.retainedChat = !peer.discardedIncoming.isEmpty();
+            peer.deviceType = row.value("device_type").toString() == QStringLiteral("phone")
+                ? QStringLiteral("mobile") : QStringLiteral("desktop");
+            const auto stored = history_.loadContactMetadata(id);
+            peer.lastSeenWallMs = qMax<qint64>(0, stored.value("lastSeen").toLongLong());
+            if (nearbyPinnedCertificate(id) == pin) {
+                peer.appVersion = DeviceVersion::validated(QJsonValue::fromVariant(stored.value("version")));
+                peer.cachedAvatar = SharedAvatar::decode(stored.value("photo").toString());
+                peer.cachedAvatarHash = photoDigest(peer.cachedAvatar);
+            }
+            peers_.insert(id, std::move(peer));
+            addedHistory = true;
+        }
+        if (pairingDeviceType() == QStringLiteral("desktop") && members.size() < kMaxProfileMembers
+                && row.value("device_type") == QStringLiteral("phone")
+                && !row.value("device_disabled").toBool())
+            members.insert(id, pin);
+    }
+    for (auto it = peers_.begin(); it != peers_.end(); ++it) {
+        const bool linked = linkedChats.contains(it.key());
+        if (it->linkedChat != linked) {
+            it->linkedChat = linked;
+            addedHistory = true;
         }
     }
     linkedProfileMembers_ = std::move(members);
+    if (addedHistory) emit peersChanged();
 }
 
 void PeerHub::appendLinkedProfileMetadata(QJsonObject &metadata) const {
@@ -1086,7 +1117,7 @@ bool PeerHub::observePeer(const QJsonObject &json, const QHostAddress &sender,
                 const bool outbox = std::any_of(it->messages.cbegin(), it->messages.cend(), [](const QVariant &entry) {
                     return entry.toMap().value("_nearbyQueued").toBool();
                 });
-                if (!it->online && !outbox && it.key() != selected_
+                if (!it->online && !it->linkedChat && !outbox && it.key() != selected_
                     && (oldest == peers_.end() || it->seen < oldest->seen)) oldest = it;
             }
             if (oldest == peers_.end()) return false;

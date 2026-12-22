@@ -12,6 +12,7 @@ Window {
     property int swipeCount: 0
     property int navigation: -1
     property bool enabledInput: true
+    property alias clipboardEnabled: recorder.clipboardEnabled
     property alias stage: recorder.state
     property alias playbackStage: recorder.playbackState
     property alias microphoneStage: recorder.microphoneState

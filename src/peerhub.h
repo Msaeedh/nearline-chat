@@ -219,7 +219,8 @@ private:
 
         // A live Nearby device is discoverable independently of local chat
         // history. An offline device is listed only if it has a conversation.
-        bool listed() const { return online || retainedChat || !messages.isEmpty(); }
+        bool linkedChat = false;
+        bool listed() const { return online || linkedChat || retainedChat || !messages.isEmpty(); }
     };
     QString pairingDeviceType() const;
     QJsonObject discoveryAnnouncement() const;

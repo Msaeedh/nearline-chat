@@ -549,7 +549,7 @@ int main(int argc, char **argv) {
     if (!(capture || smoke)) privateTaskReminders.start(5000);
     LocalPairing localPairing;
     localPairing.useNearby(&mesh);
-    const auto refreshLinkedMembers = [&] { mesh.setLinkedProfileMembers(localPairing.devices()); };
+    const auto refreshLinkedMembers = [&] { mesh.setLinkedProfileMembers(localPairing.knownDevices()); };
     QObject::connect(&localPairing, &LocalPairing::changed, &mesh, refreshLinkedMembers);
     refreshLinkedMembers();
     LocalTaskSync nearbyTasks(&privateTaskStore, &localPairing);
@@ -793,8 +793,21 @@ int main(int argc, char **argv) {
         // Explicit Quit also removes this copy's opt-in relaunch hooks.
         // Ordinary Close keeps the original tray/reminder behavior.
         if (notices.windowsStartAtSignIn()) notices.setWindowsStartAtSignIn(false);
+        const bool startupRemoved = !notices.windowsStartAtSignIn();
 #endif
-        windowsTaskReminders.stopForQuit([&app] { app.exit(0); });
+        windowsTaskReminders.stopForQuit([&app
+#ifdef Q_OS_WIN
+            , startupRemoved
+#endif
+        ](bool removed) {
+#ifdef Q_OS_WIN
+            if (!removed || !startupRemoved) QMessageBox::warning(nullptr, QObject::tr("Nearline"),
+                QObject::tr("Nearline stopped its activity, but Windows did not confirm removal of this copy’s background startup, reminder task or shortcut. Reopen this copy and retry Quit before deleting its folder."));
+#else
+            Q_UNUSED(removed)
+#endif
+            app.exit(0);
+        });
     };
     QObject::connect(&quitNearlineAction, &QAction::triggered, &app, quitNearline);
     const auto executeSchedule = [&](const QString &action) -> QString {
