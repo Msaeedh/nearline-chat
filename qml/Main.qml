@@ -2410,6 +2410,7 @@ ApplicationWindow {
                                         required property var messageRowData
                                         readonly property var modelData: messageRowData
                                         readonly property bool outbound: !!modelData.outgoing
+                                        readonly property bool pinned: !!modelData.pinnedLocal
                                         readonly property bool media: modelData.kind === "voice" || modelData.kind === "file"
                                         readonly property bool voice: modelData.kind === "voice"
                                         readonly property bool streamed: !!modelData.streamed
@@ -2454,7 +2455,7 @@ ApplicationWindow {
                                             x: messageRow.outbound !== win.rtl ? parent.width - width - 4 : 0
                                             width: messageRow.media ? Math.min(parent.width * 0.86, 360) :
                                                    Math.min(parent.width * 0.79, 560, Math.max(66, messageLabel.implicitWidth + 22,
-                                                       messageMeta.implicitWidth, textReactions.reactionRows.length ? 90 : 0))
+                                                       messageFooter.implicitWidth, textReactions.reactionRows.length ? 90 : 0))
                                             spacing: 1
 
                                             Rectangle {
@@ -2463,7 +2464,7 @@ ApplicationWindow {
                                                 implicitHeight: textBubble.implicitHeight + 12
                                                 radius: 12
                                                 color: messageRow.outbound ? win.tone : win.raised
-                                                border.color: win.divider
+                                                border.color: messageRow.pinned ? win.accent : win.divider
                                                 ColumnLayout {
                                                     id: textBubble
                                                     anchors.fill: parent
@@ -2507,7 +2508,7 @@ ApplicationWindow {
                                                 implicitHeight: mediaDetails.implicitHeight + 14
                                                 radius: 12
                                                 color: messageRow.outbound ? win.tone : win.raised
-                                                border.color: win.divider
+                                                border.color: messageRow.pinned ? win.accent : win.divider
                                                 ColumnLayout {
                                                     id: mediaDetails
                                                     anchors.fill: parent
@@ -2604,13 +2605,30 @@ ApplicationWindow {
                                                     }
                                                 }
                                             }
-                                            SmallText {
-                                                id: messageMeta
+                                            RowLayout {
+                                                id: messageFooter
                                                 Layout.fillWidth: true
-                                                horizontalAlignment: messageRow.outbound ? Text.AlignRight : Text.AlignLeft
-                                                visible: text.length > 0
-                                                text: [preferences.showMessageTime ? messageRow.modelData.time || "" : "", messageRow.outbound && !messageRow.streamUnfinished ? win.formattedDelivery(messageRow.modelData, false) : ""].filter(Boolean).join("  ·  ")
-                                                color: messageRow.modelData.delivery === "failed" ? (win.dark ? "#ffac98" : "#973627") : win.hint
+                                                visible: messageRow.pinned || messageMeta.text.length > 0
+                                                spacing: 4
+                                                ConversationPin {
+                                                    visible: messageRow.pinned
+                                                    ink: win.accent
+                                                    Layout.preferredWidth: 14
+                                                    Layout.preferredHeight: 14
+                                                }
+                                                SmallText {
+                                                    visible: messageRow.pinned
+                                                    text: qsTr("Pinned")
+                                                    color: win.accent
+                                                }
+                                                SmallText {
+                                                    id: messageMeta
+                                                    Layout.fillWidth: true
+                                                    horizontalAlignment: messageRow.outbound ? Text.AlignRight : Text.AlignLeft
+                                                    visible: text.length > 0
+                                                    text: [preferences.showMessageTime ? messageRow.modelData.time || "" : "", messageRow.outbound && !messageRow.streamUnfinished ? win.formattedDelivery(messageRow.modelData, false) : ""].filter(Boolean).join("  ·  ")
+                                                    color: messageRow.modelData.delivery === "failed" ? (win.dark ? "#ffac98" : "#973627") : win.hint
+                                                }
                                             }
                                         }
                                         MessageMenuTrigger {

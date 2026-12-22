@@ -96,6 +96,18 @@ int main(int argc, char **argv) {
         return scroll->property("displayedRows").toList()[18].toMap().value("delivery").toString() == "seen";
     }));
     CHECK(visibleDelegate > 0 && visibleDelegate == delegateSerial() && anchored("a18", -12));
+    // Pin metadata updates in place, without jumping or recreating the visible row.
+    for (const bool pinned : {true, false}) {
+        updated = first.at(18).toMap();
+        updated.insert("pinnedLocal", pinned);
+        first[18] = updated;
+        window->setProperty("rows", first);
+        CHECK(await([&] {
+            const auto row = scroll->property("displayedRows").toList()[18].toMap();
+            return row.contains("pinnedLocal") && row.value("pinnedLocal").toBool() == pinned;
+        }));
+        CHECK(visibleDelegate == delegateSerial() && anchored("a18", -12));
+    }
     first << QVariantMap{{"messageId", "new-not-at-bottom"}, {"height", 76}};
     window->setProperty("rows", first);
     CHECK(await([&] { return count() == 50 && anchored("a18", -12); }));

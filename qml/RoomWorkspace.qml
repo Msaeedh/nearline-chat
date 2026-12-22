@@ -842,6 +842,7 @@ Item {
                     id: message
                     required property var messageRowData
                     readonly property var modelData: messageRowData
+                    readonly property bool pinned: !!modelData.pinnedLocal || view.sharedPin(modelData)
                     width: ListView.view.width
                     height: bubble.implicitHeight + roomDivider.height
                     UnreadDivider {
@@ -862,7 +863,7 @@ Item {
                         radius: 12
                         color: message.modelData.outgoing ? view.app.tone : view.app.raised
                         border.width: 1
-                        border.color: view.app.divider
+                        border.color: message.pinned ? view.app.accent : view.app.divider
                         Rectangle {
                             anchors.fill: parent
                             visible: roomHistoryScroll.highlightedMessageId === message.modelData.messageId
@@ -882,6 +883,21 @@ Item {
                             anchors.rightMargin: 8
                             anchors.topMargin: 6
                             spacing: 2
+                            RowLayout {
+                                visible: message.pinned
+                                Layout.fillWidth: true
+                                spacing: 4
+                                ConversationPin {
+                                    ink: view.app.accent
+                                    Layout.preferredWidth: 14
+                                    Layout.preferredHeight: 14
+                                }
+                                Quiet {
+                                    Layout.fillWidth: true
+                                    text: qsTr("Pinned")
+                                    color: view.app.accent
+                                }
+                            }
                             Quiet {
                                 text: (message.modelData.outgoing ? qsTr("You") : (message.modelData.senderName || qsTr("Room member")))
                                     + ((view.prefs.showMessageTime !== false && message.modelData.time) ? "  ·  " + message.modelData.time : "")
