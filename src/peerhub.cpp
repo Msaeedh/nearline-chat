@@ -40,7 +40,11 @@ constexpr int kMaxActiveAttachments = 1;
 constexpr int kAttachmentTimeoutMs = 120000;
 constexpr qsizetype kMaxAttachmentHistory = NearlineAttachment::maxEncoded; // QString actually uses two bytes per code unit
 
-constexpr int kMaxTextBytes = 3072;
+constexpr int kLegacyTextBytes = 3072;
+constexpr int kMaxTextBytes = 256 * 1024;
+// JSON escaping can double the byte length of plain text. Control/proof and
+// acknowledgement frame limits remain small independently of message size.
+constexpr qsizetype kMaxChatTextFrame = 2 * kMaxTextBytes + kMaxTextFrame;
 constexpr int kMaxName = 40;
 constexpr int kMaxPeers = 48;
 constexpr int kMaxProfileMembers = 48;
@@ -219,6 +223,7 @@ PeerHub::PeerHub(DiscoveryOptions options, QObject *parent)
             const auto stored = history_.loadContactMetadata(it.key());
             peer.lastSeenWallMs = qMax<qint64>(0, stored.value("lastSeen").toLongLong());
             peer.appVersion = DeviceVersion::validated(QJsonValue::fromVariant(stored.value("version")));
+            peer.maxChatTextBytes = qBound(kLegacyTextBytes, stored.value("maxChatTextBytes", kLegacyTextBytes).toInt(), kMaxTextBytes);
             peer.deviceType = validDeviceType(QJsonValue::fromVariant(stored.value("type")));
             peer.cachedAvatar = SharedAvatar::decode(stored.value("photo").toString());
             peer.cachedAvatarHash = photoDigest(peer.cachedAvatar);
@@ -757,6 +762,7 @@ void PeerHub::setLinkedProfileMembers(const QVariantList &devices) {
             peer.lastSeenWallMs = qMax<qint64>(0, stored.value("lastSeen").toLongLong());
             if (nearbyPinnedCertificate(id) == pin) {
                 peer.appVersion = DeviceVersion::validated(QJsonValue::fromVariant(stored.value("version")));
+                peer.maxChatTextBytes = qBound(kLegacyTextBytes, stored.value("maxChatTextBytes", kLegacyTextBytes).toInt(), kMaxTextBytes);
                 peer.cachedAvatar = SharedAvatar::decode(stored.value("photo").toString());
                 peer.cachedAvatarHash = photoDigest(peer.cachedAvatar);
             }
@@ -984,6 +990,14 @@ void PeerHub::selectPeer(const QString &id) {
     emit attachmentUploadChanged();
     emit messagesChanged();
     emit statusTextChanged();
+}
+
+int PeerHub::advertisedTextLimit() const {
+    // Loopback fixture only: model a legacy recipient without broadening
+    // normal behavior or changing its trusted identity.
+    if (!options_.savePreferences && !options_.loopbackTargets.isEmpty() && options_.loopbackLegacyTextLimit)
+        return kLegacyTextBytes;
+    return kMaxTextBytes;
 }
 
 QString PeerHub::pairingDeviceType() const {
@@ -1296,6 +1310,7 @@ void PeerHub::probePeer(const QString &peerId, const QHostAddress &address, quin
     request["type"] = "nearby-probe";
     request["taskSyncPort"] = nearbyTaskPort_;
     request["appVersion"] = QCoreApplication::applicationVersion();
+    request["maxChatTextBytes"] = advertisedTextLimit();
     request["to"] = peerId;
     request["messageId"] = challenge;
     request["targetToken"] = token;
@@ -1601,7 +1616,7 @@ bool PeerHub::mutateOutgoing(const QString &id, const QString &text, bool delete
     const auto peerId = selected_;
     const auto peer = peers_.constFind(peerId);
     if (!active_ || peer == peers_.cend() || !peer->messageMutation || !isId(id)
-        || (!deleted && !validText(text))) return false;
+        || (!deleted && (!validText(text) || text.toUtf8().size() > peer->maxChatTextBytes))) return false;
     for (qsizetype i = 0; i < peer->messages.size(); ++i) {
         const auto before = peer->messages.at(i);
         auto row = before.toMap();
@@ -1800,7 +1815,8 @@ void PeerHub::savePeerMetadata(const QString &id, Peer &peer, bool force) {
         || nearbyPinnedCertificate(id).isEmpty() || !peer.lastSeenWallMs) return;
     if (!force && peer.metadataSavedAt >= 0 && clock_.elapsed() - peer.metadataSavedAt < 30'000) return;
     history_.saveContactMetadata(id, QVariantMap{{"lastSeen", peer.lastSeenWallMs},
-        {"type", peer.deviceType}, {"version", peer.appVersion}, {"photo", QString::fromLatin1(peer.cachedAvatar.toBase64())}});
+        {"type", peer.deviceType}, {"version", peer.appVersion}, {"maxChatTextBytes", peer.maxChatTextBytes},
+        {"photo", QString::fromLatin1(peer.cachedAvatar.toBase64())}});
     peer.metadataSavedAt = clock_.elapsed();
 }
 
@@ -1811,6 +1827,8 @@ bool PeerHub::observeAuthenticatedMetadata(const QString &id, Peer &peer, const 
     if (!metadata.isEmpty()) {
         const auto version = DeviceVersion::validated(metadata.value("appVersion"));
         if (peer.appVersion != version) { peer.appVersion = version; changed = true; }
+        const int maxText = qBound(kLegacyTextBytes, metadata.value("maxChatTextBytes").toInt(kLegacyTextBytes), kMaxTextBytes);
+        if (peer.maxChatTextBytes != maxText) { peer.maxChatTextBytes = maxText; changed = true; }
     }
     if (metadata.contains("nearbyPairing") || metadata.contains("appVersion")) {
         const auto verifiedName = normalizedDisplayName(metadata.value("name").toString());
@@ -2207,6 +2225,7 @@ void PeerHub::receiveConnections() {
                         {"from", id_}, {"to", claimedId}, {"messageId", messageId}, {"probeToken", probeToken_},
                         {"avatarVersion", QString::fromLatin1(sharedAvatarHash_)},
                         {"appVersion", QCoreApplication::applicationVersion()}, {"taskSyncPort", nearbyTaskPort_},
+                        {"maxChatTextBytes", advertisedTextLimit()},
                         {"nearbyPairing", true}, {"name", displayName_}, {"deviceType", pairingDeviceType()},
                         {"ds", deviceSessionReady_}};
                     appendLinkedProfileMetadata(proof);
@@ -2367,12 +2386,20 @@ bool PeerHub::sendTextTo(const QString &recipient, const QString &message, const
     if (!replyTo.isEmpty() && !isId(replyTo)) return false;
     const auto text = message.trimmed();
     if (!validText(text)) {
-        setNotice(tr("Enter a non-empty plain-text message under 3 KB."));
+        setNotice(tr("Enter plain text up to 256 KiB. For larger content, attach a text file. Your draft is unchanged."));
         return false;
     }
     const auto peerId = recipient;
     if (!active_ || peerId.isEmpty() || !peers_.contains(peerId)) {
         setNotice(tr("Select a Nearby chat to send a message."));
+        return false;
+    }
+    const auto peer = peers_.constFind(peerId);
+    // Without a fresh authenticated route, we don't know the receiver's
+    // current version. Save a long message offline and negotiate when it
+    // reconnects; only reject a confirmed incompatible online recipient.
+    if (routeReady(*peer) && text.toUtf8().size() > peer->maxChatTextBytes) {
+        setNotice(tr("The recipient needs a newer Nearline version for this message. Update both devices or attach the text as a file. Your draft is unchanged."));
         return false;
     }
     QVariantMap payload{{"kind", "text"}, {"text", text}, {"_nearbyQueued", true}, {"canCancel", true}};
@@ -2509,6 +2536,18 @@ void PeerHub::flushQueuedText() {
                 || row.value("kind") != QStringLiteral("text")) continue;
             const auto text = row.value("text").toString();
             const auto id = row.value("messageId").toString();
+            // A formerly compatible receiver may downgrade while a message
+            // is queued. Retain the unsent text and Cancel action, do not
+            // repeatedly start a doomed transmission or block smaller rows.
+            const auto textBytes = text.toUtf8().size();
+            // Don't reorder a long queued message before capability proof
+            // has finished. A confirmed legacy receiver may still receive
+            // later short messages while the long one remains cancellable.
+            if (textBytes > kLegacyTextBytes && !routeReady(*peer)) break;
+            if (textBytes > peer->maxChatTextBytes) {
+                if (peerId == selected_) setNotice(tr("A queued long message needs an updated recipient app. Update the recipient or cancel the queued message."));
+                continue;
+            }
             if (validText(text) && isId(id)) {
                 QVariantMap payload{{"kind", "text"}, {"text", text}};
                 if (isId(row.value("replyTo").toString())) payload["replyTo"] = row.value("replyTo");
@@ -2525,6 +2564,7 @@ void PeerHub::flushQueuedText() {
                 const auto id = row.value("messageId").toString();
                 if (!row.value("outgoing").toBool() || !isId(operation) || !isId(id)) continue;
                 const bool deleted = row.value("messageDeleted").toBool();
+                if (!deleted && row.value("text").toString().toUtf8().size() > peer->maxChatTextBytes) continue;
                 started = transmit(peerId, operation, {{"kind", "interaction"}, {"targetId", id},
                     {"targetOwner", id_}, {"event", deleted ? "delete" : "edit"},
                     {"text", deleted ? QVariant(QString()) : row.value("text")},
@@ -2565,7 +2605,9 @@ bool PeerHub::transmit(const QString &peerId, const QString &messageId, const QV
     if (!expectedToken.isEmpty()) envelope["targetToken"] = expectedToken;
     envelope["messageId"] = messageId;
     const auto bytes = frame(envelope);
-    if (bytes.size() > (attachment ? kMaxFrame : kMaxTextFrame) + 1) return false;
+    if (bytes.size() > (attachment ? kMaxFrame : kMaxChatTextFrame) + 1) return false;
+    if (!attachment && payload.value("text").toString().toUtf8().size() > kLegacyTextBytes
+            && (!routeReady(*peer) || payload.value("text").toString().toUtf8().size() > peer->maxChatTextBytes)) return false;
     auto address = peer->address;
     auto port = peer->port;
     if (!attachment && (peer->probeToken.isEmpty() || !routeReady(*peer))) {

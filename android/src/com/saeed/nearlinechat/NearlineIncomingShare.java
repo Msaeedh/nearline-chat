@@ -122,9 +122,9 @@ public final class NearlineIncomingShare {
                         CharSequence value = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
                         if (value == null && clip != null && clip.getItemCount() == 1)
                             value = clip.getItemAt(0).getText();
-                        if (value == null || value.length() > 2000) throw new IllegalArgumentException();
+                        if (value == null || value.length() > 256 * 1024) throw new IllegalArgumentException();
                         final String plain = value.toString().trim();
-                        if (plain.isEmpty() || plain.getBytes(StandardCharsets.UTF_8).length > 3072)
+                        if (plain.isEmpty() || plain.getBytes(StandardCharsets.UTF_8).length > 256 * 1024)
                             throw new IllegalArgumentException();
                         publishLater("{\"text\":" + JSONObject.quote(plain) + "}");
                         return;

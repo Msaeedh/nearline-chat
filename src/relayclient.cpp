@@ -410,7 +410,11 @@ bool RelayClient::sendRoomText(const QString &message) { return sendRoomReply(me
 bool RelayClient::sendRoomReply(const QString &message, const QString &replyTo) {
     if (!replyTo.isEmpty() && !isId(replyTo)) return false;
     const auto text = message.trimmed();
-    if (!roomChatSupported_ || state_ != QStringLiteral("online") || !validText(text)) return false;
+    if (!roomChatSupported_ || state_ != QStringLiteral("online")) return false;
+    if (!validText(text)) {
+        applyState(state_, tr("This Room supports plain-text messages up to 2,000 characters and 3 KiB. Your full draft is unchanged."));
+        return false;
+    }
     QJsonObject row{{"kind", "room-text"}, {"text", text}, {"id", newId()}, {"to", "@room"}};
     if (!replyTo.isEmpty()) row["replyTo"] = replyTo;
     outbox_.push_back(row);
@@ -528,7 +532,9 @@ bool RelayClient::enqueue(QJsonObject message, const QString &recipient) {
         return false;
     }
     if (!validContent(message)) {
-        applyState(state_, tr("Choose a supported message, a file up to 50 MB, or a voice note up to 5 MiB."));
+        applyState(state_, text
+            ? tr("This Room supports plain-text messages up to 2,000 characters and 3 KiB. Your full draft is unchanged.")
+            : tr("Choose a supported message, a file up to 50 MB, or a voice note up to 5 MiB."));
         return false;
     }
     const auto data = message.value("data").toString();

@@ -12,6 +12,7 @@
 #include <QThread>
 #include <QEventLoop>
 #include <QTimer>
+#include <QUuid>
 #include <iostream>
 
 namespace {
@@ -374,7 +375,28 @@ int main(int argc, char **argv) {
     CHECK(!bFiles.download(alice, cachedBig, true));
     CHECK(bFiles.remoteShares().size() == 1 && aFiles.shares().size() == 1);
     aFilesOwner.reset();
+    // Simulate process termination after the durable start marker but before a
+    // finish/ACK. The reopened UI must not claim delivery or resume blindly.
+    const auto interruptedId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    {
+        QSettings cfg;
+        auto rows = cfg.value("localFiles/transferHistory").toList();
+        rows.prepend(QVariantMap{{"id", interruptedId}, {"peer", bob}, {"name", "interrupted.bin"},
+            {"size", 101}, {"status", "Previous session"}, {"active", false}, {"outcome", "interrupted"}});
+        cfg.setValue("localFiles/transferHistory", rows);
+        cfg.sync();
+    }
     LocalTransfers reopened(&a, root.filePath("alice"), true);
     CHECK(reopened.shares().size() == 1 && reopened.shares().first().toMap().value("name").toString() == "big.bin");
+    bool completed = false, incomplete = false, interrupted = false;
+    for (const auto &entry : reopened.tasks()) {
+        const auto row = entry.toMap();
+        CHECK(!row.value("active").toBool() && !row.contains("path") && !row.contains("localCopy"));
+        if (row.value("id").toString() == uploadId) completed = row.value("outcome") == "completed";
+        if (row.value("id").toString() == canceledId) incomplete = row.value("outcome") == "incomplete";
+        if (row.value("id").toString() == interruptedId)
+            interrupted = row.value("outcome") == "interrupted" && !row.value("retryable").toBool();
+    }
+    CHECK(completed && incomplete && interrupted);
     return 0;
 }

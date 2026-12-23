@@ -40,6 +40,7 @@ constexpr qint64 bufferSize = 1024 * 1024;
 constexpr int transferTimeout = 30'000;
 constexpr int pausedTimeout = 15 * 60 * 1000;
 constexpr int maxTransfers = 12;
+constexpr int maxTransferHistory = 250;
 constexpr int flowSlots = 4;
 constexpr qint64 headerLimit = 64 * 1024;
 constexpr auto protocol = "nearline-files/1";
@@ -156,7 +157,7 @@ struct LocalTransfers::Job {
     QElapsedTimer sample, ui;
     int pauseSequence = 0, remotePauseSequence = 0;
     bool pausable = false, localPaused = false, remotePaused = false, pausePending = false;
-    bool reportedBytes = false;
+    bool reportedBytes = false, journaled = false;
     bool paused() const { return localPaused || remotePaused; }
     qint64 transferred() const {
         return stage == Send ? qMax<qint64>(0, moved - pendingWireBytes(socket)) : moved;
@@ -185,6 +186,17 @@ LocalTransfers::LocalTransfers(PeerHub *hub, const QString &path, bool persist, 
         for (const auto &row : saved) {
             if (shares_.size() == 48) break;
             if (isId(row.toMap().value("id").toString())) shares_.append(row);
+        }
+        for (const auto &entry : cfg.value("localFiles/transferHistory").toList()) {
+            if (recent_.size() >= maxTransferHistory) break;
+            auto row = entry.toMap();
+            if (!isId(row.value("id").toString()) || !isId(row.value("peer").toString())
+                || row.value("name").toString().isEmpty()) continue;
+            const auto outcome = row.value("outcome").toString();
+            if (outcome != "completed" && outcome != "incomplete" && outcome != "interrupted") continue;
+            row["active"] = false;
+            if (outcome == "interrupted") row["status"] = tr("Interrupted before confirmation");
+            recent_.append(row);
         }
         const auto known = cfg.value("localFiles/downloads").toList();
         for (const auto &row : known) {
@@ -787,7 +799,15 @@ QVariantList LocalTransfers::tasks() const {
                 && !job->pausePending && (!job->remotePaused || job->localPaused)},
             {"eta", eta}});
     }
-    for (const auto &entry : recent_) list.append(entry);
+    for (const auto &entry : recent_) {
+        auto row = entry.toMap();
+        const auto id = row.value("id").toString(), peer = row.value("peer").toString();
+        if (lookup(id)) continue;
+        row["retryable"] = row.value("incomingDirect").toBool()
+            && row.value("outcome") != "completed" && !hub_->failedStreamedFile(peer, id, false).isEmpty()
+            && !hub_->didReceiveStreamedFile(peer, id);
+        list.append(row);
+    }
     return list;
 }
 LocalTransfers::Job *LocalTransfers::lookup(const QString &id) const {
@@ -862,6 +882,7 @@ bool LocalTransfers::start(const QString &peer, const QString &operation, const 
         finish(job, withCode(DiagnosticCode::TransferUpdateFailed, tr("Could not update this transfer.")), true);
         return false;
     }
+    rememberTransfer(job, QStringLiteral("interrupted"), tr("Interrupted before confirmation"));
     notify(status);
     connection->connectToHostEncrypted(endpoint.first.toString(), endpoint.second);
     return true;
@@ -981,7 +1002,31 @@ void LocalTransfers::updatePause(Job *job) {
     }
     reportProgress(job, true);
 }
+// Only record start/finish transitions, not every progress update. The durable
+// start marker is shown as interrupted if the process dies before completion.
+void LocalTransfers::rememberTransfer(Job *job, const QString &state, const QString &status) {
+    if (!isId(job->id) || !isId(job->peer) || job->name.isEmpty()
+        || (job->operation != "offer" && job->operation != "get" && job->operation != "retry")) return;
+    if (state == "interrupted" && job->journaled) return;
+    job->journaled = true;
+    for (qsizetype i = recent_.size(); i > 0; --i) {
+        const auto row = recent_.at(i - 1).toMap();
+        if (row.value("id") == job->id && row.value("peer") == job->peer) recent_.removeAt(i - 1);
+    }
+    const bool incomingDirect = (job->operation == "offer" && !job->client)
+        || (job->operation == "retry" && job->client);
+    recent_.prepend(QVariantMap{{"id", job->id}, {"peer", job->peer}, {"name", cleanName(job->name)},
+        {"size", job->size}, {"status", status}, {"active", false}, {"outcome", state},
+        {"incomingDirect", incomingDirect}, {"timeMs", QDateTime::currentMSecsSinceEpoch()}});
+    while (recent_.size() > maxTransferHistory) recent_.removeLast();
+    if (persist_) {
+        QSettings cfg;
+        cfg.setValue("localFiles/transferHistory", recent_);
+        cfg.sync();
+    }
+}
 void LocalTransfers::reportProgress(Job *job, bool force) {
+    rememberTransfer(job, QStringLiteral("interrupted"), tr("Interrupted before confirmation"));
     const bool hasBytes = job->transferred() > 0;
     if (force || (hasBytes && !job->reportedBytes) || !job->ui.isValid() || job->ui.elapsed() >= 250) {
         job->reportedBytes = hasBytes;
@@ -1018,11 +1063,8 @@ void LocalTransfers::finish(Job *job, const QString &status, bool abort, bool de
     if (job->client && job->peer == remotePeer_ &&
         (job->operation == "get" || (job->operation == "list" && job->generation == remoteGeneration_)))
         remoteMessage_ = status;
-    if (!job->name.isEmpty() && !job->id.isEmpty()) {
-        if (recent_.size() == 16) recent_.removeLast();
-        recent_.prepend(QVariantMap{{"id", job->id}, {"name", job->name}, {"size", job->size},
-                                  {"status", status}, {"active", false}});
-    }
+    if (!status.isEmpty())
+        rememberTransfer(job, delivered ? QStringLiteral("completed") : QStringLiteral("incomplete"), status);
     job->timer->stop();
     if (auto *control = job->controlSocket) {
         control->disconnect(this);
@@ -1280,6 +1322,7 @@ void LocalTransfers::advance(Job *job) {
             }
             job->stage = Job::WaitApproval;
             hub_->beginStreamedFile(job->peer, job->id, job->name, false, false, job->size);
+            rememberTransfer(job, QStringLiteral("interrupted"), tr("Interrupted before confirmation"));
             if (job->size > approvalLimit) {
                 job->timer->start(115000);
                 emit changed();

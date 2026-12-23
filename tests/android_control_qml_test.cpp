@@ -82,8 +82,14 @@ int main(int argc, char **argv)
     auto *phoneTab = item("linkedDeviceTab_fixture-phone");
     CHECK(item("deviceConnectionsTabs") && pcTab && phoneTab);
     CHECK(tap(phoneTab) && page->property("selectedId").toString() == "fixture-phone");
-    CHECK(item("deviceDisconnectedBanner") && tap(pcTab)
-          && page->property("selectedId").toString() == "fixture-pc");
+    CHECK(item("deviceDisconnectedBanner"));
+    CHECK(tap(item("connectionHealthToggle")) && page->property("healthExpanded").toBool());
+    QVariant report;
+    CHECK(QMetaObject::invokeMethod(page, "healthReport", Q_RETURN_ARG(QVariant, report)));
+    CHECK(report.toString().contains("Route: unavailable") && !report.toString().contains("Studio")
+          && !report.toString().contains("fixture-phone"));
+    CHECK(tap(item("connectionHealthToggle")) && !page->property("healthExpanded").toBool());
+    CHECK(tap(pcTab) && page->property("selectedId").toString() == "fixture-pc");
     window->resize(320, 570);
     wait(80);
     auto *viewTool = item("deviceTool_view");

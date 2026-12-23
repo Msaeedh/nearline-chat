@@ -51,6 +51,8 @@ This catalog is incremental; an error without a code may still occur. Success, o
 
 ## Linked devices
 
+In 1.7.4 the four Windows storage-access codes moved to NL-1364–1367; older releases also used NL-1341–1344 for these storage errors. The device-session protocol and permission codes are unchanged. See [session diagnostics](device-session-diagnostics.md).
+
 | Code | Meaning |
 | --- | --- |
 | NL-1301 | To accept phone lock requests, first enable Android lock permission locally. |
@@ -75,10 +77,10 @@ This catalog is incremental; an error without a code may still occur. Success, o
 | NL-1338 | Android storage permission was not granted before the request ended. |
 | NL-1339 | The opted-in device could not open or share local storage. |
 | NL-1340 | The linked device could not complete the requested file or folder operation. |
-| NL-1341 | The selected Windows drive was removed, is not ready, or is no longer eligible. |
-| NL-1342 | Windows denied access to the selected drive or directory. |
-| NL-1343 | Nearline could not verify the Windows mount as the selected local volume. |
-| NL-1344 | Windows could not enumerate the selected directory. |
+| NL-1364 | The selected Windows drive was removed, is not ready, or is no longer eligible. |
+| NL-1365 | Windows denied access to the selected drive or directory. |
+| NL-1366 | Nearline could not verify the Windows mount as the selected local volume. |
+| NL-1367 | Windows could not enumerate the selected directory. |
 | NL-1345 | The source file could not be opened or read. |
 | NL-1346 | The file size was missing or invalid. |
 | NL-1347 | The download could not be written locally; check free space and folder access. |

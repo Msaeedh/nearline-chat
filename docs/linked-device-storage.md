@@ -12,10 +12,10 @@ Pair both devices in Nearline and keep them on the same local network. In **Devi
 
 Try opening the same drive on the sharing PC in File Explorer while signed in as the same user. Do not run Nearline as administrator. If the drive was disconnected or changed, reconnect it and refresh the volume list.
 
-- **NL-1341:** The drive is no longer available. Reconnect or unlock the drive on the PC, then refresh.
-- **NL-1342:** Windows denied access. Check what File Explorer permits for the signed-in user.
-- **NL-1343:** Nearline could not verify the selected local mount. Use an eligible local drive, not a mapped share or redirection.
-- **NL-1344:** Windows could not list that folder. Try opening the same location on the PC; if it works there, include the code and the drive’s filesystem when reporting the issue.
+- **NL-1364:** The drive is no longer available. Reconnect or unlock the drive on the PC, then refresh.
+- **NL-1365:** Windows denied access. Check what File Explorer permits for the signed-in user.
+- **NL-1366:** Nearline could not verify the selected local mount. Use an eligible local drive, not a mapped share or redirection.
+- **NL-1367:** Windows could not list that folder. Try opening the same location on the PC; if it works there, include the code and the drive’s filesystem when reporting the issue.
 
 [Explorer / This PC integration design (not shipped)](windows-explorer-storage-design.md)
 

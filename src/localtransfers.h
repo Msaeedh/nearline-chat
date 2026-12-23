@@ -88,6 +88,7 @@ private:
     bool eraseShare(const QString &id);
     void forgetRemoteShare(const QString &id);
     void persist();
+    void rememberTransfer(Job *job, const QString &state, const QString &status = {});
     QJsonObject manifest() const;
     QString storedFile(const QString &id, const QString &name = {}) const;
 

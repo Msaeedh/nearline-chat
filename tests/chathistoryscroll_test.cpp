@@ -250,5 +250,35 @@ int main(int argc, char **argv) {
     CHECK(highlight("live68"));
     window->setProperty("conversation", "other-room");
     CHECK(scroll->property("highlightedMessageId").toString().isEmpty());
+    const auto longBody = QStringLiteral("Nearline long text. ").repeated(100).trimmed();
+    auto longRows = rows("long", 3);
+    auto longRow = longRows[0].toMap();
+    longRow["text"] = longBody;
+    longRows[0] = longRow;
+    window->setProperty("conversation", "long-message");
+    window->setProperty("rows", longRows);
+    CHECK(await([&] { return count() == 3; }));
+    CHECK(seek(0, 0));
+    const auto longShown = [&] {
+        QVariant value;
+        QMetaObject::invokeMethod(window, "messageTextAt", Q_RETURN_ARG(QVariant, value), Q_ARG(QVariant, 0));
+        return value.toString();
+    };
+    const auto collapsed = [&] {
+        QVariant value;
+        QMetaObject::invokeMethod(window, "messageCollapsedAt", Q_RETURN_ARG(QVariant, value), Q_ARG(QVariant, 0));
+        return value.toBool();
+    };
+    CHECK(await(collapsed));
+    CHECK(!longShown().isEmpty() && longShown().size() <= 201);
+    CHECK(QMetaObject::invokeMethod(scroll, "toggleMessageExpansion", Q_ARG(QVariant, QString("long0"))));
+    CHECK(await([&] { return longShown() == longBody; }));
+    longRow["delivery"] = "read";
+    longRows[0] = longRow;
+    window->setProperty("rows", longRows);
+    CHECK(await([&] { return scroll->property("displayedRows").toList()[0].toMap().value("delivery") == "read"; }));
+    CHECK(longShown() == longBody);
+    CHECK(QMetaObject::invokeMethod(scroll, "toggleMessageExpansion", Q_ARG(QVariant, QString("long0"))));
+    CHECK(await(collapsed));
     return 0;
 }

@@ -6,6 +6,8 @@ The app now opens device requests using the same authenticated and encrypted Nea
 
 ## Connection errors
 
+Starting with 1.7.4, Windows storage failures use NL-1364–1367 instead of the formerly ambiguous NL-1341–1344. Device-session errors below retain their existing numbers, including over the wire. The Connection Health card reports local readiness and selected-device reachability without sending a tool request. A remote grant is only confirmed when the tool is requested.
+
 | Code | Meaning or first check |
 | --- | --- |
 | NL-1310 | The target isn't advertising that it accepts requests. Open Nearline on it. |

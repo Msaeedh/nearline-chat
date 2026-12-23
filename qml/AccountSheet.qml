@@ -1417,9 +1417,14 @@ Popup {
                                     message: visible ? (sheet.account.messages || []).find(row => row.id === message.modelData.reply_to) || null : null
                                     onNavigate: sheet.app.jumpConversationMessage(timeline, sheet.account.messages, message.modelData.reply_to, true)
                                 }
-                                Caption {
+                                ExpandableMessageText {
                                     Layout.fillWidth: true
-                                    text: message.attachMessage ? message.modelData.filename || qsTr("Attachment") : message.modelData.text || ""
+                                    Layout.minimumWidth: 0
+                                    app: sheet.app
+                                    historyController: linkedHistoryScroll
+                                    messageId: message.modelData.id
+                                    bodyText: message.attachMessage ? message.modelData.filename || qsTr("Attachment") : message.modelData.text || ""
+                                    textSize: preferences.chatFontSize || 15
                                 }
                                 Muted {
                                     Layout.fillWidth: true
@@ -1549,7 +1554,7 @@ Popup {
                         Layout.fillWidth: true
                         enabled: !sheet.ownsVoice && !sheet.outgoingFile
                         placeholderText: qsTr("Message")
-                        maximumLength: 4000
+                        maximumLength: 2147483647
                         onAccepted: if (preferences.sendOnEnter) sheet.submit()
                         onPreeditTextChanged: {
                             if (sheet.pendingLinkedComposeKey.length && !preeditText.length)

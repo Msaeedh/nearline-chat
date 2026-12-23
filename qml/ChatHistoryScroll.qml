@@ -13,6 +13,22 @@ NLButton {
     readonly property alias historyModel: stableRows
     readonly property bool canShowTimeline: conversation === displayedConversation && !waitingForInitialRows
     ListModel { id: stableRows; dynamicRoles: true }
+    // Expansion belongs to the message ID, not to a disposable ListView
+    // delegate. Read receipts and reactions must not collapse visible text.
+    property var expandedMessages: ({})
+    function toggleMessageExpansion(messageId) {
+        if (!messageId || conversation !== displayedConversation) return
+        const previous = getPosition(true)
+        const next = Object.assign({}, expandedMessages)
+        if (next[messageId]) delete next[messageId]
+        else next[messageId] = true
+        expandedMessages = next
+        const target = displayedConversation
+        Qt.callLater(function() {
+            if (target === conversation && target === displayedConversation && previous)
+                restore(previous)
+        })
+    }
     property var positions: new Map()
     property bool initialized: false
     property string unreadBoundary: ""
@@ -275,6 +291,7 @@ NLButton {
             if (displayedConversation.length && previous)
                 positions.set(displayedConversation, previous)
             waitingForInitialRows = nextConversation.length > 0
+            expandedMessages = ({})
             unreadBoundary = ""
             lastPosition = positions.get(nextConversation) || null
             displayedConversation = nextConversation

@@ -363,7 +363,7 @@ Item {
         if (!value.length) return
         const sent = activeReplyDraft ? relay.sendRoomReply(value, activeReplyDraft.messageId) : relay.sendRoomText(value)
         if (!sent) {
-            sendNotice = qsTr("Could not send. Check the room connection or shorten the message.")
+            sendNotice = relay.statusText || qsTr("Could not send. Check the room connection or shorten the message.")
             return
         }
         clearReply()
@@ -919,13 +919,16 @@ Item {
                                 message: visible ? roomHistoryScroll.displayedRows.find(row => row.messageId === message.modelData.replyTo) || null : null
                                 onNavigate: view.app.jumpConversationMessage(timeline, roomHistoryScroll.displayedRows, message.modelData.replyTo, true)
                             }
-                            Ink {
-                                text: message.modelData.kind === "voice" || message.modelData.kind === "room-voice"
-                                      ? qsTr("Voice note") : message.modelData.kind === "file"
-                                      ? (message.modelData.name || qsTr("Attachment")) : message.modelData.text
+                            ExpandableMessageText {
                                 Layout.fillWidth: true
-                                wrapMode: Text.Wrap
-                                font.pixelSize: view.prefs.chatFontSize || 15
+                                Layout.minimumWidth: 0
+                                app: view.app
+                                historyController: roomHistoryScroll
+                                messageId: message.modelData.messageId
+                                bodyText: message.modelData.kind === "voice" || message.modelData.kind === "room-voice"
+                                      ? qsTr("Voice note") : message.modelData.kind === "file"
+                                      ? (message.modelData.name || qsTr("Attachment")) : (message.modelData.text || "")
+                                textSize: view.prefs.chatFontSize || 15
                             }
                             Quiet {
                                 readonly property string sizeLabel: attachments.displaySize(message.modelData)
@@ -1181,7 +1184,7 @@ Item {
                         placeholderText: view.relay.state === "online" ? qsTr("Message the room…") : qsTr("Waiting for connection…")
                         Accessible.name: qsTr("Room message")
                         enabled: view.relay.state === "online"
-                        maximumLength: 2000
+                        maximumLength: 2147483647
                         selectByMouse: true
                         color: view.app.ink
                         placeholderTextColor: view.app.hint

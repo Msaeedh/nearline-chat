@@ -133,14 +133,23 @@ QString sessionFailureText(SessionFailure failure, bool receiving = false, quint
     case SessionFailure::CapabilityUnavailable: text = DeviceCompanion::tr("The requested feature is unavailable on this device."); break;
     case SessionFailure::LockPermission: text = DeviceCompanion::tr("Enable Android lock permission on the phone first."); break;
     case SessionFailure::NoExtendedDisplay: text = DeviceCompanion::tr("Windows did not find an existing extended display."); break;
-    case SessionFailure::PermissionNotConfigured: text = DeviceCompanion::tr("The other device hasn’t set tool permissions for this pairing. Open Device Connections there and save access settings once."); break;
+    case SessionFailure::PermissionNotConfigured:
+        text = receiving ? DeviceCompanion::tr("This device has no saved tool permissions for the requesting device. Open Device Settings and save access once.")
+                         : DeviceCompanion::tr("The other device hasn’t set tool permissions for this pairing. Open Device Settings there and save access once.");
+        break;
     case SessionFailure::PermissionDisabled:
         text = (receiving
             ? DeviceCompanion::tr("This device blocked a %1 request. To allow it, select the requesting device in Device Tools and open Edit access to this device.")
             : DeviceCompanion::tr("The other device blocked your %1 request. On that device, select this device in Device Tools and open Edit access to this device.")).arg(requestedToolLabel(capabilities));
         break;
-    case SessionFailure::PlatformPermission: text = DeviceCompanion::tr("The operating system did not grant the required access on the other device."); break;
-    case SessionFailure::DisplaySelectionRequired: text = DeviceCompanion::tr("Choose an extended display in the PC’s saved access settings first."); break;
+    case SessionFailure::PlatformPermission:
+        text = receiving ? DeviceCompanion::tr("This device’s operating system did not grant the required access. Check this device’s system permissions.")
+                         : DeviceCompanion::tr("The operating system did not grant the required access on the other device.");
+        break;
+    case SessionFailure::DisplaySelectionRequired:
+        text = receiving ? DeviceCompanion::tr("Choose an extended display in this PC’s saved access settings first.")
+                         : DeviceCompanion::tr("Choose an extended display in the other PC’s saved access settings first.");
+        break;
     case SessionFailure::SystemMicOutputRequired: text = DeviceCompanion::tr("Choose a verified VB-CABLE playback output on the PC in this phone’s Device Connections permissions."); break;
     case SessionFailure::WindowsPlaybackNeedsUnlockedPc: text = DeviceCompanion::tr("Unlock the Windows PC, then try Playback Audio again."); break;
     case SessionFailure::WindowsPlaybackNoOutput: text = DeviceCompanion::tr("Windows has no usable playback output for this session. Choose an active output in the paired device’s access settings or in Windows Sound settings."); break;

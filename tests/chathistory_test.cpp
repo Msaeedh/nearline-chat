@@ -139,7 +139,9 @@ int main(int argc, char **argv) {
     // restart, and deliver both in order against the same peer identity.
     b->setActive(false);
     CHECK(await([&] { return onlinePeer(*a, "Bob").isEmpty(); }));
-    CHECK(a->send("Queued first"));
+    const auto queuedLongText = QStringLiteral("متن بلند برای ارسال آفلاین \n").repeated(300).trimmed();
+    CHECK(queuedLongText.toUtf8().size() > 3072);
+    CHECK(a->send(queuedLongText));
     CHECK(a->send("Queued second"));
     const auto queued = a->messages().mid(2);
     CHECK(queued.size() == 2 && queued.first().toMap().value("delivery") == "queued");
@@ -161,7 +163,7 @@ int main(int argc, char **argv) {
             && a->messages().last().toMap().value("delivery") == "sent";
     }));
     CHECK(b->messages().at(2).toMap().value("messageId") == firstId);
-    CHECK(b->messages().at(2).toMap().value("text") == "Queued first");
+    CHECK(b->messages().at(2).toMap().value("text") == queuedLongText);
     CHECK(b->messages().at(3).toMap().value("text") == "Queued second");
     const auto separateCopy = QDir(preferences.path()).filePath("download.txt");
     CHECK(QFile::copy(archived, separateCopy));

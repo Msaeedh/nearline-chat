@@ -14,6 +14,13 @@ Window {
     property bool chatForeground: true
     property bool trackReads: false
     property var reportedIds: []
+    QtObject {
+        id: theme
+        property color ink: "#1d2b24"
+        property color accent: "#209060"
+        property color raised: "#ffffff"
+        property color divider: "#d7dcd3"
+    }
     ListView {
         id: list
         objectName: "history"
@@ -30,13 +37,25 @@ Window {
         delegate: Rectangle {
             required property var messageRowData
             width: list.width
-            height: (messageRowData.height || 37) + marker.height
+            height: (messageRowData.text ? messageBody.implicitHeight : (messageRowData.height || 37)) + marker.height
             id: row
+            property alias textBlock: messageBody
             UnreadDivider {
                 id: marker
                 width: row.width
                 ink: "#209060"
                 visible: win.trackReads && row.messageRowData.messageId === scroll.unreadBoundary
+            }
+            ExpandableMessageText {
+                id: messageBody
+                objectName: "testMessageText_" + row.messageRowData.messageId
+                width: row.width
+                y: marker.height
+                visible: !!row.messageRowData.text
+                app: theme
+                historyController: scroll
+                messageId: row.messageRowData.messageId
+                bodyText: row.messageRowData.text || ""
             }
             ChatReadTracker {
                 viewport: list
@@ -68,6 +87,14 @@ Window {
         foreground: win.chatForeground
         onReadBatch: (target, ids) => { win.reportedIds = win.reportedIds.concat(ids) }
         onClicked: win.jumps++
+    }
+    function messageTextAt(index) {
+        const row = list.itemAtIndex(index)
+        return row ? row.textBlock.displayedText : ""
+    }
+    function messageCollapsedAt(index) {
+        const row = list.itemAtIndex(index)
+        return row ? row.textBlock.collapsed : false
     }
     function seek(index, offset) {
         list.positionViewAtIndex(index, ListView.Beginning)

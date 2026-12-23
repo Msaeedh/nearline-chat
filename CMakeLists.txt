@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(NearlineChat VERSION 1.7.3 LANGUAGES CXX)
+project(NearlineChat VERSION 1.7.4 LANGUAGES CXX)
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network Multimedia QuickDialogs2)
 qt_standard_project_setup(REQUIRES 6.8)
@@ -214,6 +214,10 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
     set_tests_properties(nearline-idle-device-listener PROPERTIES TIMEOUT 20
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+    add_executable(NearlineDiagnosticsTest tests/diagnostics_test.cpp)
+    target_include_directories(NearlineDiagnosticsTest PRIVATE src)
+    target_link_libraries(NearlineDiagnosticsTest PRIVATE Qt6::Core Qt6::Network)
+    add_test(NAME nearline-diagnostic-codes COMMAND NearlineDiagnosticsTest)
     add_executable(NearlineDeviceSessionPolicyTest release-dev/device_session_policy_test.cpp)
     add_test(NAME nearline-device-session-policy COMMAND NearlineDeviceSessionPolicyTest)
     add_executable(NearlineSystemMicFormatTest tests/systemmicformat_test.cpp)
@@ -361,7 +365,7 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
         target_compile_options(NearlineChatScrollTest PRIVATE /utf-8)
     endif()
     qt_add_resources(NearlineChatScrollTest nearline_chat_scroll_test_qml PREFIX "/nearline" FILES
-        tests/ChatHistoryScrollFixture.qml qml/UnreadDivider.qml qml/ChatReadTracker.qml qml/ChatHistoryScroll.qml qml/ChatAutoscroll.qml qml/NLButton.qml qml/ChatIconButton.qml)
+        tests/ChatHistoryScrollFixture.qml qml/ExpandableMessageText.qml qml/UnreadDivider.qml qml/ChatReadTracker.qml qml/ChatHistoryScroll.qml qml/ChatAutoscroll.qml qml/NLButton.qml qml/ChatIconButton.qml)
     add_test(NAME nearline-qml-chat-scroll COMMAND NearlineChatScrollTest)
     set_tests_properties(nearline-qml-chat-scroll PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 15)

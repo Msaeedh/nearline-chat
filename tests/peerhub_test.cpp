@@ -396,6 +396,7 @@ int nearbyLinkedProfileContact() {
         options.expiryMs = 5000;
         options.savePreferences = options.saveHistory = false;
         options.loopbackSimulatedPhone = phone;
+        options.loopbackLegacyTextLimit = (i == 3);
         return options;
     };
     PeerHub pc(settings(0, false)), phone(settings(1, true)), observer(settings(2, false)), unrelated(settings(3, false));
@@ -433,6 +434,9 @@ int nearbyLinkedProfileContact() {
     CHECK(until([&] { return linked() == pcId; }, 5000));
     CHECK(details(observer, unrelatedId).value("linkedProfileOwner").toString().isEmpty());
     CHECK(observer.peers().size() == 3);  // only the top-level UI list folds the contact
+    observer.selectPeer(unrelatedId);
+    CHECK(!observer.send(QString(8192, u'x')) && observer.messages().isEmpty());
+    CHECK(observer.statusText().contains("newer Nearline"));
     observer.selectPeer(phoneId);
     CHECK(observer.send("Existing phone chat stays reachable"));
     CHECK(until([&] {
@@ -689,7 +693,7 @@ int main(int argc, char **argv) {
     CHECK(a.react(firstId, "😮") && a.react(firstId, {}));
     CHECK(until([&] { return !message(*b, 0).contains("peerReaction"); }));
     CHECK(!message(a, 0).contains("myReaction") && message(a, 0).value("peerReaction") == "❤️");
-    CHECK(!a.send(QString(3073, 'x')) && !a.send("   "));
+    CHECK(!a.send(QString(256 * 1024 + 1, 'x')) && !a.send("   "));
     CHECK(!a.send(QString("hidden") + QChar(0x001b)));
 
     CHECK(!a.sendPayload({{"kind","file"},{"name","../sample.zip"},{"data","YQ=="}}));
@@ -747,15 +751,18 @@ int main(int argc, char **argv) {
     a.selectPeer(bId);
     CHECK(a.messages().size() == 4);
     CHECK(a.selectedPeerSupportsMutation() && b->selectedPeerSupportsMutation());
-    CHECK(a.send("original text before edit"));
+    const QString longText = QStringLiteral("متن بلند \t \"sample\" \n test ").repeated(2600).trimmed();
+    CHECK(longText.toUtf8().size() > 3072 && longText.toUtf8().size() < 256 * 1024);
+    CHECK(a.send(longText));
     CHECK(until([&] { return message(a,4).value("delivery") == "sent"
-        && message(*b,4).value("text") == "original text before edit"; }));
+        && message(*b,4).value("text") == longText; }, 8000));
     const auto mutationId = message(a,4).value("messageId").toString();
     CHECK(a.setMessagePinnedHere(mutationId, true));
     CHECK(message(a,4).value("pinnedLocal").toBool() && !message(*b,4).value("pinnedLocal").toBool());
     CHECK(!b->editMessageForEveryone(mutationId, "not my message") && !b->deleteMessageForEveryone(mutationId));
-    CHECK(a.editMessageForEveryone(mutationId, "new edited text"));
-    CHECK(until([&] { return message(*b,4).value("text") == "new edited text"
+    const auto editedLong = longText + QStringLiteral(" — edited");
+    CHECK(a.editMessageForEveryone(mutationId, editedLong));
+    CHECK(until([&] { return message(*b,4).value("text") == editedLong
         && message(*b,4).value("messageEdited").toBool(); }));
     CHECK(a.deleteMessageForEveryone(mutationId));
     CHECK(until([&] { return a.messages().size() == 4 && b->messages().size() == 4; }));

@@ -50,6 +50,7 @@ public:
         bool dropLoopbackDiscovery = false;
         // Test the desktop/mobile handshake with two loopback peers.
         bool loopbackSimulatedPhone = false;
+        bool loopbackLegacyTextLimit = false;
     };
 
     explicit PeerHub(QObject *parent = nullptr);
@@ -193,6 +194,7 @@ private:
         bool canAttach = false;
         bool largeFiles = false;
         bool messageMutation = false;
+        int maxChatTextBytes = 3072;
         bool interactions = false;
         quint16 transferPort = 0;
         quint16 offlinePairPort = 0, nearbyTaskPort = 0;
@@ -223,6 +225,7 @@ private:
         bool listed() const { return online || linkedChat || retainedChat || !messages.isEmpty(); }
     };
     QString pairingDeviceType() const;
+    int advertisedTextLimit() const;
     QJsonObject discoveryAnnouncement() const;
     QByteArray discoveryStamp() const;
     void appendLinkedProfileMetadata(QJsonObject &) const;

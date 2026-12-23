@@ -350,7 +350,7 @@ QVariantMap Attachments::takeIncomingShare() {
     const auto document = QJsonDocument::fromJson(value.toUtf8());
     if (document.isObject()) {
         const auto plain = document.object().value("text").toString().trimmed();
-        if (!plain.isEmpty() && plain.size() <= 2000 && plain.toUtf8().size() <= 3072)
+        if (!plain.isEmpty() && plain.toUtf8().size() <= 256 * 1024)
             return {{"text", plain}};
     }
     const auto array = document.array();

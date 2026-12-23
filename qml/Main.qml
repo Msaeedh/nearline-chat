@@ -2485,16 +2485,16 @@ ApplicationWindow {
                                                         message: visible ? directHistoryScroll.displayedRows.find(row => row.messageId === messageRow.modelData.replyTo) || null : null
                                                         onNavigate: win.jumpConversationMessage(chatList, directHistoryScroll.displayedRows, messageRow.modelData.replyTo, true)
                                                     }
-                                                    LabelText {
+                                                    ExpandableMessageText {
                                                         id: messageLabel
                                                         Layout.fillWidth: true
-                                                        text: (messageRow.modelData.text || "")
-                                                            + (messageRow.modelData.messageEdited ? " · " + qsTr("Edited") : "")
-                                                        textFormat: Text.PlainText
-                                                        wrapMode: Text.Wrap
-                                                        elide: Text.ElideNone
-                                                        color: win.ink
-                                                        font.pixelSize: preferences.chatFontSize
+                                                        Layout.minimumWidth: 0
+                                                        app: win
+                                                        historyController: directHistoryScroll
+                                                        messageId: messageRow.modelData.messageId
+                                                        bodyText: messageRow.modelData.text || ""
+                                                        suffix: messageRow.modelData.messageEdited ? " · " + qsTr("Edited") : ""
+                                                        textSize: preferences.chatFontSize
                                                     }
                                                     MessageInteractions {
                                                         id: textReactions
@@ -2909,7 +2909,7 @@ ApplicationWindow {
                                                     selectionColor: win.accent
                                                     selectedTextColor: win.accentInk
                                                     font.pixelSize: preferences.chatFontSize
-                                                    maximumLength: 2000
+                                                    maximumLength: 2147483647
                                                     leftPadding: 6
                                                     rightPadding: 6
                                                     background: Item {}
@@ -3590,6 +3590,12 @@ ApplicationWindow {
                         onClicked: { mainNavigation.close(); win.openLocalDownloads() }
                     }
                     DrawerAction {
+                        glyph: "downloads"
+                        readonly property int activeTransfers: localTransfers.tasks.filter(row => row.active).length
+                        text: qsTr("Transfers") + (activeTransfers ? " (" + activeTransfers + ")" : "")
+                        onClicked: { mainNavigation.close(); localFiles.openTransfers() }
+                    }
+                    DrawerAction {
                         objectName: "drawerDeviceConnectionsButton"
                         visible: deviceCompanion.supported
                         glyph: "tools"
@@ -3661,6 +3667,7 @@ ApplicationWindow {
         presenter: typeof localPresenter === "undefined" ? null : localPresenter
         presenterLink: typeof presenterRemote === "undefined" ? null : presenterRemote
         driverSetup: typeof windowsDriverSetup === "undefined" ? null : windowsDriverSetup
+        noticeBridge: notices
         onPairRequested: { deviceConnections.close(); localPairingSheet.open() }
         onSchedulesRequested: deviceSchedules.open()
     }

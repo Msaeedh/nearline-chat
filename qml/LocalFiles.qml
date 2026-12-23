@@ -9,6 +9,8 @@ Popup {
     required property var appWindow
     required property var transferStore
     property string page: "transfers"
+    property string transferFilter: "all"
+    onOpened: transferFilter = "all"
     property string peerId: ""
     property string peerName: ""
     property bool openFeedbackRequested: false
@@ -73,7 +75,7 @@ Popup {
     }
     function openOwn() { page = "own"; open() }
     function openDownloads() { page = "downloads"; open() }
-    function openTransfers() { page = "transfers"; open() }
+    function openTransfers() { page = "transfers"; transferFilter = "all"; open() }
     function readable(bytes) {
         if (bytes < 0) return qsTr("Unavailable")
         if (bytes < 1000) return bytes + " B"
@@ -179,6 +181,22 @@ Popup {
             FileAction { text: qsTr("Transfers"); checked: sheet.page === "transfers"; onClicked: sheet.page = "transfers" }
             FileAction { text: qsTr("Downloads"); checked: sheet.page === "downloads"; onClicked: sheet.page = "downloads" }
             FileAction { text: qsTr("My shares"); checked: sheet.page === "own"; onClicked: sheet.page = "own" }
+        }
+        Flow {
+            visible: sheet.page === "transfers"
+            Layout.fillWidth: true
+            Layout.preferredHeight: childrenRect.height
+            spacing: 5
+            Repeater {
+                model: [{id:"all", label:qsTr("All")}, {id:"active", label:qsTr("Active")},
+                        {id:"completed", label:qsTr("Completed")}, {id:"incomplete", label:qsTr("Not completed")}]
+                FileAction {
+                    required property var modelData
+                    text: modelData.label
+                    checked: sheet.transferFilter === modelData.id
+                    onClicked: sheet.transferFilter = modelData.id
+                }
+            }
         }
         Caption {
             color: sheet.appWindow.hint
@@ -318,7 +336,10 @@ Popup {
             }
             model: sheet.page === "remote" ? (sheet.peerId === sheet.transferStore.remotePeer ? sheet.transferStore.remoteShares : [])
                  : sheet.page === "own" ? sheet.transferStore.shares
-                 : sheet.page === "downloads" ? sheet.transferStore.downloads : sheet.transferStore.tasks
+                 : sheet.page === "downloads" ? sheet.transferStore.downloads
+                 : sheet.transferStore.tasks.filter(row => sheet.transferFilter === "all"
+                     || (sheet.transferFilter === "active" ? row.active
+                         : !row.active && (sheet.transferFilter === "completed" ? row.outcome === "completed" : row.outcome !== "completed")))
             delegate: Rectangle {
                 id: fileRow
                 required property var modelData
@@ -484,6 +505,11 @@ Popup {
                             visible: sheet.page === "downloads"
                             text: qsTr("Clear entry")
                             onClicked: sheet.transferStore.removeDownload(fileRow.modelData.id, false)
+                        }
+                        FileAction {
+                            visible: sheet.page === "transfers" && !!fileRow.modelData.retryable
+                            text: qsTr("Retry")
+                            onClicked: sheet.transferStore.retryIncoming(fileRow.modelData.peer, fileRow.modelData.id)
                         }
                         FileAction {
                             visible: sheet.page === "transfers" && !!fileRow.modelData.approve

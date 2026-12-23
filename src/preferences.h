@@ -52,7 +52,7 @@ public:
         writeConversationField(key, flag, on ? QVariant(true) : QVariant());
     }
     Q_INVOKABLE void saveConversationDraft(const QString &key, const QString &text) {
-        writeConversationField(key, QStringLiteral("draft"), text.isEmpty() ? QVariant() : QVariant(text.left(32768)));
+        writeConversationField(key, QStringLiteral("draft"), text.isEmpty() ? QVariant() : QVariant(text));
     }
 
     QStringList conversationPins() const { return settings_.value(QStringLiteral("chat/pins")).toStringList(); }

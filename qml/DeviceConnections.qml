@@ -15,6 +15,36 @@ Item {
     readonly property bool remotePresentation: android && targetPc && !!presenterLink
     readonly property bool presenting: toolId === "presenter"
     property var driverSetup: null
+    property var noticeBridge: null
+    property bool healthExpanded: false
+    readonly property string healthRoute: !device ? qsTr("No linked device selected.")
+        : device.device_disabled ? qsTr("Linked device disabled. Enable it in My Devices.")
+        : reachable ? qsTr("Verified Nearby connection")
+        : (device.localSessionHint || qsTr("Not reachable on this network"))
+    readonly property string healthAccess: !device ? ""
+        : Number(device.savedAccessPermissions ?? -1) < 0
+            ? qsTr("Local tool permissions not saved. Open Device Settings and save them.")
+            : Number(device.savedAccessPermissions) === 0
+                ? qsTr("Local tool permissions are disabled. Change them in Device Settings if needed.")
+                : qsTr("Local tool permissions saved. Remote permissions are checked when starting a tool.")
+    readonly property string healthBackground: !noticeBridge ? ""
+        : android ? (noticeBridge.androidDeliveryStatus || qsTr("Background delivery is off. Check Nearline Settings."))
+        : qsTr("Background receiving: %1").arg(noticeBridge.backgroundDelivery ? qsTr("On") : qsTr("Off"))
+    readonly property string healthMic: !healthExpanded || !windows || !device || device.device_type !== "phone" ? ""
+        : !(Number(device.savedAccessPermissions ?? 0) > 0 && (Number(device.savedAccessPermissions) & 2048))
+            ? qsTr("Phone microphone access is not enabled on this PC.")
+            : (bridge.systemMicOutputs || []).some(row => row.token === bridge.accessSystemMicOutput(selectedId))
+                ? qsTr("Saved VB-CABLE microphone route is available.")
+                : qsTr("Saved VB-CABLE microphone route is unavailable. Recheck the driver and select CABLE Input in Device Settings.")
+    function healthReport() {
+        // Never include names, identifiers, IPs, file paths or captured content.
+        const match = /\[NL-\d+\]$/.exec(String(recentErrors.length ? recentErrors[0].message : ""))
+        return ["Nearline " + Qt.application.version, "Platform: " + platformName,
+            "Route: " + (reachable ? "verified" : "unavailable"),
+            "Local access saved: " + (!!device && Number(device.savedAccessPermissions ?? -1) >= 0),
+            "Background enabled: " + (!!noticeBridge && !!noticeBridge.backgroundDelivery),
+            "Last error: " + (match ? match[0] : "none")].join("\n")
+    }
 
     signal pairRequested()
     signal schedulesRequested()
@@ -708,6 +738,43 @@ Item {
                     Layout.fillWidth: true
                     visible: !devicePanel.toolId && !!devicePanel.device
                     text: qsTr("Choose a tool. Access follows the permissions saved on the other device.")
+                }
+                Rectangle {
+                    Layout.fillWidth: true
+                    visible: !devicePanel.toolId && !!devicePanel.device
+                    implicitHeight: healthContent.implicitHeight + 12
+                    radius: 7
+                    color: devicePanel.app.sidebar
+                    border.color: devicePanel.app.divider
+                    ColumnLayout {
+                        id: healthContent
+                        anchors.fill: parent
+                        anchors.margins: 6
+                        spacing: 4
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Action {
+                                objectName: "connectionHealthToggle"
+                                text: devicePanel.healthExpanded ? qsTr("Connection health −") : qsTr("Connection health +")
+                                onClicked: devicePanel.healthExpanded = !devicePanel.healthExpanded
+                            }
+                            Item { Layout.fillWidth: true }
+                            Action {
+                                visible: devicePanel.healthExpanded && !!devicePanel.noticeBridge
+                                text: qsTr("Copy diagnostics")
+                                onClicked: devicePanel.noticeBridge.copyText(devicePanel.healthReport())
+                            }
+                        }
+                        Muted { Layout.fillWidth: true; visible: devicePanel.healthExpanded; text: devicePanel.healthRoute }
+                        Muted { Layout.fillWidth: true; visible: devicePanel.healthExpanded; text: devicePanel.healthAccess }
+                        Muted { Layout.fillWidth: true; visible: devicePanel.healthExpanded && devicePanel.healthBackground.length > 0; text: devicePanel.healthBackground }
+                        Muted { Layout.fillWidth: true; visible: devicePanel.healthMic.length > 0; text: devicePanel.healthMic }
+                        Muted {
+                            Layout.fillWidth: true
+                            visible: devicePanel.healthExpanded && devicePanel.windows
+                            text: qsTr("For audio and driver readiness, open Device Settings and select the playback or microphone route.")
+                        }
+                    }
                 }
                 RowLayout {
                     Layout.fillWidth: true

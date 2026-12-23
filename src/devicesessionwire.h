@@ -9,6 +9,7 @@
 #include <functional>
 
 #include "transportsecurity.h"
+#include "diagnostics.h"
 #include "devicelockstate.h"
 #include "../release-dev/device_session_policy.h"
 
@@ -22,14 +23,14 @@ class DeviceSessionWire final : public QObject {
     Q_OBJECT
 public:
     enum class Failure : int {
-        None = 0, NotReady = 1310, NotReachable = 1318, UpdateBoth = 1319, Identity = 1320, Socket = 1321,
-        RemoteUnavailable = 1322, Busy = 1323, ClosedBeforeApproval = 1324, ClosedAfterApproval = 1325,
-        TimedOut = 1326, Declined = 1327, Backgrounded = 1328, Protocol = 1329, Tls = 1330,
-        Send = 1331, CapabilityUnavailable = 1332, LockPermission = 1333, NoExtendedDisplay = 1334,
-        PairingRemoved = 1335, PermissionNotConfigured = 1341, PermissionDisabled = 1342,
-        PlatformPermission = 1343, DisplaySelectionRequired = 1344, SystemMicOutputRequired = 1352,
-        WindowsPlaybackNeedsUnlockedPc = 1358, WindowsPlaybackNoOutput = 1359, WindowsPlaybackCaptureFailed = 1360,
-        AndroidPlaybackPermission = 1361, SharedAudioOutputConflict = 1363
+        None = 0, NotReady = int(NearlineDiagnostics::Code::LinkedDeviceNotAccepting), NotReachable = int(NearlineDiagnostics::Code::SessionNotReachable), UpdateBoth = int(NearlineDiagnostics::Code::SessionUpdateBoth), Identity = int(NearlineDiagnostics::Code::SessionIdentity), Socket = int(NearlineDiagnostics::Code::SessionSocket),
+        RemoteUnavailable = int(NearlineDiagnostics::Code::SessionRemoteUnavailable), Busy = int(NearlineDiagnostics::Code::SessionBusy), ClosedBeforeApproval = int(NearlineDiagnostics::Code::SessionClosedBeforeApproval), ClosedAfterApproval = int(NearlineDiagnostics::Code::SessionClosedAfterApproval),
+        TimedOut = int(NearlineDiagnostics::Code::SessionTimedOut), Declined = int(NearlineDiagnostics::Code::SessionDeclined), Backgrounded = int(NearlineDiagnostics::Code::SessionBackgrounded), Protocol = int(NearlineDiagnostics::Code::SessionProtocol), Tls = int(NearlineDiagnostics::Code::SessionTls),
+        Send = int(NearlineDiagnostics::Code::SessionSend), CapabilityUnavailable = int(NearlineDiagnostics::Code::SessionCapabilityUnavailable), LockPermission = int(NearlineDiagnostics::Code::SessionLockPermission), NoExtendedDisplay = int(NearlineDiagnostics::Code::SessionNoExtendedDisplay),
+        PairingRemoved = int(NearlineDiagnostics::Code::SessionPairingRemoved), PermissionNotConfigured = int(NearlineDiagnostics::Code::SessionPermissionNotConfigured), PermissionDisabled = int(NearlineDiagnostics::Code::SessionPermissionDisabled),
+        PlatformPermission = int(NearlineDiagnostics::Code::SessionPlatformPermission), DisplaySelectionRequired = int(NearlineDiagnostics::Code::SessionDisplaySelectionRequired), SystemMicOutputRequired = int(NearlineDiagnostics::Code::SystemMicOutputRequired),
+        WindowsPlaybackNeedsUnlockedPc = int(NearlineDiagnostics::Code::WindowsPlaybackNeedsUnlockedPc), WindowsPlaybackNoOutput = int(NearlineDiagnostics::Code::WindowsPlaybackNoOutput), WindowsPlaybackCaptureFailed = int(NearlineDiagnostics::Code::WindowsPlaybackCaptureFailed),
+        AndroidPlaybackPermission = int(NearlineDiagnostics::Code::AndroidPlaybackPermission), SharedAudioOutputConflict = int(NearlineDiagnostics::Code::SharedAudioOutputConflict)
     };
     explicit DeviceSessionWire(LocalPairing *pairing, PeerHub *hub, bool incomingEndpoint = false, QObject *parent = nullptr);
     ~DeviceSessionWire() override;
