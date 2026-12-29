@@ -99,6 +99,9 @@ entries="$(unzip -Z1 "$apk")"
 grep -q '^lib/arm64-v8a/libQt6Quick_' <<< "$entries"
 grep -q '^lib/arm64-v8a/libQt6Network_' <<< "$entries"
 grep -q '^lib/arm64-v8a/libQt6Multimedia_' <<< "$entries"
+# Fail before installation if the Qt SQL module or SQLite driver is absent.
+grep -q '^lib/arm64-v8a/libQt6Sql_' <<< "$entries" || { echo 'APK missing Qt SQL library' >&2; exit 1; }
+grep -Eq '^lib/arm64-v8a/.*sqldrivers.*qsqlite.*\.so$' <<< "$entries" || { echo 'APK missing QSQLITE plug-in' >&2; exit 1; }
 grep -Fxq 'lib/arm64-v8a/libssl_3.so' <<< "$entries"
 grep -Fxq 'lib/arm64-v8a/libcrypto_3.so' <<< "$entries"
 grep -Fxq 'assets/licenses/OpenSSL-3.5.10.txt' <<< "$entries"

@@ -113,7 +113,11 @@ assert_launch() {
             exit 1
         fi
         if grep -Fq 'Nearline Android task alarm ready' <<< "$runtime_log"; then task_alarm=true; fi
-        if grep -Fq 'Nearline indexed storage unavailable' <<< "$runtime_log"; then echo 'The installed APK failed its isolated QSQLITE migration probe.' >&2; exit 1; fi
+        if grep -Fq 'Nearline indexed storage unavailable' <<< "$runtime_log"; then
+            echo 'The installed APK failed its isolated QSQLITE migration probe.' >&2
+            grep -Ei 'Nearline SQL probe failed|Nearline indexed storage|QSQLITE|QSqlDatabase|SQLite' <<< "$runtime_log" | tail -40 >&2 || true
+            exit 1
+        fi
         if grep -Fq 'Nearline indexed storage ready' <<< "$runtime_log"; then storage_ready=true; fi
         if pid="$(timeout 8 "$adb" -s "$device" shell pidof "$package")" &&
            grep -Eq '[0-9]+' <<< "$pid"; then live_pid=true; fi

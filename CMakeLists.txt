@@ -91,6 +91,9 @@ endif()
 
 if(ANDROID)
     include(android/Setup.cmake)
+    # Qt dynamically discovers SQLite; declare the driver explicitly for APK deployment.
+    target_link_libraries(NearlineChat PRIVATE Qt6::Sql)
+    qt_import_plugins(NearlineChat INCLUDE Qt6::QSQLiteDriverPlugin)
 elseif(IOS)
     include(ios/Setup.cmake)
     # The prebuilt FFmpeg archives are not usable in the x86_64 iOS simulator.

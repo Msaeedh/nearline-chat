@@ -247,7 +247,22 @@ void startActivationServer(QLocalServer &server, const QString &endpoint, QQuick
 // Only synthetic disposable data. This probe is invoked explicitly by the
 // packaged-app smoke tests, even when account sync is default-off.
 bool indexedStorageProbe() {
-    QTemporaryDir dir;if(!dir.isValid())return false;
+    auto fail=[](const QString &stage,const QString &detail=QString{}){
+        qWarning().noquote()<<"Nearline SQL probe failed:"<<stage<<detail;
+        return false;
+    };
+    if(!QSqlDatabase::isDriverAvailable("QSQLITE"))
+        return fail("QSQLITE plugin unavailable",QSqlDatabase::drivers().join(","));
+#ifdef Q_OS_ANDROID
+    // Exercise the same private app-data filesystem as the real journal,
+    // not Android's global temporary directory (which may be inaccessible).
+    const auto root=QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    if(root.isEmpty()||!QDir().mkpath(root))return fail("app-private data directory unavailable");
+    QTemporaryDir dir(QDir(root).filePath("indexed-storage-probe-XXXXXX"));
+#else
+    QTemporaryDir dir;
+#endif
+    if(!dir.isValid())return fail("temporary synthetic directory unavailable",dir.errorString());
     auto write=[](const QString &path,const QByteArray &bytes){QFile f(path);return f.open(QIODevice::WriteOnly)&&f.write(bytes)==bytes.size();};
     auto read=[](const QString &path){QFile f(path);return f.open(QIODevice::ReadOnly)?f.readAll():QByteArray{};};
     const QString peer="00000000-0000-4000-8000-000000000101",mid="00000000-0000-4000-8000-000000000201",scope(64,'a');
@@ -255,28 +270,28 @@ bool indexedStorageProbe() {
         {"text","legacy synthetic message"},{"deleted",false},{"read",false},{"at","1790000000000"},{"revision",0}};
     const QJsonObject operation{{"id",LinkedTextJournal::cursor(1)},{"row",row}};
     const auto legacy=QJsonDocument(QJsonObject{{"version",2},{"operations",QJsonArray{operation}},{"checkpoints",QJsonObject{{scope,LinkedTextJournal::cursor(1)}}}}).toJson(QJsonDocument::Compact);
-    const auto journal=dir.filePath("journal.json");if(!write(journal,legacy))return false;
+    const auto journal=dir.filePath("journal.json");if(!write(journal,legacy))return fail("write legacy journal");
     {
-        LinkedTextJournal storage(journal);if(!storage.healthy()||storage.head()!=1||storage.checkpoint(scope)!=1)return false;
-        const auto page=storage.page(0,1,1);if(page.size()!=1||page.first().toObject()!=operation)return false;
+        LinkedTextJournal storage(journal);if(!storage.healthy()||storage.head()!=1||storage.checkpoint(scope)!=1)return fail("open and migrate legacy journal",storage.lastError());
+        const auto page=storage.page(0,1,1);if(page.size()!=1||page.first().toObject()!=operation)return fail("read migrated journal");
         auto edited=row;edited["text"]="new synthetic message";edited["revision"]=1;
-        if(!storage.capture({edited})||storage.head()!=2||read(journal)!=legacy)return false;
+        if(!storage.capture({edited})||storage.head()!=2||read(journal)!=legacy)return fail("journal write and legacy preservation",storage.lastError());
     }
-    {LinkedTextJournal storage(journal);if(!storage.healthy()||storage.head()!=2||storage.checkpoint(scope)!=1||read(journal)!=legacy)return false;}
+    {LinkedTextJournal storage(journal);if(!storage.healthy()||storage.head()!=2||storage.checkpoint(scope)!=1||read(journal)!=legacy)return fail("journal reopen",storage.lastError());}
     using namespace NearlineAccountIdentity;
     const Device owner{QStringLiteral("00000000-0000-4000-8000-000000000010"),QByteArray(32,'p')};
     const Observation observation{owner,peer,QByteArray(32,'r'),mid,false,principal(owner),{}, {},true};
     const auto key=recordKey(owner.id,peer,mid,false);
     QJsonObject identity;
-    {Index seed(dir.filePath("seed.json"));if(!seed.healthy()||!seed.observe(observation))return false;identity=seed.entry(key);}
+    {Index seed(dir.filePath("seed.json"));if(!seed.healthy()||!seed.observe(observation))return fail("identity seed",seed.lastError());identity=seed.entry(key);}
     const auto oldIndex=QJsonDocument(QJsonObject{{"version",1},{"records",QJsonObject{{key,identity}}}}).toJson(QJsonDocument::Compact);
-    const auto index=dir.filePath("legacy-index.json");if(identity.isEmpty()||!write(index,oldIndex))return false;
-    {Index migrated(index);if(!migrated.healthy()||migrated.entry(key)!=identity||read(index)!=oldIndex)return false;}
-    {Index reopened(index);if(!reopened.healthy()||reopened.entry(key)!=identity)return false;}
+    const auto index=dir.filePath("legacy-index.json");if(identity.isEmpty()||!write(index,oldIndex))return fail("write legacy identity fixture");
+    {Index migrated(index);if(!migrated.healthy()||migrated.entry(key)!=identity||read(index)!=oldIndex)return fail("identity migration",migrated.lastError());}
+    {Index reopened(index);if(!reopened.healthy()||reopened.entry(key)!=identity)return fail("identity reopen",reopened.lastError());}
     // Simulate an obstructed migration destination, not actual device-wide ENOSPC.
-    const auto blocked=dir.filePath("blocked.json");if(!write(blocked,legacy)||!QDir().mkpath(blocked+".sqlite3.migrating"))return false;
-    if(!write(QDir(blocked+".sqlite3.migrating").filePath("obstruction"),"fixture"))return false;
-    {LinkedTextJournal failed(blocked);if(failed.healthy()||read(blocked)!=legacy)return false;}
+    const auto blocked=dir.filePath("blocked.json");if(!write(blocked,legacy)||!QDir().mkpath(blocked+".sqlite3.migrating"))return fail("create blocked staging fixture");
+    if(!write(QDir(blocked+".sqlite3.migrating").filePath("obstruction"),"fixture"))return fail("write staging obstruction");
+    {LinkedTextJournal failed(blocked);if(failed.healthy()||read(blocked)!=legacy)return fail("blocked migration must fail closed",failed.lastError());}
     return true;
 }
 QString firstOnlinePeer(const PeerHub &hub) {
