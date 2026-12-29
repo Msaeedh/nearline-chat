@@ -3,7 +3,6 @@
 
 #include <QCryptographicHash>
 #include <QDir>
-#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -19,10 +18,6 @@
 
 namespace {
 constexpr qint64 maxMetadata = 1024 * 1024;
-constexpr qint64 maxArchive = 1024LL * 1024 * 1024;
-constexpr qsizetype maxRows = 160;
-// Larger than the maximum retained history and relay replay window.
-constexpr qsizetype maxDiscarded = 4096;
 
 QString uuid() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
 bool isUuid(const QString &value) {
@@ -38,22 +33,6 @@ QString hash(const QString &value) {
     return QString::fromLatin1(QCryptographicHash::hash(value.toUtf8(), QCryptographicHash::Sha256).toHex());
 }
 bool isChatIndex(const QString &path) { return path.endsWith(QStringLiteral("/chat.json")); }
-bool pendingRow(const QVariantMap &row) {
-    return row.value("_nearbyQueued").toBool() || row.value("_relayQueued").toBool()
-        || row.contains("_nearbyMutationOp") || (row.value("outgoing").toBool()
-            && row.value("delivery").toString() == QStringLiteral("sending"));
-}
-QVariantList retainPendingAndRecent(const QVariantList &rows) {
-    qsizetype settled = 0;
-    for (const auto &entry : rows) if (!pendingRow(entry.toMap())) ++settled;
-    auto omit = qMax(qsizetype(0), settled - maxRows);
-    QVariantList result;
-    for (const auto &entry : rows) {
-        if (omit && !pendingRow(entry.toMap())) { --omit; continue; }
-        result.push_back(entry);
-    }
-    return result;
-}
 QVariantMap readObject(const QString &path) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly) || (!isChatIndex(path) && file.size() > maxMetadata)) return {};
@@ -140,7 +119,7 @@ QString ChatHistory::peerDir(const QString &peerId) const {
 
 QMap<QString, QString> ChatHistory::savedPeers(qsizetype limit) const {
     QMap<QString, QString> result;
-    if (scope_.isEmpty() || limit <= 0) return result;
+    if (scope_.isEmpty() || limit == 0) return result;
     const auto files = QDir(scope_).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks, QDir::Time);
     for (const auto &info : files) {
         const auto id = info.fileName();
@@ -149,7 +128,7 @@ QMap<QString, QString> ChatHistory::savedPeers(qsizetype limit) const {
         const auto name = object.value("name").toString().left(80);
         if (!name.isEmpty() && (object.value("retained").toBool() || !object.value("rows").toList().isEmpty()))
             result.insert(id, name);
-        if (result.size() >= limit) break;
+        if (limit > 0 && result.size() >= limit) break;
     }
     return result;
 }
@@ -180,7 +159,7 @@ QVariantList ChatHistory::load(const QString &peerId) const {
     if (directory.isEmpty()) return {};
     const auto rows = readObject(QDir(directory).filePath(QStringLiteral("chat.json"))).value("rows").toList();
     QVariantList result;
-    for (const auto &entry : retainPendingAndRecent(rows)) {
+    for (const auto &entry : rows) {
         auto row = entry.toMap();
         const auto id = row.value("messageId").toString();
         if (!isUuid(id)) continue;
@@ -243,19 +222,22 @@ QVariantList ChatHistory::load(const QString &peerId) const {
 bool ChatHistory::save(const QString &peerId, const QString &name, const QVariantList &rows) const {
     const auto directory = peerDir(peerId);
     if (directory.isEmpty()) return false;
-    if (rows.isEmpty()) return clear(peerId);
+    // Empty replacement is not an implicit authorization to erase a history.
+    if (rows.isEmpty()) return !QFileInfo::exists(QDir(directory).filePath("chat.json"));
     QVariantList records;
-    QSet<QString> referenced;
-    bool mediaAdded = false;
-    for (const auto &entry : retainPendingAndRecent(rows)) {
+    QSet<QString> explicitlyRemoved, rowKeys;
+    for (const auto &entry : rows) {
         auto row = entry.toMap();
         if (!isUuid(row.value("messageId").toString())) continue;
+        rowKeys.insert(row.value("messageId").toString()+(row.value("outgoing").toBool()?"1":"0"));
         const auto path = archiveFile(directory, row);
         row.remove("archived");
         if (!row.value("fileRemoved").toBool() && !path.isEmpty() && QFileInfo(path).isFile()) {
-            mediaAdded |= row.value("_newArchive").toBool();
             row["archived"] = true;
-            referenced.insert(QFileInfo(path).fileName());
+        }
+        if (!path.isEmpty() && (row.value("fileRemoved").toBool() || row.value("messageDeleted").toBool())) {
+            explicitlyRemoved.insert(QFileInfo(path).fileName());
+            row.remove("archived");
         }
         row.remove("_newArchive");
         row.remove("data");
@@ -265,6 +247,14 @@ bool ChatHistory::save(const QString &peerId, const QString &name, const QVarian
     }
     const auto index = QDir(directory).filePath(QStringLiteral("chat.json"));
     const auto before = readObject(index);
+    if (QFileInfo::exists(index) && before.isEmpty()) return false; // fail closed on unreadable index
+    // Save is a complete snapshot. A partial/stale caller may not overwrite
+    // existing valid rows; explicit clear/delete have separate APIs.
+    for (const auto &entry : before.value("rows").toList()) {
+        const auto row=entry.toMap();
+        const auto id=row.value("messageId").toString();
+        if (isUuid(id) && !rowKeys.contains(id+(row.value("outgoing").toBool()?"1":"0"))) return false;
+    }
     QVariantMap after{{"name", name.left(80)}, {"rows", records}};
     if (before.value("retained").toBool()) {
         after["retained"] = true;
@@ -272,10 +262,7 @@ bool ChatHistory::save(const QString &peerId, const QString &name, const QVarian
     }
     if (before.contains("through")) after["through"] = before.value("through");
     if (!writeObject(index, after)) return false;
-    for (const auto &file : QDir(directory).entryList({"*.bin"}, QDir::Files | QDir::NoSymLinks)) {
-        if (!referenced.contains(file)) QFile::remove(QDir(directory).filePath(file));
-    }
-    if (mediaAdded) pruneAttachments();
+    for (const auto &file : explicitlyRemoved) QFile::remove(QDir(directory).filePath(file));
     return true;
 }
 
@@ -283,7 +270,7 @@ QStringList ChatHistory::discardedIncoming(const QString &peerId) const {
     const auto directory = peerDir(peerId);
     if (directory.isEmpty()) return {};
     return readObject(QDir(directory).filePath(QStringLiteral("chat.json")))
-        .value("discarded").toStringList().mid(0, maxDiscarded);
+        .value("discarded").toStringList();
 }
 
 QStringList ChatHistory::includeDiscarded(QStringList previous, const QVariantList &rows) {
@@ -296,7 +283,7 @@ QStringList ChatHistory::includeDiscarded(QStringList previous, const QVariantLi
             previous.push_back(id);
         }
     }
-    return previous.mid(qMax(qsizetype(0), previous.size() - maxDiscarded));
+    return previous;
 }
 
 bool ChatHistory::clearContents(const QString &peerId, const QString &name, const QStringList &discarded,
@@ -312,7 +299,7 @@ bool ChatHistory::clearContents(const QString &peerId, const QString &name, cons
         index["through"] = QString::number(roomCursor);
     if (!writeObject(dir.filePath(QStringLiteral("chat.json")), index)) return false;
     // Once the index is committed, no cached media is reachable through this
-    // history. A later save retries removing any cache file the OS held open.
+    // history. Any file the OS holds open remains an unreachable archive.
     for (const auto &entry : dir.entryList({"*.bin"}, QDir::Files | QDir::NoSymLinks))
         QFile::remove(dir.filePath(entry));
     return true;
@@ -383,6 +370,134 @@ QString ChatHistory::outgoingAttachmentPath(const QString &peerId, const QString
     return archiveFile(peerDir(peerId), {{"messageId", id}, {"outgoing", true}});
 }
 
+QVariantMap ChatHistory::originalAttachmentArchive(const QString &peerId, const QString &id, bool outgoing) const {
+    if (!isUuid(peerId) || !isUuid(id) || root_.isEmpty() || scope_.isEmpty()) return {};
+    const auto directory = peerDir(peerId);
+    if (directory.isEmpty() || QFileInfo(root_).isSymLink() || QFileInfo(scope_).isSymLink()
+            || QFileInfo(directory).isSymLink() || QFileInfo(QDir(directory).filePath("chat.json")).isSymLink()) return {};
+    for (const auto &value : load(peerId)) {
+        const auto row = value.toMap();
+        if (row.value("messageId").toString() != id || row.value("outgoing").toBool() != outgoing) continue;
+        const auto kind = row.value("kind").toString(), delivery = row.value("delivery").toString();
+        if ((kind != "file" && kind != "voice") || row.contains("_linkedHistoryOrigin") || row.value("hiddenLocal").toBool()
+            || row.value("messageDeleted").toBool() || row.value("fileRemoved").toBool()
+            || row.value("_nearbyQueued").toBool() || row.value("_relayQueued").toBool()
+            || row.value("_streamQueued").toBool() || row.contains("_nearbyMutationOp")
+            || (outgoing && delivery != "sent" && delivery != "read")) return {};
+        const auto path = archiveFile(directory, row);
+        const QFileInfo file(path);
+        if (path.isEmpty() || row.value("archivePath").toString() != path || !file.isFile() || file.isSymLink()
+            || file.canonicalPath().isEmpty() || file.canonicalPath() != QFileInfo(directory).canonicalFilePath()) return {};
+        const auto index = readObject(QDir(directory).filePath("chat.json"));
+        return {{"peer", peerId}, {"message", id}, {"outgoing", outgoing}, {"kind", kind},
+                {"name", row.value("name").toString()}, {"archivePath", file.canonicalFilePath()},
+                {"peerName", index.value("name").toString().left(80)}, {"at", QString::number(row.value("receivedAt").toLongLong())},
+                {"read", outgoing ? delivery == "read" : !row.value("homeUnread").toBool()}};
+    }
+    return {};
+}
+
+bool ChatHistory::materializeLinkedAttachment(const LinkedAttachmentStore &store, const QString &scope,
+        const LinkedAttachmentStore::Manifest &m, const QString &origin, const QJsonObject &meta,
+        const LinkedAttachmentStore::Authorize &authorized) const {
+    // All callers must bind this to the current authenticated source scope.
+    // The path comes from the verified store, never from wire metadata.
+    if (!isUuid(origin) || !authorized || !authorized(scope, m)
+            || !LinkedAttachmentStore::validArchiveMetadata(meta,m) || meta.value("origin").toString()!=origin) return false;
+    const auto at=meta.value("at").toString().toLongLong();
+    const auto source = store.verifiedPath(scope, m, authorized);
+    if (source.isEmpty()) return false;
+    const auto directory = peerDir(m.peer);
+    if (directory.isEmpty() || QFileInfo(root_).isSymLink() || QFileInfo(scope_).isSymLink()
+            || QFileInfo(directory).isSymLink() || !QDir().mkpath(directory)) return false;
+    const auto indexPath = QDir(directory).filePath("chat.json");
+    if (QFileInfo(indexPath).isSymLink()) return false;
+    auto index = readObject(indexPath);
+    if (QFileInfo::exists(indexPath) && index.isEmpty()) return false;
+    auto rows = index.value("rows").toList();
+    if (index.value("discarded").toStringList().contains(m.message)) return false;
+    bool duplicate = false, upgraded = false;
+    for (auto &value : rows) {
+        auto row = value.toMap();
+        if (row.value("messageId").toString() != m.message || row.value("outgoing").toBool() != m.outgoing) continue;
+        // Never overwrite an original or a replica attributed to another origin.
+        if (row.value("_linkedHistoryOrigin").toString() != origin
+            || row.value("_linkedAttachmentHash").toString() != QString::fromLatin1(m.sha256.toHex())
+            || row.value("kind").toString() != m.kind || row.value("name").toString() != m.name
+            || row.value("receivedAt").toLongLong() != at || row.value("hiddenLocal").toBool() || row.value("messageDeleted").toBool()
+            || row.value("fileRemoved").toBool()) return false;
+        const QMap<QString,QString> evidence{{"_linkedPeerPin","peerPin"},{"_linkedRemoteOwner","ownerId"},
+            {"_linkedRemoteOwnerPin","ownerPin"},{"_linkedSourcePin","originPin"},{"_linkedAccountPrincipal","account"}};
+        for(auto it=evidence.cbegin();it!=evidence.cend();++it) {
+            const auto prior=row.value(it.key()).toString(), next=meta.value(it.value()).toString();
+            if(!prior.isEmpty()&&prior!=next)return false;
+            if(!row.contains(it.key())||prior!=next){row[it.key()]=next;upgraded=true;}
+        }
+        if(row.contains("_linkedAttachmentBytes")&&row.value("_linkedAttachmentBytes").toLongLong()!=m.bytes)return false;
+        if(!row.contains("_linkedAttachmentBytes")){row["_linkedAttachmentBytes"]=m.bytes;upgraded=true;}
+        value=row;
+        duplicate = true;
+        break;
+    }
+    const auto path = archiveFile(directory, {{"messageId", m.message}, {"outgoing", m.outgoing}});
+    const QFileInfo target(path);
+    if (target.isSymLink() || !authorized(scope,m)) return false;
+    auto verifyOrCopy = [&] {
+        if (target.exists()) {
+            if (!target.isFile() || target.size() != m.bytes) return false;
+            QFile existing(path);
+            if (!existing.open(QIODevice::ReadOnly)) return false;
+            QCryptographicHash hash(QCryptographicHash::Sha256);
+            qint64 count = 0;
+            while (count < m.bytes) {
+                if (!authorized(scope,m)) return false;
+                const auto data = existing.read(qMin<qint64>(LinkedAttachmentStore::ChunkBytes,m.bytes-count));
+                if (data.isEmpty()) return false;
+                hash.addData(data); count += data.size();
+            }
+            return count == m.bytes && existing.atEnd() && hash.result() == m.sha256;
+        }
+        QFile input(source);
+        if (!input.open(QIODevice::ReadOnly) || input.size() != m.bytes) return false;
+        QSaveFile output(path);
+        output.setDirectWriteFallback(false);
+        if (!output.open(QIODevice::WriteOnly) || !output.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner))
+            return false;
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        qint64 count = 0;
+        while (count < m.bytes) {
+            if (!authorized(scope,m)) return false;
+            const auto data = input.read(qMin<qint64>(LinkedAttachmentStore::ChunkBytes,m.bytes-count));
+            if (data.isEmpty() || output.write(data) != data.size()) return false;
+            hash.addData(data); count += data.size();
+        }
+        return count == m.bytes && input.atEnd() && hash.result() == m.sha256 && authorized(scope,m)
+            && !QFileInfo::exists(path) && output.commit();
+    };
+    if (!verifyOrCopy() || !authorized(scope,m)) return false;
+    if (duplicate) {
+        if(!upgraded)return true;
+        index["rows"]=rows;return authorized(scope,m)&&writeObject(indexPath,index);
+    }
+    QVariantMap row{{"messageId",m.message}, {"kind",m.kind}, {"name",m.name}, {"outgoing",m.outgoing},
+        {"delivery",m.outgoing && meta.value("read").toBool() ? "read" : "sent"}, {"receivedAt",at},
+        {"time",QDateTime::fromMSecsSinceEpoch(at).toString("HH:mm")}, {"_linkedHistoryOrigin",origin},
+        {"_linkedAttachmentHash",QString::fromLatin1(m.sha256.toHex())}, {"_linkedAttachmentBytes",m.bytes}, {"archived",true},
+        {"_linkedPeerPin",meta.value("peerPin").toString()}, {"_linkedRemoteOwner",meta.value("ownerId").toString()},
+        {"_linkedRemoteOwnerPin",meta.value("ownerPin").toString()}, {"_linkedSourcePin",meta.value("originPin").toString()},
+        {"_linkedAccountPrincipal",meta.value("account").toString()}};
+    if (m.kind == "file") row["_fileSize"] = m.bytes;
+    if (!m.outgoing && !meta.value("read").toBool()) row["homeUnread"] = true;
+    qsizetype i = 0;
+    while (i < rows.size() && rows.at(i).toMap().value("receivedAt").toLongLong() <= at) ++i;
+    rows.insert(i,row);
+    if (index.value("name").toString().isEmpty()) index["name"] = meta.value("peerName").toString();
+    index["rows"] = rows;
+    // Keep all existing archive bytes and rows as with ordinary save().
+    // If metadata commit fails, verified bytes are retained for safe retry.
+    return authorized(scope,m) && writeObject(indexPath,index);
+}
+
 QString ChatHistory::queuedAttachmentData(const QVariantMap &row) const {
     const auto existing = row.value("data").toString();
     if (!existing.isEmpty()) return existing;
@@ -395,40 +510,4 @@ QString ChatHistory::queuedAttachmentData(const QVariantMap &row) const {
         || file.size() != expected) return {};
     const auto data = file.read(expected + 1);
     return data.size() == expected ? QString::fromLatin1(data.toBase64()) : QString{};
-}
-
-void ChatHistory::pruneAttachments() const {
-    constexpr auto maxScan = 20000;
-    QList<QFileInfo> files;
-    qint64 bytes = 0;
-    QDirIterator iter(root_, {"*.bin"}, QDir::Files | QDir::NoSymLinks, QDirIterator::Subdirectories);
-    while (iter.hasNext() && files.size() < maxScan) {
-        iter.next();
-        auto info = iter.fileInfo();
-        bytes += info.size();
-        files.push_back(std::move(info));
-    }
-    if (bytes <= maxArchive) return;
-    std::sort(files.begin(), files.end(), [](const auto &a, const auto &b) { return a.lastModified() < b.lastModified(); });
-    QHash<QString, QSet<QString>> protectedByDirectory;
-    for (const auto &file : files) {
-        if (bytes <= maxArchive) break;
-        if (file.fileName().startsWith(QStringLiteral("out-"))) {
-            const auto directory = file.absolutePath();
-            if (!protectedByDirectory.contains(directory)) {
-                QSet<QString> protectedFiles;
-                const auto rows = readObject(QDir(directory).filePath(QStringLiteral("chat.json")))
-                    .value("rows").toList();
-                for (const auto &entry : rows) {
-                    const auto row = entry.toMap();
-                    if ((row.value("_nearbyQueued").toBool() || row.value("_relayQueued").toBool())
-                        && row.value("outgoing").toBool())
-                        protectedFiles.insert(QFileInfo(archiveFile(directory, row)).fileName());
-                }
-                protectedByDirectory.insert(directory, protectedFiles);
-            }
-            if (protectedByDirectory.value(directory).contains(file.fileName())) continue;
-        }
-        if (QFile::remove(file.absoluteFilePath())) bytes -= file.size();
-    }
 }

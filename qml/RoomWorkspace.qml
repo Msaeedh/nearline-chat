@@ -160,7 +160,11 @@ Item {
         app: view.app
         mode: "pins"
         rows: roomHistoryScroll.displayedRows.filter(row => row.pinnedLocal || view.sharedPin(row))
-        onChosen: row => view.app.jumpConversationMessage(timeline, roomHistoryScroll.displayedRows, row.messageId)
+        unpinLocal: row => view.relay.setMessagePinnedHere(row.messageId, false, true)
+        canUnpinShared: row => view.sharedPin(row) && view.relay.roomAdministration
+            && (view.relay.roomOwner || view.relay.roomModerator)
+        unpinShared: row => view.relay.roomAdmin("unpin", {sender: row.activityAuthor, message: row.messageId})
+        onChosen: row => view.app.jumpConversationMessage(timeline, roomHistoryScroll.displayedRows, row.messageId, true)
     }
     ConversationBrowser {
         id: roomMentions
@@ -319,6 +323,10 @@ Item {
             sendRoomVoice()
     }
     function sendRoomVoice() {
+        if (!attachments.voiceDraft.data) {
+            sendNotice = qsTr("Save the long recording and attach it as a file.")
+            return
+        }
         if (canRecordRoomVoice && relay.sendRoomPayload(attachments.voiceDraft)) {
             discardRoomVoice()
             sendNotice = ""
@@ -929,6 +937,9 @@ Item {
                                       ? qsTr("Voice note") : message.modelData.kind === "file"
                                       ? (message.modelData.name || qsTr("Attachment")) : (message.modelData.text || "")
                                 textSize: view.prefs.chatFontSize || 15
+                                likeMessage: ["text", "room-text"].includes(message.modelData.kind)
+                                    && view.app.canQuickReact(true, message.modelData)
+                                    ? () => view.app.quickMessageReaction(true, message.modelData, "👍") : null
                             }
                             Quiet {
                                 readonly property string sizeLabel: attachments.displaySize(message.modelData)
@@ -976,6 +987,8 @@ Item {
                                 Layout.fillWidth: true
                                 app: view.app
                                 message: message.modelData
+                                removeOwnReaction: view.app.canQuickReact(true, message.modelData)
+                                    ? () => view.app.quickMessageReaction(true, message.modelData, "") : null
                             }
                         }
                     }
@@ -1071,6 +1084,11 @@ Item {
                 Accessible.name: glyph === "pause" ? qsTr("Pause voice note preview") : qsTr("Play voice note preview")
                 onClicked: attachments.play(attachments.voiceDraft)
             }
+            Pill {
+                visible: view.hasRoomVoiceDraft
+                text: qsTr("Save as")
+                onClicked: view.app.saveAttachment(attachments.voiceDraft)
+            }
             RoomIconAction {
                 visible: view.hasRoomVoiceDraft && view.voicePreviewActive
                 faceSize: 28
@@ -1142,7 +1160,7 @@ Item {
             spacing: 3
             Rectangle {
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.max(44, input.implicitHeight)
+                Layout.preferredHeight: Math.max(44, Math.min(120, input.implicitHeight) + 2)
                 radius: 14
                 color: view.app.raised
                 border.color: input.activeFocus ? view.app.accent : view.app.divider
@@ -1159,41 +1177,65 @@ Item {
                         Accessible.name: qsTr("Attach up to %1 files to this room").arg(view.roomFileCountLimit)
                         onClicked: view.chooseRoomFiles()
                     }
-                    TextField {
-                        id: input
-                        persistentSelection: true
-                        Keys.onShortcutOverride: event => {
-                            if (event.matches(StandardKey.Paste)) event.accepted = true
-                        }
-                        Keys.onPressed: event => {
-                            if (event.matches(StandardKey.Paste)) { roomEditing.paste(); event.accepted = true }
-                        }
-                        ComposerEditingMenu {
-                            id: roomEditing
-                            field: input
-                            app: view.app
-                            pastePhoto: view.pasteComposerPhoto
-                        }
-                        onTextChanged: if (!view.loadingDraft && view.roomStateKey.length && view.roomId === view.visibleDraftId)
-                            preferences.saveConversationDraft(view.roomStateKey, text)
-                        objectName: "roomMessageInput"
+                    ScrollView {
+                        id: inputScroll
                         Layout.fillWidth: true
-                        implicitHeight: Math.max(42, font.pixelSize + topPadding + bottomPadding + 3)
-                        leftPadding: 6
-                        rightPadding: 6
-                        placeholderText: view.relay.state === "online" ? qsTr("Message the room…") : qsTr("Waiting for connection…")
-                        Accessible.name: qsTr("Room message")
-                        enabled: view.relay.state === "online"
-                        maximumLength: 2147483647
-                        selectByMouse: true
-                        color: view.app.ink
-                        placeholderTextColor: view.app.hint
-                        onAccepted: if (view.prefs.sendOnEnter) view.sendFromComposer()
-                        onPreeditTextChanged: {
-                            if (view.pendingRoomSend.length && !preeditText.length)
-                                Qt.callLater(view.finishPendingRoomSend)
+                        Layout.preferredHeight: Math.min(120, input.implicitHeight)
+                        clip: true
+                        contentWidth: availableWidth
+                        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                        ScrollBar.vertical.policy: ScrollBar.AsNeeded
+                        function followCursor() {
+                            if (!contentItem || !input) return
+                            const y = input.cursorRectangle.y
+                            const bottom = y + input.cursorRectangle.height + input.bottomPadding
+                            if (y < contentItem.contentY) contentItem.contentY = Math.max(0, y - input.topPadding)
+                            else if (bottom > contentItem.contentY + availableHeight) contentItem.contentY = Math.max(0, bottom - availableHeight)
                         }
-                        background: Item {}
+                        TextArea {
+                            id: input
+                            textFormat: TextEdit.PlainText
+                            wrapMode: TextEdit.Wrap
+                            selectByKeyboard: true
+                            onCursorRectangleChanged: inputScroll.followCursor()
+                            persistentSelection: true
+                            Keys.onShortcutOverride: event => {
+                                if (event.matches(StandardKey.Paste)) event.accepted = true
+                            }
+                            Keys.onPressed: event => {
+                                if (event.matches(StandardKey.Paste)) { roomEditing.paste(); event.accepted = true }
+                                else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                                         && !(event.modifiers & Qt.ShiftModifier) && view.prefs.sendOnEnter) {
+                                    event.accepted = true
+                                    view.sendFromComposer()
+                                }
+                            }
+                            ComposerEditingMenu {
+                                id: roomEditing
+                                field: input
+                                app: view.app
+                                pastePhoto: view.pasteComposerPhoto
+                            }
+                            onTextChanged: if (!view.loadingDraft && view.roomStateKey.length && view.roomId === view.visibleDraftId)
+                                preferences.saveConversationDraft(view.roomStateKey, text)
+                            objectName: "roomMessageInput"
+                            implicitHeight: Math.max(42, contentHeight + topPadding + bottomPadding + 3)
+                            leftPadding: 6
+                            rightPadding: 6
+                            placeholderText: view.relay.state === "online" ? qsTr("Message the room…") : qsTr("Waiting for connection…")
+                            Accessible.name: qsTr("Room message")
+                            enabled: view.relay.state === "online"
+
+                            selectByMouse: true
+                            color: view.app.ink
+                            placeholderTextColor: view.app.hint
+
+                            onPreeditTextChanged: {
+                                if (view.pendingRoomSend.length && !preeditText.length)
+                                    Qt.callLater(view.finishPendingRoomSend)
+                            }
+                            background: Item {}
+                        }
                     }
                     RoomIconAction {
                         objectName: "recordRoomVoiceButton"

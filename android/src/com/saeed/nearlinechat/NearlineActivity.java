@@ -31,6 +31,8 @@ public final class NearlineActivity extends QtActivity {
     private static volatile Context application;
     private static volatile boolean nearbyMulticastRequested;
     private static volatile boolean backgroundDeliveryWanted;
+    private static final AtomicBoolean indexedStorageProbe = new AtomicBoolean();
+    public static boolean consumeIndexedStorageProbe() { return indexedStorageProbe.getAndSet(false); }
     // Owned and touched on the Android main looper, not by an Activity
     // instance: the foreground delivery session also needs LAN discovery.
     private static final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -91,6 +93,7 @@ public final class NearlineActivity extends QtActivity {
     @Override
     public void onCreate(Bundle state) {
         application = getApplicationContext();
+        indexedStorageProbe.set(getIntent() != null && getIntent().getBooleanExtra("nearline_indexed_storage_probe", false));
         NearlineClipboard.attach(application);
         NearlineClipboard.accept(getIntent());
         stageInvite(getIntent());

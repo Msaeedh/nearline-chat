@@ -9,6 +9,15 @@ Popup {
     required property var app
     property string mode: "search"
     property var rows: []
+    property var unpinLocal: null
+    property string localUnpinLabel: qsTr("Unpin for me")
+    property var canUnpinShared: null
+    property var unpinShared: null
+    property string errorNotice: ""
+    function removePin(row, shared) {
+        const handler = shared ? unpinShared : unpinLocal
+        errorNotice = handler && handler(row) ? "" : qsTr("Could not remove this pin. Try again.")
+    }
     signal chosen(var message)
     signal mentionsSeen(string roomId, var messageIds)
     function markVisibleMentions() {
@@ -40,6 +49,7 @@ Popup {
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     background: Rectangle { radius: 14; color: browser.app.sidebar; border.color: browser.app.divider }
     onOpened: {
+        errorNotice = ""
         query.clear()
         dateQuery.clear()
         files.currentIndex = 0
@@ -205,6 +215,13 @@ Popup {
             text: browser.mode === "mentions" ? qsTr("No recent @mentions in your joined Rooms.")
                 : browser.mode === "pins" ? qsTr("No pinned messages in this chat.") : qsTr("No matching messages in the available history.")
         }
+        Label {
+            visible: browser.errorNotice.length > 0
+            Layout.fillWidth: true
+            color: browser.app.accent
+            wrapMode: Text.Wrap
+            text: browser.errorNotice
+        }
         ListView {
             id: resultList
             Layout.fillHeight: true
@@ -213,18 +230,24 @@ Popup {
             spacing: 3
             model: browser.matches
             ScrollBar.vertical: ScrollBar { LayoutMirroring.enabled: false; anchors.right: parent.right }
-            delegate: NLButton {
-                id: result
+            delegate: ColumnLayout {
+                id: resultRow
                 required property var modelData
                 width: ListView.view.width
+                spacing: 2
+                NLButton {
+                id: result
+                readonly property var modelData: resultRow.modelData
+                Layout.fillWidth: true
                 implicitHeight: 55
                 base: browser.app.raised; ink: browser.app.ink; stroke: browser.app.divider; focusColor: browser.app.accent
-                Accessible.name: browser.displayed(modelData)
+                objectName: "conversationResult_" + (modelData.messageId || modelData.id)
+                Accessible.name: (browser.mode === "pins" ? qsTr("Show original: ") : "") + browser.displayed(modelData)
                 contentItem: ColumnLayout {
                     spacing: 1
                     Label {
                         Layout.fillWidth: true
-                        text: [result.modelData.roomName, result.modelData.sender || result.modelData.senderName, browser.dateOf(result.modelData), result.modelData.time].filter(Boolean).join(" · ")
+                        text: [browser.mode === "pins" ? qsTr("Show original") : "", result.modelData.roomName, result.modelData.sender || result.modelData.senderName, browser.dateOf(result.modelData), result.modelData.time].filter(Boolean).join(" · ")
                         color: browser.app.hint
                         textFormat: Text.PlainText
                         elide: Text.ElideRight
@@ -241,6 +264,27 @@ Popup {
                     const chosen = modelData
                     browser.close()
                     browser.chosen(chosen)
+                }
+                }
+                RowLayout {
+                    visible: browser.mode === "pins"
+                        && (!!browser.unpinLocal && !!resultRow.modelData.pinnedLocal
+                            || !!browser.unpinShared && !!browser.canUnpinShared && browser.canUnpinShared(resultRow.modelData))
+                    Layout.fillWidth: true
+                    Item { Layout.fillWidth: true }
+                    NLButton {
+                        objectName: "unpinLocal_" + (resultRow.modelData.messageId || resultRow.modelData.id)
+                        visible: !!browser.unpinLocal && !!resultRow.modelData.pinnedLocal
+                        text: browser.localUnpinLabel
+                        base: browser.app.raised; ink: browser.app.ink; stroke: browser.app.divider; focusColor: browser.app.accent
+                        onClicked: browser.removePin(resultRow.modelData, false)
+                    }
+                    NLButton {
+                        visible: !!browser.unpinShared && !!browser.canUnpinShared && browser.canUnpinShared(resultRow.modelData)
+                        text: qsTr("Unpin for room")
+                        base: browser.app.raised; ink: browser.app.ink; stroke: browser.app.divider; focusColor: browser.app.accent
+                        onClicked: browser.removePin(resultRow.modelData, true)
+                    }
                 }
             }
         }

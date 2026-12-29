@@ -20,7 +20,7 @@ inline void hide(QVariantMap &row) {
 }
 inline void tombstone(QVariantMap &row) {
     row["messageDeleted"] = true;
-    for (const auto *key : {"pinnedLocal", "homeUnread", "text", "replyTo", "name", "data",
+    for (const auto *key : {"pinnedLocal", "homeUnread", "text", "replyTo", "_linkedReplyTo", "_linkedReplyTargetKey", "_linkedReplyTargetEvidence", "_linkedReplyKnown", "name", "data",
                            "archivePath", "localCopy", "canCancel", "myReaction", "peerReaction"})
         row.remove(QString::fromLatin1(key));
     // ChatHistory will remove app-managed archive copies, not exported paths.

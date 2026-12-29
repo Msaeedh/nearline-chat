@@ -362,6 +362,66 @@ int main(int argc, char **argv) {
         const auto copy = bFiles.copyUrl(bFiles.downloads().first().toMap().value("id").toString());
         CHECK(sha256(copy.toLocalFile()) == expected);
     }
+    // Lossless settled history, including original archive bytes and all saved peers.
+    {
+        app.setApplicationName(appA);
+        ChatHistory retained(QStringLiteral("nearby-v1"));
+        const auto olderPeer=QUuid::createUuid().toString(QUuid::WithoutBraces);
+        QVariantMap attachmentRow{{"messageId", QUuid::createUuid().toString(QUuid::WithoutBraces)},
+            {"kind","file"}, {"name","original.bin"}, {"outgoing",false},
+            {"data",QString::fromLatin1(attachment.toBase64())}, {"delivery","sent"}};
+        retained.archive(olderPeer, attachmentRow);
+        const auto originalPath=attachmentRow.value("archivePath").toString();
+        CHECK(QFile::exists(originalPath));
+        QVariantList rows{attachmentRow};
+        for(int i=0;i<180;++i) rows.append(QVariantMap{{"messageId",QUuid::createUuid().toString(QUuid::WithoutBraces)},
+            {"kind","text"},{"text",QString("Settled %1").arg(i)},{"outgoing",false},{"delivery","sent"}});
+        CHECK(retained.save(olderPeer,"Older conversation",rows));
+        for(int i=0;i<50;++i) {
+            const auto contact=QUuid::createUuid().toString(QUuid::WithoutBraces);
+            CHECK(retained.save(contact,QString("Retained %1").arg(i),{QVariantMap{
+                {"messageId",QUuid::createUuid().toString(QUuid::WithoutBraces)},{"kind","text"},{"text","Saved"}}}));
+        }
+        CHECK(retained.savedPeers().size()>48);
+        CHECK(retained.load(olderPeer).size()==181);
+        CHECK(!retained.save(olderPeer,"Older conversation",{rows.last()}));
+        CHECK(retained.load(olderPeer).size()==181);
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+        // Sparse fixture: logical size >1GiB, no correspondingly large physical write.
+        const auto sparseId=QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const auto sparsePath=retained.outgoingAttachmentPath(olderPeer,sparseId);
+        QFile sparse(sparsePath);
+        CHECK(sparse.open(QIODevice::WriteOnly)&&sparse.resize(1024LL*1024*1024+1));
+        sparse.close();
+        rows.append(QVariantMap{{"messageId",sparseId},{"kind","file"},{"name","sparse.bin"},
+            {"outgoing",true},{"delivery","sent"},{"archivePath",sparsePath},{"_newArchive",true}});
+        CHECK(retained.save(olderPeer,"Older conversation",rows));
+        CHECK(QFile::exists(originalPath)&&QFile::exists(sparsePath));
+#endif
+        a.reset();
+        a=std::make_unique<PeerHub>(aOpts);
+        a->selectPeer(olderPeer);
+        CHECK(a->messages().size()==rows.size());
+        CHECK(a->send("New message after retaining all settled rows"));
+        CHECK(a->messages().size()==rows.size()+1);
+        a.reset();
+        a=std::make_unique<PeerHub>(aOpts);
+        a->selectPeer(olderPeer);
+        CHECK(a->messages().size()==rows.size()+1);
+        CHECK(a->messages().first().toMap().value("archivePath").toString()==originalPath);
+        QFile savedFile(originalPath);
+        CHECK(savedFile.open(QIODevice::ReadOnly)&&savedFile.readAll()==attachment);
+        savedFile.close();
+        CHECK(a->clearSelectedChat());
+        CHECK(retained.load(olderPeer).isEmpty()&&!QFile::exists(originalPath));
+        CHECK(retained.discardedIncoming(olderPeer).size()==181);
+        a.reset();
+        a=std::make_unique<PeerHub>(aOpts);
+        a->selectPeer(olderPeer);
+        CHECK(a->messages().isEmpty());
+        CHECK(retained.clear(olderPeer));
+        a->selectPeer(bobId);
+    }
     // Exceed both the old enqueue (48) and in-memory history (120) limits.
     app.setApplicationName(appA);
     b->setActive(false);

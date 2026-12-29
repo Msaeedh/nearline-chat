@@ -30,9 +30,23 @@ ApplicationWindow {
     property int homeTab: 0
     property string rememberedDesktopRoom: ""
     property string rememberedDesktopPeer: ""
-    onHomeTabChanged: selectedHomeChats = []
+    onHomeTabChanged: { moveHomeChatId = ""; selectingHomeChats = false; selectedHomeChats = []; if (peopleList) peopleList.cancelReorder() }
     property bool selectingHomeChats: false
     property var selectedHomeChats: []
+    property string moveHomeChatId: ""
+    onSelectingHomeChatsChanged: if (!selectingHomeChats) moveHomeChatId = ""
+    onSelectedHomeChatsChanged: if (moveHomeChatId.length && (selectedHomeChats.length !== 1 || selectedHomeChats[0] !== "peer:" + moveHomeChatId)) moveHomeChatId = ""
+    readonly property bool canStartHomeMove: homeTab === 0 && selectedHomeChats.length === 1
+        && selectedHomeChats[0].startsWith("peer:") && !unifiedByPeer[selectedHomeChats[0].slice(5)]
+        && !!nearbyDisplayById[selectedHomeChats[0].slice(5)]
+    readonly property bool homeMoveHasDestination: {
+        if (!canStartHomeMove) return false
+        const source = selectedHomeChats[0].slice(5)
+        const pins = preferences.conversationPins
+        return sortedNearby.some(peer => peer.id !== source && pins.includes("peer:" + peer.id) === pins.includes("peer:" + source))
+    }
+
+
     readonly property var pairedNearbyIds: (localPairing.devices || []).map(device => device.device_id)
     readonly property var knownLinkedIds: (localPairing.knownDevices || localPairing.devices || []).map(device => device.device_id)
     readonly property var ownNearbyDevices: (deviceCompanion.devices || [])
@@ -40,8 +54,32 @@ ApplicationWindow {
         device.localSessionAvailable || !!nearbyById[device.device_id])
     // Device IDs still address their individual chats and linked tools. Only
     // fold the public list on a reciprocally verified live profile claim.
-    readonly property var sortedNearby: sortedChats(lanMesh.peers, "peer:")
-        .filter(peer => !knownLinkedIds.includes(peer.id) && !shownLinkedOwner(peer))
+    // Developer-gated grouping is only for the public Nearby chat list.
+    // The full physical-peer map below remains unchanged for Device Tools.
+    readonly property var unifiedGroups: lanMesh.experimentalUnifiedGroups || []
+    readonly property var unifiedByPeer: {
+        const result = Object.create(null)
+        for (const group of unifiedGroups)
+            for (const peer of group.transportPeerIds) result[peer] = group
+        return result
+    }
+    readonly property var nearbyDisplayPeers: lanMesh.peers.filter(peer => {
+        if (knownLinkedIds.includes(peer.id)) return false
+        const group = unifiedByPeer[peer.id]
+        return group ? group.representative === peer.id : !shownLinkedOwner(peer)
+    }).map(peer => {
+        const group = unifiedByPeer[peer.id]
+        if (!group) return peer
+        const message = group.messages.length ? group.messages[group.messages.length - 1] : ({})
+        return Object.assign({}, peer, { name: group.name || peer.name, unread: group.unread,
+            online: group.online, lastActivity: group.lastActivity, lastKind: message.kind || "", lastText: message.text || "" })
+    })
+    readonly property var nearbyDisplayById: {
+        const byId = Object.create(null)
+        for (const peer of nearbyDisplayPeers) byId[peer.id] = peer
+        return byId
+    }
+    readonly property var sortedNearby: sortedChats(nearbyDisplayPeers, "peer:")
     readonly property int nearbyOnlineContactCount: lanMesh.peers.filter(peer => peer.online && !shownLinkedOwner(peer)).length
     function shownLinkedOwner(peer) {
         const ownerId = peer.linkedProfileOwner || ""
@@ -59,20 +97,89 @@ ApplicationWindow {
     }
     ListModel { id: nearbyRows }
     onSortedNearbyChanged: Qt.callLater(updateNearbyRows)
+    function nearbyOrdering() {
+        const saved = preferences.nearbyManualOrder
+        if (!saved.ids || !saved.ids.length) return sortedNearby.map(peer => peer.id)
+        const visible = new Set(sortedNearby.map(peer => peer.id))
+        const ids = saved.ids.filter(id => visible.has(id))
+        const newIds = sortedNearby.filter(peer => !ids.includes(peer.id))
+        // Promote only conversations whose actual message activity advanced.
+        const advanced = sortedNearby.filter(peer => ids.includes(peer.id)
+            && Number(peer.lastActivity || 0) > Number((saved.activity || {})[peer.id] || 0))
+        const promoted = newIds.filter(peer => Number(peer.lastActivity || 0) > Number(saved.placedAt || 0)).concat(advanced)
+            .sort((a,b) => (b.lastActivity || 0) - (a.lastActivity || 0)).map(peer => peer.id)
+        const pins = preferences.conversationPins
+        const ordered = promoted.concat(ids.filter(id => !promoted.includes(id)),
+            newIds.filter(peer => !promoted.includes(peer.id)).map(peer => peer.id))
+        // Pinned chats remain in their own section.
+        return ordered.filter(id => pins.includes("peer:" + id)).concat(ordered.filter(id => !pins.includes("peer:" + id)))
+    }
+    function persistNearbyOrder(ids, placement) {
+        const saved = preferences.nearbyManualOrder
+        const activity = Object.assign({}, saved.activity || {})
+        for (const peer of sortedNearby) activity[peer.id] = Number(peer.lastActivity || 0)
+        // Keep unavailable entries so an offline conversation can return.
+        const others = (saved.ids || []).filter(id => !ids.includes(id))
+        preferences.nearbyManualOrder = {ids: ids.concat(others), activity: activity, placedAt: placement ? Date.now() : Number(saved.placedAt || 0)}
+    }
+    function reorderNearby(from, to) {
+        if (from < 0 || to < 0 || from >= nearbyRows.count || to >= nearbyRows.count || from === to) return false
+        const source = nearbyRows.get(from).nearbyPeerId
+        const dest = nearbyRows.get(to).nearbyPeerId
+        const pins = preferences.conversationPins
+        if (pins.includes("peer:" + source) !== pins.includes("peer:" + dest)) return false
+        nearbyRows.move(from, to, 1)
+        return true
+    }
+    function beginHomeMove() {
+        if (!homeMoveHasDestination || peopleList.dragId.length) return
+        moveHomeChatId = selectedHomeChats[0].slice(5)
+    }
+    function canMoveHomeChatTo(id) {
+        if (!moveHomeChatId.length || id === moveHomeChatId || !nearbyDisplayById[id]) return false
+        const pins = preferences.conversationPins
+        return pins.includes("peer:" + moveHomeChatId) === pins.includes("peer:" + id)
+    }
+    function moveHomeChatTo(id) {
+        if (!canMoveHomeChatTo(id)) return false
+        let from = -1, to = -1
+        for (let i=0; i<nearbyRows.count; ++i) {
+            const rowId = nearbyRows.get(i).nearbyPeerId
+            if (rowId === moveHomeChatId) from = i
+            if (rowId === id) to = i
+        }
+        if (!reorderNearby(from,to)) return false
+        moveHomeChatId = ""
+        saveNearbyRows()
+        updateNearbyRows()
+        return true
+    }
+    function saveNearbyRows() {
+        let ids = []
+        for (let i=0; i<nearbyRows.count; ++i) ids.push(nearbyRows.get(i).nearbyPeerId)
+        persistNearbyOrder(ids, true)
+        const pins = preferences.conversationPins.slice()
+        const ordered = ids.map(id => "peer:" + id).filter(key => pins.includes(key))
+        let next = 0
+        preferences.conversationPins = pins.map(key => ordered.includes(key) ? ordered[next++] : key)
+    }
     function updateNearbyRows() {
+        if (!peopleList || peopleList.dragId.length) return
+        const order = nearbyOrdering()
         // Only change the model for membership or ordering. Replacing the
         // array model on every heartbeat recreates delegates and reloads avatars.
-        const wanted = new Set(sortedNearby.map(peer => peer.id))
+        const wanted = new Set(order)
         for (let i = nearbyRows.count - 1; i >= 0; --i) {
             if (!wanted.has(nearbyRows.get(i).nearbyPeerId)) nearbyRows.remove(i)
         }
-        for (let i = 0; i < sortedNearby.length; ++i) {
-            const id = sortedNearby[i].id
+        for (let i = 0; i < order.length; ++i) {
+            const id = order[i]
             let current = i
             while (current < nearbyRows.count && nearbyRows.get(current).nearbyPeerId !== id) ++current
             if (current === nearbyRows.count) nearbyRows.insert(i, {nearbyPeerId: id})
             else if (current !== i) nearbyRows.move(current, i, 1)
         }
+        if (preferences.nearbyManualOrder.ids && preferences.nearbyManualOrder.ids.length) persistNearbyOrder(order)
     }
     readonly property var sortedRooms: sortedChats(rooms.roomList, "room:")
     function sortedChats(rows, kind) {
@@ -97,7 +204,13 @@ ApplicationWindow {
     function markChatsRead(keys) {
         for (const key of keys) {
             let ok = false
-            if (key.startsWith("peer:")) ok = lanMesh.markChatRead(key.slice(5))
+            if (key.startsWith("peer:")) {
+                const group = unifiedByPeer[key.slice(5)]
+                if (group) {
+                    for (const row of group.messages)
+                        if (row.homeUnread) lanMesh.readExperimentalUnified(group.conversationId, row.sourceRecordKey)
+                } else ok = lanMesh.markChatRead(key.slice(5))
+            }
             else if (key.startsWith("roomPeer:")) {
                 const parts = key.split(":")
                 if (parts.length === 3) ok = rooms.markChatRead(parts[1], parts[2])
@@ -108,7 +221,10 @@ ApplicationWindow {
     }
     function markAllConversationsRead() {
         for (const item of lanMesh.peers)
-            if (!pairedNearbyIds.includes(item.id)) lanMesh.markChatRead(item.id)
+            if (!pairedNearbyIds.includes(item.id) && !unifiedByPeer[item.id]) lanMesh.markChatRead(item.id)
+        for (const group of unifiedGroups)
+            for (const row of group.messages)
+                if (row.homeUnread) lanMesh.readExperimentalUnified(group.conversationId, row.sourceRecordKey)
         rooms.markAllChatsRead()
         if (accountClient.authenticated) accountClient.markAllChatsRead()
         for (const key of Object.keys(preferences.conversationState))
@@ -248,6 +364,8 @@ ApplicationWindow {
     readonly property color offlineDot: dark ? "#9ba9a1" : "#697970"
     readonly property string activePeerId: mesh.selectedPeerId || ""
     readonly property bool selected: activePeerId.length > 0
+    readonly property var activeUnifiedGroup: !internetMode && !myDevicesChat.length
+        ? (unifiedByPeer[activePeerId] || null) : null
     readonly property var peerData: mesh.peers
     readonly property var messageData: mesh.messages
     readonly property bool selectedOnline: {
@@ -908,6 +1026,10 @@ ApplicationWindow {
     }
     function sendAttachment() {
         if (!canAttach || !activeAttachment || attachmentOwner !== conversationKey) return
+        if (activeAttachment.kind === "voice" && !activeAttachment.data) {
+            composerNotice = qsTr("Save the long recording and attach it as a file.")
+            return
+        }
         const destination = conversationKey
         const staged = fileBatch.length ? fileBatch : [activeAttachment]
         let sent = 0
@@ -1579,15 +1701,7 @@ ApplicationWindow {
                                         }
                                     }
                                 }
-                                AppIconAction {
-                                    objectName: "homeSelectConversations"
-                                    glyph: win.selectingHomeChats ? "close" : "menu"
-                                    Accessible.name: win.selectingHomeChats ? qsTr("End selection") : qsTr("Select conversations")
-                                    onClicked: {
-                                        win.selectedHomeChats = []
-                                        win.selectingHomeChats = !win.selectingHomeChats
-                                    }
-                                }
+
                             }
                             Flow {
                                 id: homePinActions
@@ -1597,10 +1711,25 @@ ApplicationWindow {
                                 Layout.preferredWidth: 0
                                 visible: win.selectingHomeChats
                                 spacing: 4
-                                Action { width: Math.min(implicitWidth, homePinActions.width); objectName: "homePinSelected"; text: qsTr("Pin"); enabled: win.selectedHomeChats.length > 0; onClicked: win.saveSelectedPins(true) }
-                                Action { width: Math.min(implicitWidth, homePinActions.width); objectName: "homeUnpinSelected"; text: qsTr("Unpin"); enabled: win.selectedHomeChats.length > 0; onClicked: win.saveSelectedPins(false) }
-                                Action { text: "↑"; Accessible.name: qsTr("Move selected pin up"); enabled: win.selectedHomeChats.length === 1 && preferences.conversationPins.indexOf(win.selectedHomeChats[0]) >= 0; onClicked: win.moveSelectedPin(-1) }
-                                Action { text: "↓"; Accessible.name: qsTr("Move selected pin down"); enabled: win.selectedHomeChats.length === 1 && preferences.conversationPins.indexOf(win.selectedHomeChats[0]) >= 0; onClicked: win.moveSelectedPin(1) }
+                                Action { width: Math.min(implicitWidth, homePinActions.width); objectName: "homePinSelected"; visible: !win.moveHomeChatId.length; text: qsTr("Pin"); enabled: win.selectedHomeChats.length > 0; onClicked: win.saveSelectedPins(true) }
+                                Action { width: Math.min(implicitWidth, homePinActions.width); objectName: "homeUnpinSelected"; visible: !win.moveHomeChatId.length; text: qsTr("Unpin"); enabled: win.selectedHomeChats.length > 0; onClicked: win.saveSelectedPins(false) }
+                                Action {
+                                    objectName: "homeMoveToPosition"
+                                    width: Math.min(implicitWidth,homePinActions.width)
+                                    visible: win.canStartHomeMove && !win.moveHomeChatId.length
+                                    text: qsTr("Move to position…")
+                                    enabled: win.homeMoveHasDestination
+                                    onClicked: win.beginHomeMove()
+                                }
+                                Action { objectName: "homeEndSelection"; width: Math.min(implicitWidth, homePinActions.width); text: qsTr("Cancel"); onClicked: { if (win.moveHomeChatId.length) { win.moveHomeChatId = ""; return } win.selectedHomeChats = []; win.selectingHomeChats = false; peopleList.cancelReorder() } }
+                            }
+                            SmallText {
+                                objectName: "homeMovePositionHint"
+                                visible: !!win.moveHomeChatId.length
+                                Layout.fillWidth: true
+                                wrapMode: Text.WordWrap
+                                text: qsTr("Tap a new position in the same pinned section.")
+                                color: win.accent
                             }
                             Flow {
                                 id: homeReadActions
@@ -1608,12 +1737,12 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
                                 Layout.preferredWidth: 0
-                                visible: win.selectingHomeChats
+                                visible: win.selectingHomeChats && !win.moveHomeChatId.length
                                 spacing: 4
                                 Action {
                                     width: Math.min(implicitWidth, homeReadActions.width)
                                     text: qsTr("Select all")
-                                    onClicked: win.selectedHomeChats = (win.homeTab === 0 ? win.sortedNearby : win.sortedRooms)
+                                    onClicked: win.selectedHomeChats = (win.homeTab === 0 ? win.sortedNearby.filter(peer => !win.unifiedByPeer[peer.id]) : win.sortedRooms)
                                         .map(row => (win.homeTab === 0 ? "peer:" : "room:") + row.id)
                                 }
                                 Action {
@@ -1772,6 +1901,76 @@ ApplicationWindow {
                                                     model: nearbyRows
                                                     clip: true
                                                     spacing: 1
+                                                    property string dragId: ""
+                                                    property real dragY: 0
+                                                    property var originalOrder: []
+                                                    interactive: !dragId.length
+                                                    onVisibleChanged: if (!visible) cancelReorder()
+                                                    moveDisplaced: Transition {
+                                                        NumberAnimation { properties: "x,y"; duration: preferences.reduceMotion ? 0 : 140; easing.type: Easing.OutQuad }
+                                                    }
+                                                    function dragIndex() {
+                                                        for (let i=0; i<nearbyRows.count; ++i)
+                                                            if (nearbyRows.get(i).nearbyPeerId === dragId) return i
+                                                        return -1
+                                                    }
+                                                    function beginReorder(id, y) {
+                                                        if (dragId.length) return
+                                                        dragId = id
+                                                        originalOrder = []
+                                                        for (let i=0; i<nearbyRows.count; ++i) originalOrder.push(nearbyRows.get(i).nearbyPeerId)
+                                                        dragY = y
+                                                        updateDrag()
+                                                    }
+                                                    function updateDrag() {
+                                                        if (!dragId.length) return
+                                                        let to = Math.max(0, Math.min(nearbyRows.count-1,
+                                                            Math.floor((contentY + dragY - originY) / 49)))
+                                                        win.reorderNearby(dragIndex(), to)
+                                                    }
+                                                    function finishReorder() {
+                                                        if (!dragId.length) return
+                                                        dragId = ""
+                                                        win.saveNearbyRows()
+                                                        win.updateNearbyRows()
+                                                    }
+                                                    function cancelReorder() {
+                                                        if (!dragId.length) return
+                                                        dragId = ""
+                                                        for(let i=0; i<originalOrder.length; ++i) {
+                                                            let j=i
+                                                            while(j<nearbyRows.count && nearbyRows.get(j).nearbyPeerId !== originalOrder[i]) ++j
+                                                            if(j<nearbyRows.count && j!==i) nearbyRows.move(j,i,1)
+                                                        }
+                                                        win.updateNearbyRows()
+                                                    }
+                                                    Timer {
+                                                        interval: 16
+                                                        repeat: true
+                                                        running: peopleList.dragId.length > 0
+                                                        onTriggered: {
+                                                            const f = peopleList.dragY / Math.max(1, peopleList.height)
+                                                            const delta = f < .05 ? -12 : f < .15 ? -4 : f > .95 ? 12 : f > .85 ? 4 : 0
+                                                            if (!delta) return
+                                                            peopleList.contentY = Math.max(peopleList.originY,
+                                                                Math.min(peopleList.originY + Math.max(0,peopleList.contentHeight-peopleList.height), peopleList.contentY+delta))
+                                                            peopleList.updateDrag()
+                                                        }
+                                                    }
+                                                    Rectangle {
+                                                        parent: peopleList
+                                                        visible: peopleList.dragId.length > 0
+                                                        z: 100
+                                                        x: 4; width: peopleList.width - 8; height: 48
+                                                        y: Math.min(peopleList.height-height, Math.max(0, peopleList.dragY-height/2))
+                                                        color: win.raised; border.color: win.accent; radius: 11
+                                                        LabelText {
+                                                            anchors.fill: parent; anchors.margins: 7
+                                                            verticalAlignment: Text.AlignVCenter
+                                                            text: (win.nearbyById[peopleList.dragId] || {}).name || ""
+                                                            elide: Text.ElideRight
+                                                        }
+                                                    }
                                                     readonly property bool canPull: !win.lanPaused && !win.selectingHomeChats
                                                         && !win.nearbyRefreshing && win.homeTab === 0
                                                     readonly property bool touchRefresh: canPull && win.handheld
@@ -1809,13 +2008,17 @@ ApplicationWindow {
                                                     delegate: Button {
                                                         id: peerRow
                                                         required property string nearbyPeerId
-                                                        readonly property var modelData: win.nearbyById[nearbyPeerId]
+                                                        required property int index
+                                                        opacity: peopleList.dragId === nearbyPeerId ? 0 : 1
+                                                        readonly property var modelData: win.nearbyDisplayById[nearbyPeerId]
                                                             || ({ id: nearbyPeerId, name: "" })
-                                                        readonly property var linkedChats: win.linkedNearbyChats(modelData.id)
+                                                        readonly property var accountGroup: win.unifiedByPeer[nearbyPeerId] || null
+                                                        readonly property var linkedChats: accountGroup ? [] : win.linkedNearbyChats(modelData.id)
                                                         readonly property int contactUnread: (modelData.unread || 0)
                                                             + linkedChats.reduce((total, peer) => total + (peer.unread || 0), 0)
                                                         readonly property bool active: !win.internetMode && (modelData.id === win.activePeerId
-                                                            || linkedChats.some(peer => peer.id === win.activePeerId))
+                                                            || linkedChats.some(peer => peer.id === win.activePeerId)
+                                                            || (!!accountGroup && accountGroup.transportPeerIds.includes(win.activePeerId)))
                                                         objectName: "peerRow_" + modelData.id
                                                         width: peopleList.width
                                                         height: 48
@@ -1823,26 +2026,110 @@ ApplicationWindow {
                                                         readonly property string chatKey: "peer:" + modelData.id
                                                         readonly property bool pinned: preferences.conversationPins.indexOf(chatKey) >= 0
                                                         readonly property bool chosen: win.selectedHomeChats.indexOf(chatKey) >= 0
+                                                        readonly property bool moveDestination: win.canMoveHomeChatTo(nearbyPeerId)
                                                         Accessible.name: modelData.name + (contactUnread ? ", " + qsTr("%1 unread").arg(contactUnread) : "")
                                                         Accessible.description: [
-                                                            win.selectingHomeChats ? qsTr("Select conversation") : qsTr("Open conversation"),
+                                                            win.moveHomeChatId.length ? (moveDestination ? qsTr("Move selected conversation here") : qsTr("Not a move destination")) : win.selectingHomeChats ? (chosen ? qsTr("Hold again to reorder; Ctrl+Up or Ctrl+Down; or Move to position") : qsTr("Select conversation")) : qsTr("Open conversation; hold or Ctrl+Space to select"),
                                                             modelData.online ? qsTr("Online") : qsTr("Offline"),
                                                             pinned ? qsTr("Pinned") : ""
                                                         ].filter(Boolean).join(" · ")
-                                                        onClicked: {
-                                                            if (win.selectingHomeChats) { win.chooseHomeChat(chatKey); return }
+                                                        function openOrSelect() {
+                                                            if (peopleList.dragId.length) return
+                                                            if (win.moveHomeChatId.length) { win.moveHomeChatTo(nearbyPeerId); return }
+                                                            if (win.selectingHomeChats) { if (!accountGroup) win.chooseHomeChat(chatKey); return }
                                                             const pendingPhone = !(modelData.unread > 0) ? linkedChats.find(peer => peer.unread > 0) : null
                                                             win.enterNearby(pendingPhone ? pendingPhone.id : modelData.id)
                                                         }
-                                                        onPressAndHold: {
-                                                            if (!win.selectingHomeChats) {
-                                                                win.selectingHomeChats = true
-                                                                win.chooseHomeChat(chatKey)
+                                                        onClicked: openOrSelect()
+                                                        // Own both long-press stages with one stable pointer grab.
+                                                        // Child avatar/menu remain above this pointer area. Ancestor
+                                                        // SwipeView/Flickable can otherwise cancel the stationary hold
+                                                        // before its timer, so own row gestures and forward scrolling.
+                                                        MouseArea {
+                                                            id: reorderGrab
+                                                            anchors.fill: parent
+                                                            z: 1
+                                                            acceptedButtons: Qt.LeftButton
+                                                            preventStealing: true
+                                                            property bool didHold: false
+                                                            property bool wasChosen: false
+                                                            property bool scrolling: false
+                                                            property real pressY: 0
+                                                            property real previousY: 0
+                                                            property real lastTick: 0
+                                                            property real velocity: 0
+                                                            property bool startedAtTop: false
+                                                            onPressed: mouse => {
+                                                                didHold = false
+                                                                scrolling = false
+                                                                wasChosen = win.selectingHomeChats && peerRow.chosen
+                                                                peopleList.cancelFlick()
+                                                                pressY = reorderGrab.mapToItem(peopleList, mouse.x, mouse.y).y
+                                                                previousY = pressY
+                                                                lastTick = Date.now()
+                                                                velocity = 0
+                                                                startedAtTop = peopleList.atYBeginning
+                                                            }
+                                                            onPressAndHold: mouse => {
+                                                                if (scrolling) return
+                                                                didHold = true
+                                                                if (peerRow.accountGroup || win.moveHomeChatId.length) return
+                                                                if (wasChosen) peopleList.beginReorder(peerRow.nearbyPeerId,
+                                                                    reorderGrab.mapToItem(peopleList, mouse.x, mouse.y).y)
+                                                                else {
+                                                                    win.selectingHomeChats = true
+                                                                    if (!peerRow.chosen) win.chooseHomeChat(peerRow.chatKey)
+                                                                }
+                                                            }
+                                                            onPositionChanged: mouse => {
+                                                                const y = reorderGrab.mapToItem(peopleList, mouse.x, mouse.y).y
+                                                                if (peopleList.dragId === peerRow.nearbyPeerId) {
+                                                                    peopleList.dragY = y
+                                                                    peopleList.updateDrag()
+                                                                    return
+                                                                }
+                                                                if (!pressed || didHold) return
+                                                                if (!scrolling && Math.abs(y - pressY) < 8) return
+                                                                scrolling = true
+                                                                const delta = y - previousY
+                                                                const now = Date.now()
+                                                                velocity = Math.max(-1800, Math.min(1800, delta * 1000 / Math.max(12, now - lastTick)))
+                                                                previousY = y
+                                                                lastTick = now
+                                                                peopleList.contentY = Math.max(peopleList.originY,
+                                                                    Math.min(peopleList.originY + Math.max(0, peopleList.contentHeight-peopleList.height),
+                                                                        peopleList.contentY - delta))
+                                                            }
+                                                            onReleased: mouse => {
+                                                                if (peopleList.dragId === peerRow.nearbyPeerId) peopleList.finishReorder()
+                                                                else if (scrolling) {
+                                                                    if (startedAtTop && previousY - pressY > 56 && peopleList.canPull)
+                                                                        win.requestNearbyRefresh(false)
+                                                                    else if (Math.abs(velocity) > 80 && Date.now() - lastTick < 100)
+                                                                        peopleList.flick(0, velocity)
+                                                                }
+                                                            }
+                                                            onCanceled: if (peopleList.dragId === peerRow.nearbyPeerId) peopleList.cancelReorder()
+                                                            onClicked: mouse => {
+                                                                if (!didHold && !scrolling) {
+                                                                    peerRow.forceActiveFocus()
+                                                                    peerRow.openOrSelect()
+                                                                }
+                                                            }
+                                                        }
+                                                        Keys.onPressed: event => {
+                                                            if (event.key === Qt.Key_Escape && win.selectingHomeChats) {
+                                                                peopleList.cancelReorder(); win.selectingHomeChats = false; win.selectedHomeChats = []; event.accepted = true
+                                                            } else if (!accountGroup && event.key === Qt.Key_Space && (event.modifiers & Qt.ControlModifier)) {
+                                                                win.selectingHomeChats = true; win.chooseHomeChat(chatKey); event.accepted = true
+                                                            } else if (chosen && (event.modifiers & Qt.ControlModifier) && (event.key === Qt.Key_Up || event.key === Qt.Key_Down)) {
+                                                                if (win.reorderNearby(index,index + (event.key === Qt.Key_Up ? -1 : 1))) win.saveNearbyRows()
+                                                                event.accepted = true
                                                             }
                                                         }
                                                         TapHandler {
                                                             acceptedButtons: Qt.RightButton
-                                                            onTapped: { peerRowContext.openFor(peerRow, peoplePane) }
+                                                            onTapped: { if (!peerRow.accountGroup) peerRowContext.openFor(peerRow, peoplePane) }
                                                         }
                                                         NLConversationMenu {
                                                             id: peerRowContext
@@ -1854,7 +2141,7 @@ ApplicationWindow {
                                                         background: Rectangle {
                                                             radius: 13
                                                             color: peerRow.active || peerRow.chosen ? win.tone : ((peerRow.hovered || peerRow.down) ? win.raised : "transparent")
-                                                            border.color: peerRow.visualFocus ? win.accent : (peerRow.active ? win.divider : "transparent")
+                                                            border.color: peerRow.visualFocus || peerRow.moveDestination ? win.accent : (peerRow.active ? win.divider : "transparent")
                                                             border.width: peerRow.visualFocus ? 2 : 1
                                                         }
                                                         Rectangle {
@@ -1863,15 +2150,16 @@ ApplicationWindow {
                                                             height: 1; color: win.divider
                                                         }
                                                         contentItem: RowLayout {
+                                                            z: 2
                                                             spacing: 8
-                                                            LabelText { text: peerRow.chosen ? "☑" : "☐"; visible: win.selectingHomeChats; color: win.accent }
+                                                            LabelText { text: peerRow.chosen ? "☑" : "☐"; visible: win.selectingHomeChats && !peerRow.accountGroup; color: win.accent }
                                                             Avatar {
                                                                 person: peerRow.modelData.name
                                                                 photo: peerRow.modelData.photo || ""
                                                                 live: !!peerRow.modelData.online
                                                                 roundPhoto: true
                                                                 side: 34
-                                                                TapHandler { enabled: !win.selectingHomeChats; onTapped: win.showPeerProfile(peerRow.modelData, true) }
+                                                                TapHandler { enabled: !win.selectingHomeChats && !peerRow.accountGroup; onTapped: win.showPeerProfile(peerRow.modelData, true) }
                                                             }
                                                             ColumnLayout {
                                                                 Layout.fillWidth: true
@@ -1885,12 +2173,13 @@ ApplicationWindow {
                                                                     Layout.fillWidth: true
                                                                 }
                                                             }
-                                                            ConversationPin { visible: peerRow.pinned; ink: win.accent }
+                                                            SmallText { text: qsTr("Move here"); visible: peerRow.moveDestination; color: win.accent }
+                                                            ConversationPin { visible: peerRow.pinned && !win.moveHomeChatId.length; ink: win.accent }
                                                             SmallText { text: "●"; color: win.accent; visible: !!win.chatState(peerRow.chatKey).unread; Accessible.name: qsTr("Marked unread") }
                                                             CountBadge { count: peerRow.contactUnread }
                                                             AppIconAction {
                                                                 id: nearbyChatMenuButton
-                                                                visible: !win.selectingHomeChats
+                                                                visible: !win.selectingHomeChats && !peerRow.accountGroup
                                                                 faceSize: 28
                                                                 glyph: "menu"
                                                                 Accessible.name: qsTr("Conversation options")
@@ -1985,9 +2274,9 @@ ApplicationWindow {
                                                         readonly property bool pinned: preferences.conversationPins.indexOf(chatKey) >= 0
                                                         onClicked: win.selectingHomeChats ? win.chooseHomeChat(chatKey) : win.switchRoom(modelData.id)
                                                         onPressAndHold: {
-                                                            if (!win.selectingHomeChats) {
+                                                            if (!win.selectingHomeChats || !chosen) {
                                                                 win.selectingHomeChats = true
-                                                                win.chooseHomeChat(chatKey)
+                                                                if (!chosen) win.chooseHomeChat(chatKey)
                                                             }
                                                         }
                                                         TapHandler { acceptedButtons: Qt.RightButton; onTapped: sidebarRoomContext.openFor(sidebarRoom, peoplePane) }
@@ -2190,7 +2479,7 @@ ApplicationWindow {
                             objectName: "conversationFileDrop"
                             anchors.fill: parent
                             z: 5
-                            enabled: win.directFileDropTarget
+                            enabled: win.directFileDropTarget && !win.activeUnifiedGroup
                             accent: win.accent
                             surface: win.sidebar
                             hint: !win.canAttach ? qsTr("Open a conversation to attach files")
@@ -2199,8 +2488,22 @@ ApplicationWindow {
                             stageFiles: urls => win.stageDroppedFiles(urls)
                         }
 
+                        AccountConversationPane {
+                            id: unifiedPane
+                            anchors.fill: parent
+                            visible: !!win.activeUnifiedGroup
+                            group: win.activeUnifiedGroup
+                            theme: win
+                            hub: lanMesh
+                            preferences: win.wallpaperPreferences
+                            active: visible && win.messageViewingAllowed && win.active
+                            onBack: win.goBack()
+                            onOpenAttachment: row => attachments.openInViewer(row)
+                        }
                         ColumnLayout {
                             anchors.fill: parent
+                            visible: !win.activeUnifiedGroup
+                            enabled: visible
                             spacing: 0
 
                             Rectangle {
@@ -2495,6 +2798,8 @@ ApplicationWindow {
                                                         bodyText: messageRow.modelData.text || ""
                                                         suffix: messageRow.modelData.messageEdited ? " · " + qsTr("Edited") : ""
                                                         textSize: preferences.chatFontSize
+                                                        likeMessage: win.canQuickReact(false, messageRow.modelData)
+                                                            ? () => win.quickMessageReaction(false, messageRow.modelData, "👍") : null
                                                     }
                                                     MessageInteractions {
                                                         id: textReactions
@@ -2502,6 +2807,8 @@ ApplicationWindow {
                                                         app: win
                                                         message: messageRow.modelData
                                                         peerName: win.mesh.selectedPeerName
+                                                        removeOwnReaction: win.canQuickReact(false, messageRow.modelData)
+                                                            ? () => win.quickMessageReaction(false, messageRow.modelData, "") : null
                                                     }
                                                 }
                                             }
@@ -2605,6 +2912,8 @@ ApplicationWindow {
                                                         app: win
                                                         message: messageRow.modelData
                                                         peerName: win.mesh.selectedPeerName
+                                                        removeOwnReaction: win.canQuickReact(false, messageRow.modelData)
+                                                            ? () => win.quickMessageReaction(false, messageRow.modelData, "") : null
                                                     }
                                                 }
                                             }
@@ -2649,7 +2958,7 @@ ApplicationWindow {
                                             row: messageRow
                                             messageId: messageRow.modelData.messageId || ""
                                             leadingInset: directDivider.height
-                                            eligible: win.active && !messageRow.outbound && !messageRow.streamUnfinished
+                                            eligible: !win.activeUnifiedGroup && win.active && !messageRow.outbound && !messageRow.streamUnfinished
                                                       && !!messageRow.modelData.homeUnread
                                                       && win.messageViewingAllowed && directHistoryScroll.canTrackRead
                                             onViewed: directHistoryScroll.reportViewed(messageId)
@@ -2669,7 +2978,7 @@ ApplicationWindow {
                                     focusColor: win.accent
                                     onClicked: directAutoscroll.stop()
                                     onReadBatch: (targetConversation, ids) => {
-                                        if (targetConversation === win.conversationKey && win.activePeerId.length)
+                                        if (!win.activeUnifiedGroup && targetConversation === win.conversationKey && win.activePeerId.length)
                                             win.mesh.markVisibleRead(win.activePeerId, ids)
                                     }
                                 }
@@ -2849,6 +3158,11 @@ ApplicationWindow {
                                             Accessible.name: glyph === "pause" ? qsTr("Pause voice note preview") : qsTr("Play voice note preview")
                                             onClicked: attachments.play(win.activeAttachment)
                                         }
+                                        Action {
+                                            visible: !!win.activeAttachment && win.activeAttachment.kind === "voice"
+                                            text: qsTr("Save as")
+                                            onClicked: win.saveAttachment(win.activeAttachment)
+                                        }
                                         AppIconAction {
                                             visible: !!win.activeAttachment && win.activeAttachment.kind === "voice" && win.voicePreviewActive
                                             faceSize: 28
@@ -2863,7 +3177,7 @@ ApplicationWindow {
                                         spacing: 3
                                         Rectangle {
                                             Layout.fillWidth: true
-                                            Layout.preferredHeight: Math.max(44, composer.implicitHeight)
+                                            Layout.preferredHeight: Math.max(44, Math.min(120, composer.implicitHeight) + 2)
                                             color: win.raised
                                             radius: 14
                                             border.color: composer.activeFocus ? win.accent : win.divider
@@ -2880,45 +3194,68 @@ ApplicationWindow {
                                                     enabled: win.canAttach
                                                     onClicked: win.chooseFile()
                                                 }
-                                                TextField {
-                                                    id: composer
-                                                    selectByMouse: true
-                                                    persistentSelection: true
-                                                    onTextChanged: win.stash()
-                                                    Keys.onShortcutOverride: event => {
-                                                        if (event.matches(StandardKey.Paste)) event.accepted = true
-                                                    }
-                                                    Keys.onPressed: event => {
-                                                        if (event.matches(StandardKey.Paste)) { directEditing.paste(); event.accepted = true }
-                                                    }
-                                                    ComposerEditingMenu {
-                                                        id: directEditing
-                                                        field: composer
-                                                        app: win
-                                                        pastePhoto: win.pasteComposerPhoto
-                                                    }
-                                                    objectName: "messageInput"
+                                                ScrollView {
+                                                    id: composerScroll
                                                     Layout.fillWidth: true
-                                                    implicitHeight: Math.max(42, font.pixelSize + topPadding + bottomPadding + 3)
-                                                    enabled: win.selected
-                                                    placeholderText: win.canSendText && (win.internetMode || win.selectedOnline) ? qsTr("Write a message")
-                                                                     : win.internetMode ? qsTr("Write a draft") : qsTr("Write a message to queue")
-                                                    Accessible.name: qsTr("Message")
-                                                    color: win.ink
-                                                    placeholderTextColor: win.hint
-                                                    selectionColor: win.accent
-                                                    selectedTextColor: win.accentInk
-                                                    font.pixelSize: preferences.chatFontSize
-                                                    maximumLength: 2147483647
-                                                    leftPadding: 6
-                                                    rightPadding: 6
-                                                    background: Item {}
-                                                    onAccepted: if (preferences.sendOnEnter) win.sendFromComposer()
-                                                    onPreeditTextChanged: {
-                                                        if (win.pendingComposerSend.length && !preeditText.length)
-                                                            Qt.callLater(win.finishPendingComposer)
+                                                    Layout.preferredHeight: Math.min(120, composer.implicitHeight)
+                                                    clip: true
+                                                    contentWidth: availableWidth
+                                                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                                                    ScrollBar.vertical.policy: ScrollBar.AsNeeded
+                                                    function followCursor() {
+                                                        if (!contentItem || !composer) return
+                                                        const y = composer.cursorRectangle.y
+                                                        const bottom = y + composer.cursorRectangle.height + composer.bottomPadding
+                                                        if (y < contentItem.contentY) contentItem.contentY = Math.max(0, y - composer.topPadding)
+                                                        else if (bottom > contentItem.contentY + availableHeight) contentItem.contentY = Math.max(0, bottom - availableHeight)
                                                     }
-                                                    onTextEdited: win.composerNotice = ""
+                                                    TextArea {
+                                                        id: composer
+                                                        textFormat: TextEdit.PlainText
+                                                        wrapMode: TextEdit.Wrap
+                                                        selectByKeyboard: true
+                                                        onCursorRectangleChanged: composerScroll.followCursor()
+                                                        selectByMouse: true
+                                                        persistentSelection: true
+                                                        onTextChanged: { win.composerNotice = ""; win.stash() }
+                                                        Keys.onShortcutOverride: event => {
+                                                            if (event.matches(StandardKey.Paste)) event.accepted = true
+                                                        }
+                                                        Keys.onPressed: event => {
+                                                            if (event.matches(StandardKey.Paste)) { directEditing.paste(); event.accepted = true }
+                                                            else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                                                                     && !(event.modifiers & Qt.ShiftModifier) && preferences.sendOnEnter) {
+                                                                event.accepted = true
+                                                                win.sendFromComposer()
+                                                            }
+                                                        }
+                                                        ComposerEditingMenu {
+                                                            id: directEditing
+                                                            field: composer
+                                                            app: win
+                                                            pastePhoto: win.pasteComposerPhoto
+                                                        }
+                                                        objectName: "messageInput"
+                                                        implicitHeight: Math.max(42, contentHeight + topPadding + bottomPadding + 3)
+                                                        enabled: win.selected
+                                                        placeholderText: win.canSendText && (win.internetMode || win.selectedOnline) ? qsTr("Write a message")
+                                                                         : win.internetMode ? qsTr("Write a draft") : qsTr("Write a message to queue")
+                                                        Accessible.name: qsTr("Message")
+                                                        color: win.ink
+                                                        placeholderTextColor: win.hint
+                                                        selectionColor: win.accent
+                                                        selectedTextColor: win.accentInk
+                                                        font.pixelSize: preferences.chatFontSize
+
+                                                        leftPadding: 6
+                                                        rightPadding: 6
+                                                        background: Item {}
+
+                                                        onPreeditTextChanged: {
+                                                            if (win.pendingComposerSend.length && !preeditText.length)
+                                                                Qt.callLater(win.finishPendingComposer)
+                                                        }
+                                                    }
                                                 }
                                                 AppIconAction {
                                                     objectName: "recordVoiceButton"
@@ -2970,7 +3307,7 @@ ApplicationWindow {
         id: importantToast
         parent: accountSheet.opened && accountSheet.docked ? accountSheet.toastViewport
             : win.roomWorkspaceVisible && win.openRoomId.length ? roomWorkspace.toastViewport
-            : win.selected && win.conversationPageOpen ? directTimelineArea : appShell
+            : win.selected && win.conversationPageOpen && !win.activeUnifiedGroup ? directTimelineArea : appShell
         anchors.bottom: parent.bottom
         anchors.bottomMargin: parent === appShell ? 28 : 10
         x: {
@@ -3261,6 +3598,23 @@ ApplicationWindow {
                 : qsTr("Choose a readable JPEG or PNG image up to 12 MiB.")
         }
     }
+    function canQuickReact(roomWide, row) {
+        if (!row || !row.messageId || !win.messageViewingAllowed || messageReaction.opened
+                || roomWide !== win.roomWorkspaceVisible) return false
+        if (row.outgoing && !["sent", "accepted", "read"].includes(row.delivery)) return false
+        return roomWide || win.internetMode
+            ? win.relayReady && !!win.relay.messageActivitySupported
+            : !win.lanPaused && !!lanMesh.selectedPeerSupportsInteractions
+    }
+    function quickMessageReaction(roomWide, row, emoji) {
+        if (!canQuickReact(roomWide, row)) return false
+        const current = (row.reactions || []).find(item => item.reactedByMe)
+        const mine = current ? current.emoji : row.myReaction || ""
+        if (mine === emoji) return true
+        return roomWide || win.internetMode
+            ? win.relay.setMessageReaction(row.messageId, emoji, roomWide)
+            : lanMesh.react(row.messageId, emoji)
+    }
     function openMessageMenu(roomWide, messageId, position) {
         if (!win.messageViewingAllowed || messageReaction.opened || !messageId) return
         if (roomWide !== win.roomWorkspaceVisible) return
@@ -3340,7 +3694,9 @@ ApplicationWindow {
         app: win
         mode: "pins"
         rows: directHistoryScroll.displayedRows.filter(row => row.pinnedLocal)
-        onChosen: row => win.jumpConversationMessage(chatList, directHistoryScroll.displayedRows, row.messageId)
+        unpinLocal: row => win.internetMode
+            ? win.relay.setMessagePinnedHere(row.messageId, false, false) : lanMesh.setMessagePinnedHere(row.messageId, false)
+        onChosen: row => win.jumpConversationMessage(chatList, directHistoryScroll.displayedRows, row.messageId, true)
     }
     HelpSheet { id: helpAbout; appWindow: win }
     Sheet {
@@ -3588,12 +3944,6 @@ ApplicationWindow {
                         glyph: "downloads"
                         text: qsTr("Downloads")
                         onClicked: { mainNavigation.close(); win.openLocalDownloads() }
-                    }
-                    DrawerAction {
-                        glyph: "downloads"
-                        readonly property int activeTransfers: localTransfers.tasks.filter(row => row.active).length
-                        text: qsTr("Transfers") + (activeTransfers ? " (" + activeTransfers + ")" : "")
-                        onClicked: { mainNavigation.close(); localFiles.openTransfers() }
                     }
                     DrawerAction {
                         objectName: "drawerDeviceConnectionsButton"

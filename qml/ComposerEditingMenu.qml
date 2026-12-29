@@ -4,7 +4,7 @@ import QtQuick.Controls.Basic as Basic
 
 Item {
     id: editing
-    required property TextInput field
+    required property var field
     required property var app
     // Returns true if an image was found (whether staged or rejected); false
     // falls through to the editor's standard text paste.
@@ -52,7 +52,7 @@ Item {
                     if (expected !== hold.generation || !hold.enabled || !editing.field.activeFocus
                             || !editing.contains(pos)) return
                     if (editing.field.selectionStart === editing.field.selectionEnd && editing.field.text.length) {
-                        editing.field.cursorPosition = editing.field.positionAt(pos.x)
+                        editing.field.cursorPosition = editing.field.positionAt(pos.x, pos.y)
                         editing.field.selectWord()
                     }
                     touchEditing.open()

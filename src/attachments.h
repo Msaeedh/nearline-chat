@@ -99,6 +99,7 @@ private:
     quint64 permissionGeneration_ = 0;
     bool recording_ = false;
     bool discard_ = false;
+    bool captureLimitReached_ = false;
     bool quickSaveBusy_ = false;
     QElapsedTimer elapsed_;
     QTimer tick_;

@@ -296,7 +296,11 @@ bool DeviceSessionWire::consume(char kind, const QByteArray &payload) {
             micRate_.restart();
             micFramesPerSecond_ = 0;
         }
-        if (++micFramesPerSecond_ > NearlineSystemMic::PacketsPerSecondLimit) return false;
+        switch (NearlineSystemMic::packetRate(++micFramesPerSecond_)) {
+        case NearlineSystemMic::PacketRate::Reject: return false;
+        case NearlineSystemMic::PacketRate::Drop: return true;
+        case NearlineSystemMic::PacketRate::Accept: break;
+        }
         emit systemMicReceived(payload);
         return true;
     }

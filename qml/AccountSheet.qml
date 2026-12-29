@@ -768,7 +768,8 @@ Popup {
         app: sheet.app
         mode: "pins"
         rows: (sheet.account.messages || []).filter(row => row.pinnedLocal)
-        onChosen: row => sheet.app.jumpConversationMessage(timeline, sheet.account.messages, row.id)
+        unpinLocal: row => sheet.account.setMessagePinnedHere(row.id, false)
+        onChosen: row => sheet.app.jumpConversationMessage(timeline, linkedHistoryScroll.displayedRows, row.id, true)
     }
     ConversationBrowser {
         id: accountSearch
@@ -1507,6 +1508,7 @@ Popup {
                 }
                 Menu {
                     id: voiceDraftMenu
+                    MenuItem { text: qsTr("Save as"); onTriggered: sheet.app.saveAttachment(attachments.voiceDraft) }
                     MenuItem { text: qsTr("Discard voice draft"); onTriggered: sheet.cancelVoice() }
                 }
                 Muted {
@@ -1533,32 +1535,60 @@ Popup {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 2
-                    Field {
-                        id: composer
-                        persistentSelection: true
-                        Keys.onShortcutOverride: event => {
-                            if (event.matches(StandardKey.Paste)) event.accepted = true
-                        }
-                        Keys.onPressed: event => {
-                            if (event.matches(StandardKey.Paste)) { linkedEditing.paste(); event.accepted = true }
-                        }
-                        ComposerEditingMenu {
-                            id: linkedEditing
-                            field: composer
-                            app: sheet.app
-                            pastePhoto: sheet.pasteComposerPhoto
-                        }
-                        onTextChanged: if (!sheet.loadingDraft && sheet.draftKey.length)
-                            preferences.saveConversationDraft(sheet.draftKey, text)
-                        objectName: "accountMessageInput"
+                    ScrollView {
+                        id: composerScroll
                         Layout.fillWidth: true
-                        enabled: !sheet.ownsVoice && !sheet.outgoingFile
-                        placeholderText: qsTr("Message")
-                        maximumLength: 2147483647
-                        onAccepted: if (preferences.sendOnEnter) sheet.submit()
-                        onPreeditTextChanged: {
-                            if (sheet.pendingLinkedComposeKey.length && !preeditText.length)
-                                Qt.callLater(sheet.finishPendingLinkedCompose)
+                        Layout.preferredHeight: Math.min(120, composer.implicitHeight)
+                        clip: true
+                        contentWidth: availableWidth
+                        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                        ScrollBar.vertical.policy: ScrollBar.AsNeeded
+                        function followCursor() {
+                            if (!contentItem || !composer) return
+                            const y = composer.cursorRectangle.y
+                            const bottom = y + composer.cursorRectangle.height + composer.bottomPadding
+                            if (y < contentItem.contentY) contentItem.contentY = Math.max(0, y - composer.topPadding)
+                            else if (bottom > contentItem.contentY + availableHeight) contentItem.contentY = Math.max(0, bottom - availableHeight)
+                        }
+                        TextArea {
+                            id: composer
+                            textFormat: TextEdit.PlainText
+                            wrapMode: TextEdit.Wrap
+                            selectByKeyboard: true
+                            onCursorRectangleChanged: composerScroll.followCursor()
+                            persistentSelection: true
+                            Keys.onShortcutOverride: event => {
+                                if (event.matches(StandardKey.Paste)) event.accepted = true
+                            }
+                            Keys.onPressed: event => {
+                                if (event.matches(StandardKey.Paste)) { linkedEditing.paste(); event.accepted = true }
+                                else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                                         && !(event.modifiers & Qt.ShiftModifier) && preferences.sendOnEnter) {
+                                    event.accepted = true
+                                    sheet.submit()
+                                }
+                            }
+                            ComposerEditingMenu {
+                                id: linkedEditing
+                                field: composer
+                                app: sheet.app
+                                pastePhoto: sheet.pasteComposerPhoto
+                            }
+                            onTextChanged: if (!sheet.loadingDraft && sheet.draftKey.length)
+                                preferences.saveConversationDraft(sheet.draftKey, text)
+                            objectName: "accountMessageInput"
+                            enabled: !sheet.ownsVoice && !sheet.outgoingFile
+                            placeholderText: qsTr("Message")
+                            color: sheet.app.ink
+                            placeholderTextColor: sheet.app.hint
+                            selectByMouse: true
+                            background: Item {}
+                            implicitHeight: Math.max(42, contentHeight + topPadding + bottomPadding + 3)
+
+                            onPreeditTextChanged: {
+                                if (sheet.pendingLinkedComposeKey.length && !preeditText.length)
+                                    Qt.callLater(sheet.finishPendingLinkedCompose)
+                            }
                         }
                     }
                     Icon {

@@ -6,6 +6,7 @@
 #include <QStringList>
 #include <QVariantList>
 #include <QVariantMap>
+#include "linkedattachmentstore.h"
 
 // Local app data, scoped by a one-way digest. No room invite or network
 // credentials are stored in message records. Attachments are isolated from
@@ -17,7 +18,7 @@ public:
     static QString scopeFor(const QString &transport, const QString &conversation);
     QString ownId() const;
     QPair<QString, QString> memberIdentity() const;
-    QMap<QString, QString> savedPeers(qsizetype limit) const;
+    QMap<QString, QString> savedPeers(qsizetype limit = -1) const;
     QString roomOwnershipProof() const;
     void setRoomOwnershipProof(const QString &proof) const;
     qint64 roomDiscardBefore() const;
@@ -35,12 +36,19 @@ public:
     static QStringList includeDiscarded(QStringList previous, const QVariantList &rows);
     void archive(const QString &peerId, QVariantMap &row) const;
     QString outgoingAttachmentPath(const QString &peerId, const QString &id) const;
+    // Development sync source: resolve only a retained original archive
+    // using the durable chat index and canonical app-managed path.
+    QVariantMap originalAttachmentArchive(const QString &peerId, const QString &id, bool outgoing) const;
+    // Materialize an authenticated linked replica from the already verified
+    // scoped attachment store, without rewriting/pruning existing history.
+    bool materializeLinkedAttachment(const LinkedAttachmentStore &store, const QString &scope,
+        const LinkedAttachmentStore::Manifest &manifest, const QString &origin, const QJsonObject &metadata,
+        const LinkedAttachmentStore::Authorize &authorized) const;
     QString queuedAttachmentData(const QVariantMap &row) const;
 
 private:
     QString peerDir(const QString &peerId) const;
     QString archiveFile(const QString &directory, const QVariantMap &row) const;
-    void pruneAttachments() const;
     QString root_;
     QString scope_;
 };

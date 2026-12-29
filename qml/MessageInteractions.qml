@@ -8,6 +8,7 @@ Flow {
     required property var app
     required property var message
     property string peerName: ""
+    property var removeOwnReaction: null
     readonly property var reactionRows: {
         const items = message.reactions || []
         if (items.length) return items
@@ -31,9 +32,21 @@ Flow {
             height: 24
             radius: 8
             color: modelData.reactedByMe ? view.app.tone : view.app.raised
-            border.color: view.app.divider
-            Accessible.role: Accessible.StaticText
-            Accessible.name: modelData.emoji + ", " + modelData.count + " reactions"
+            border.color: badge.activeFocus ? view.app.accent : view.app.divider
+            readonly property bool removable: !!modelData.reactedByMe && !!view.removeOwnReaction
+            objectName: "reactionBadge_" + modelData.emoji
+            activeFocusOnTab: removable
+            Accessible.role: removable ? Accessible.Button : Accessible.StaticText
+            Accessible.name: removable ? qsTr("Remove your reaction: ") + modelData.emoji : modelData.emoji + ", " + modelData.count + " reactions"
+            Accessible.onPressAction: if (removable) view.removeOwnReaction()
+            Keys.onReturnPressed: if (removable) view.removeOwnReaction()
+            Keys.onSpacePressed: if (removable) view.removeOwnReaction()
+            TapHandler {
+                enabled: badge.removable
+                gesturePolicy: TapHandler.DragThreshold
+                acceptedButtons: Qt.LeftButton
+                onTapped: if (badge.removable) view.removeOwnReaction()
+            }
             ToolTip.visible: hover.hovered && !!ToolTip.text
             ToolTip.text: (modelData.names || []).filter(Boolean).join(", ")
             HoverHandler { id: hover }

@@ -9,7 +9,11 @@ namespace Nearline {
 // queue; cap that queue too, so increasing device buffers do not add latency.
 class PlaybackJitter {
 public:
-    void reset(int rate = 0, int channels = 0) {
+    void reset(int rate = 0, int channels = 0, int prebufferMs = 45,
+               int queueMs = 130, int hardwareMs = 55) {
+        prebufferMs_ = prebufferMs;
+        queueMs_ = queueMs;
+        hardwareMs_ = hardwareMs;
         rate_ = rate;
         frame_ = 2 * channels;
         pending_.clear();
@@ -22,7 +26,7 @@ public:
         if (!frame_ || pcm.isEmpty() || pcm.size() > 16384 || pcm.size() % frame_) return false;
         if (pending_.isEmpty()) waitingSince_ = nowMs;
         pending_.append(pcm);
-        const auto excess = pending_.size() - bytesForMs(130);
+        const auto excess = pending_.size() - bytesForMs(queueMs_);
         if (excess > 0) {
             // Recover from bursts by dropping old complete frames. If the
             // device took a partial frame, preserve its remaining bytes.
@@ -39,10 +43,10 @@ public:
         if (!primed_) {
             // A short final packet must still be played if the source falls
             // silent before we collect the full prebuffer.
-            if (pending_.size() < bytesForMs(45) && nowMs - waitingSince_ < 65) return 0;
+            if (pending_.size() < bytesForMs(prebufferMs_) && nowMs - waitingSince_ < prebufferMs_ + 20) return 0;
             primed_ = true;
         }
-        const auto room = bytesForMs(55) - hardwareQueued;
+        const auto room = bytesForMs(hardwareMs_) - hardwareQueued;
         return std::max<qsizetype>(0, std::min({free, room, pending_.size()}));
     }
 
@@ -61,6 +65,7 @@ public:
 private:
     QByteArray pending_;
     int rate_ = 0, frame_ = 0, headPhase_ = 0;
+    int prebufferMs_ = 45, queueMs_ = 130, hardwareMs_ = 55;
     qint64 waitingSince_ = -1;
     bool primed_ = false;
 };

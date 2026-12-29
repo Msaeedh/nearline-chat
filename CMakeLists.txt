@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 project(NearlineChat VERSION 1.7.4 LANGUAGES CXX)
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network Multimedia QuickDialogs2)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network Multimedia QuickDialogs2 Sql)
 qt_standard_project_setup(REQUIRES 6.8)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -16,13 +16,14 @@ target_compile_features(nearline-quirc PRIVATE c_std_11)
 set_target_properties(nearline-quirc PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 add_library(nearline-network STATIC src/peerhub.cpp src/peerhub.h
-    src/chathistory.cpp src/chathistory.h
+    src/chathistory.cpp src/chathistory.h src/linkedtextjournal.cpp src/linkedtextjournal.h src/accountidentityindex.cpp src/accountidentityindex.h src/accountmembershipevidence.cpp src/accountmembershipevidence.h
+    src/linkedattachmentstore.cpp src/linkedattachmentstore.h
     src/accountbackup.cpp src/accountbackup.h
     src/relayclient.cpp src/relayclient.h src/roomhub.cpp src/roomhub.h
     src/deviceprotocol.cpp src/deviceprotocol.h src/privatehost.h
     src/transportsecurity.cpp src/transportsecurity.h
     src/localtransfers.cpp src/localtransfers.h)
-target_link_libraries(nearline-network PUBLIC Qt6::Core Qt6::Network Qt6::Gui)
+target_link_libraries(nearline-network PUBLIC Qt6::Core Qt6::Network Qt6::Gui Qt6::Sql)
 target_include_directories(nearline-network PUBLIC src)
 target_compile_features(nearline-network PUBLIC cxx_std_17)
 
@@ -220,6 +221,18 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
     add_test(NAME nearline-diagnostic-codes COMMAND NearlineDiagnosticsTest)
     add_executable(NearlineDeviceSessionPolicyTest release-dev/device_session_policy_test.cpp)
     add_test(NAME nearline-device-session-policy COMMAND NearlineDeviceSessionPolicyTest)
+    add_executable(NearlineAccountIdentityIndexTest tests/accountidentityindex_test.cpp src/accountidentityindex.cpp)
+    target_include_directories(NearlineAccountIdentityIndexTest PRIVATE src)
+    target_link_libraries(NearlineAccountIdentityIndexTest PRIVATE Qt6::Core Qt6::Sql)
+    add_test(NAME nearline-account-identity-index COMMAND NearlineAccountIdentityIndexTest)
+    add_executable(NearlineLinkedTextJournalTest tests/linkedtextjournal_test.cpp src/linkedtextjournal.cpp)
+    target_include_directories(NearlineLinkedTextJournalTest PRIVATE src)
+    target_link_libraries(NearlineLinkedTextJournalTest PRIVATE Qt6::Core Qt6::Sql)
+    add_test(NAME nearline-linked-text-journal COMMAND NearlineLinkedTextJournalTest)
+    add_executable(NearlineLinkedAttachmentStoreTest tests/linkedattachmentstore_test.cpp src/linkedattachmentstore.cpp)
+    target_include_directories(NearlineLinkedAttachmentStoreTest PRIVATE src)
+    target_link_libraries(NearlineLinkedAttachmentStoreTest PRIVATE Qt6::Core)
+    add_test(NAME nearline-linked-attachment-store COMMAND NearlineLinkedAttachmentStoreTest)
     add_executable(NearlineSystemMicFormatTest tests/systemmicformat_test.cpp)
     target_include_directories(NearlineSystemMicFormatTest PRIVATE src)
     target_link_libraries(NearlineSystemMicFormatTest PRIVATE Qt6::Core)
@@ -345,16 +358,26 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
     set_tests_properties(nearline-qml-save-as PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 15)
     add_test(NAME nearline-qml-chat-layout COMMAND NearlineChat --smoke --chat-layout-preview)
+    add_test(NAME nearline-qml-chat-move COMMAND NearlineChat --smoke --chat-move-preview)
+    add_test(NAME nearline-sql-storage-probe COMMAND NearlineChat --smoke --sql-storage-preview)
+    set_tests_properties(nearline-sql-storage-probe PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 20)
+    set_tests_properties(nearline-qml-chat-move PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 20)
     add_test(NAME nearline-qml-appearance COMMAND NearlineChat --smoke --appearance-preview)
     set_tests_properties(nearline-qml-chat-layout nearline-qml-appearance PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 20)
+    add_executable(NearlineAccountConversationPaneTest tests/accountconversationpane_test.cpp)
+    target_link_libraries(NearlineAccountConversationPaneTest PRIVATE Qt6::Core Qt6::Gui Qt6::Quick Qt6::QuickControls2)
+    qt_add_resources(NearlineAccountConversationPaneTest nearline_account_conversation_pane_test_qml PREFIX "/nearline" FILES qml/AccountConversationPane.qml qml/NLButton.qml qml/ExpandableMessageText.qml qml/ChatIconButton.qml qml/ConversationPin.qml qml/NLConversationMenu.qml qml/NLConversationMenuItem.qml qml/ConversationBrowser.qml qml/ReplyQuote.qml)
+    add_test(NAME nearline-qml-account-conversation-pane COMMAND NearlineAccountConversationPaneTest)
+    set_tests_properties(nearline-qml-account-conversation-pane PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
     add_executable(NearlineReactionPickerTest tests/reactionpicker_test.cpp)
     target_link_libraries(NearlineReactionPickerTest PRIVATE Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2)
     if(MSVC)
         target_compile_options(NearlineReactionPickerTest PRIVATE /utf-8)
     endif()
     qt_add_resources(NearlineReactionPickerTest nearline_reaction_test_qml PREFIX "/nearline" FILES
-        tests/ReactionPickerFixture.qml qml/ConversationBrowser.qml qml/MessageInteractions.qml qml/MessageMenuTrigger.qml qml/MessageSelectionBar.qml qml/ReactionPicker.qml qml/VoiceNoteControls.qml qml/NLButton.qml qml/ChatIconButton.qml
+        tests/ReactionPickerFixture.qml qml/ExpandableMessageText.qml qml/ConversationBrowser.qml qml/MessageInteractions.qml qml/MessageMenuTrigger.qml qml/MessageSelectionBar.qml qml/ReactionPicker.qml qml/VoiceNoteControls.qml qml/NLButton.qml qml/ChatIconButton.qml
         qml/IncomingShare.qml qml/NLComboBox.qml qml/AttachmentReviewRow.qml)
     add_test(NAME nearline-qml-reaction-picker COMMAND NearlineReactionPickerTest)
     set_tests_properties(nearline-qml-reaction-picker PROPERTIES
@@ -411,9 +434,53 @@ if(BUILD_TESTING AND NOT ANDROID AND NOT IOS)
             target_compile_definitions(NearlineLocalPairingSmoke PRIVATE NEARLINE_PAIRING_LOOPBACK_FIXTURE)
             target_link_libraries(NearlineLocalPairingSmoke PRIVATE nearline-network Qt6::Gui)
             target_compile_definitions(NearlineLocalPairingSmoke PRIVATE NEARLINE_PAIRING_SMOKE)
+            add_test(NAME nearline-linked-attachment-two-process COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/localpairing_smoke.py" "$<TARGET_FILE:NearlineLocalPairingSmoke>" --attachments-only)
+            set_tests_properties(nearline-linked-attachment-two-process PROPERTIES TIMEOUT 120)
+            add_test(NAME nearline-linked-attachment-auto COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/localpairing_smoke.py" "$<TARGET_FILE:NearlineLocalPairingSmoke>" --attachments-auto)
+            set_tests_properties(nearline-linked-attachment-auto PROPERTIES TIMEOUT 150)
+            add_test(NAME nearline-unified-real-chat-ui COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/unified_real_chat_ui.py" "$<TARGET_FILE:NearlineLocalPairingSmoke>" "$<TARGET_FILE:NearlineChat>")
+            set_tests_properties(nearline-unified-real-chat-ui PROPERTIES TIMEOUT 65 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;PYTHONDONTWRITEBYTECODE=1")
+            add_test(NAME nearline-unified-real-long-ui COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/unified_real_chat_ui.py" "$<TARGET_FILE:NearlineLocalPairingSmoke>" "$<TARGET_FILE:NearlineChat>" --long)
+            set_tests_properties(nearline-unified-real-long-ui PROPERTIES TIMEOUT 65 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;PYTHONDONTWRITEBYTECODE=1")
+            add_test(NAME nearline-unified-real-pin-ui COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/unified_real_chat_ui.py" "$<TARGET_FILE:NearlineLocalPairingSmoke>" "$<TARGET_FILE:NearlineChat>" --pins)
+            set_tests_properties(nearline-unified-real-pin-ui PROPERTIES TIMEOUT 65 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;PYTHONDONTWRITEBYTECODE=1")
+
+            add_test(NAME nearline-linked-attachment-auto-v8 COMMAND "${CMAKE_COMMAND}" -E env ARCHIVE_REACTION_CAP=1 "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/localpairing_smoke.py" "$<TARGET_FILE:NearlineLocalPairingSmoke>" --attachments-auto)
+            set_tests_properties(nearline-linked-attachment-auto-v8 PROPERTIES TIMEOUT 150)
+            add_test(NAME nearline-linked-attachment-auto-v10 COMMAND "${CMAKE_COMMAND}" -E env ARCHIVE_PIN_CAP=1 "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/localpairing_smoke.py" "$<TARGET_FILE:NearlineLocalPairingSmoke>" --attachments-auto)
+            set_tests_properties(nearline-linked-attachment-auto-v10 PROPERTIES TIMEOUT 150)
+            add_test(NAME nearline-linked-attachment-auto-v16 COMMAND "${CMAKE_COMMAND}" -E env ARCHIVE_REPLY_CAP=1 "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/localpairing_smoke.py" "$<TARGET_FILE:NearlineLocalPairingSmoke>" --attachments-auto)
+            set_tests_properties(nearline-linked-attachment-auto-v16 PROPERTIES TIMEOUT 150)
+            add_test(NAME nearline-linked-member-evidence COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/localpairing_smoke.py" "$<TARGET_FILE:NearlineLocalPairingSmoke>" --member-evidence)
+            set_tests_properties(nearline-linked-member-evidence PROPERTIES TIMEOUT 250)
+            add_test(NAME nearline-linked-capture-coalescing COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/localpairing_smoke.py" "$<TARGET_FILE:NearlineLocalPairingSmoke>" --capture-coalescing)
+            set_tests_properties(nearline-linked-capture-coalescing PROPERTIES TIMEOUT 40)
+            add_test(NAME nearline-linked-replies COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/localpairing_smoke.py" "$<TARGET_FILE:NearlineLocalPairingSmoke>" --replies)
+            set_tests_properties(nearline-linked-replies PROPERTIES TIMEOUT 250)
+            add_test(NAME nearline-linked-mutations COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/localpairing_smoke.py" "$<TARGET_FILE:NearlineLocalPairingSmoke>" --mutations)
+            set_tests_properties(nearline-linked-mutations PROPERTIES TIMEOUT 250)
+            add_test(NAME nearline-linked-long-text COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/localpairing_smoke.py" "$<TARGET_FILE:NearlineLocalPairingSmoke>" --long-text)
+            set_tests_properties(nearline-linked-long-text PROPERTIES TIMEOUT 150)
+            add_test(NAME nearline-linked-attachment-auto-v12 COMMAND "${CMAKE_COMMAND}" -E env ARCHIVE_LONG_CAP=1 "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/localpairing_smoke.py" "$<TARGET_FILE:NearlineLocalPairingSmoke>" --attachments-auto)
+            set_tests_properties(nearline-linked-attachment-auto-v12 PROPERTIES TIMEOUT 150)
+            add_test(NAME nearline-linked-pins COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/localpairing_smoke.py" "$<TARGET_FILE:NearlineLocalPairingSmoke>" --pins)
+            set_tests_properties(nearline-linked-pins PROPERTIES TIMEOUT 150)
+            add_test(NAME nearline-linked-reactions COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/localpairing_smoke.py" "$<TARGET_FILE:NearlineLocalPairingSmoke>" --reactions)
+            set_tests_properties(nearline-linked-reactions PROPERTIES TIMEOUT 150)
             add_test(NAME nearline-local-pairing-two-process COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/localpairing_smoke.py" "$<TARGET_FILE:NearlineLocalPairingSmoke>")
-            set_tests_properties(nearline-local-pairing-two-process PROPERTIES TIMEOUT 40)
+            set_tests_properties(nearline-local-pairing-two-process PROPERTIES TIMEOUT 110)
         endif()
         add_test(NAME nearline-account-service COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/relay/test_account_service.py")

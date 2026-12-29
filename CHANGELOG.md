@@ -1,5 +1,15 @@
 # Nearline Chat changelog
 
+## v1.7.4 Preview
+
+- Compact Shared Area and themed per-file menus; Downloads is separate and Transfers navigation is removed (transfer handling remains).
+- Chat selection/reorder, edge auto-scroll, double-tap reactions and pinned-message navigation; multiline Shift+Enter and expanded long text.
+- Nearby text up to 256 KiB with negotiated compatibility, and local history retention improvements.
+- Quality-oriented voice drafts without the 30-second cutoff; the local size and per-route transport limits still apply.
+- Live microphone buffering, input format and diagnostic improvements; Android warm-resume recovery candidate.
+- Experimental, default-off linked-account synchronization with local offline journal and PC-independent plain text prototype. Full account parity and physical device checks remain open.
+- See [release notes and limitations](docs/releases/v1.7.4.md).
+
 ## v1.7.1 Preview
 
 - Compact icon sidebar, fixes for Persian layout overflow, and consolidated online/offline My Devices.

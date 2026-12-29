@@ -11,6 +11,7 @@
 #include "deviceversion.h"
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QFileInfo>
 #include <QHostAddress>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -34,7 +35,6 @@ constexpr qint64 kMaxJsonBytes = 8 * 1024 * 1024;
 constexpr qsizetype kMaxBase64Chars = NearlineAttachment::maxEncoded;
 constexpr qsizetype kMaxRetainedMediaChars = kMaxBase64Chars;
 constexpr qsizetype kMaxPeers = 48;
-constexpr qsizetype kMaxRowsPerPeer = 80;
 constexpr qsizetype kMaxOutbox = 12; // Attachments and other non-text payloads only.
 bool isOutgoingText(const QJsonObject &item) {
     const auto kind = item.value("kind").toString();
@@ -42,18 +42,6 @@ bool isOutgoingText(const QJsonObject &item) {
 }
 qsizetype nonTextQueued(const QList<QJsonObject> &items) {
     return std::count_if(items.cbegin(), items.cend(), [](const auto &item) { return !isOutgoingText(item); });
-}
-bool settledRelayRow(const QVariant &entry) {
-    const auto row = entry.toMap();
-    return !row.value("_relayQueued").toBool() && (!row.value("outgoing").toBool() ||
-        (row.value("delivery") != QStringLiteral("queued") && row.value("delivery") != QStringLiteral("sending")));
-}
-void trimRelayRows(QVariantList &rows, qsizetype keep) {
-    auto omit = qsizetype(std::count_if(rows.cbegin(), rows.cend(), settledRelayRow)) - keep;
-    for (qsizetype i = 0; omit > 0 && i < rows.size();) {
-        if (settledRelayRow(rows.at(i))) { rows.removeAt(i); --omit; }
-        else ++i;
-    }
 }
 constexpr qint64 kMaxCursor = 9007199254740991LL;
 
@@ -169,7 +157,7 @@ bool RelayClient::connectToRelay(const QUrl &url, const QString &room, const QSt
     const auto member = history_.memberIdentity();
     id_ = member.first;
     key_ = member.second;
-    const auto savedPeers = history_.savedPeers(kMaxPeers);
+    const auto savedPeers = history_.savedPeers();
     for (auto it = savedPeers.cbegin(); it != savedPeers.cend(); ++it) {
         auto &peer = peers_[it.key()];
         peer.name = cleanSender(it.value());
@@ -473,7 +461,6 @@ void RelayClient::recordRoomText(const QJsonObject &message, const QString &name
     if (!outgoing && discardedRoomMessages_.contains(id)) return;
     for (const auto &entry : std::as_const(roomMessages_))
         if (entry.toMap().value("messageId").toString() == id) return;
-    trimRelayRows(roomMessages_, 159);
     const auto kind = message.value("kind").toString();
     const bool voice = kind == QLatin1String("room-voice");
     const bool file = kind == QLatin1String("room-file");
@@ -906,7 +893,6 @@ bool RelayClient::record(const QString &peerId, const QJsonObject &message, bool
     const auto text = kind == QLatin1String("text") ? message.value("text").toString() : name;
     const bool durable = outgoing && message.value("_relayQueued").toBool();
     QVariantList next = it->messages;
-    trimRelayRows(next, kMaxRowsPerPeer - 1);
     QVariantMap row{{"text", text}, {"outgoing", outgoing}, {"peerId", peerId},
                                   {"messageId", id}, {"delivery", outgoing ? ((durable || kind == QStringLiteral("text")) ? "queued" : "sending") : ""},
                                   {"kind", kind}, {"name", name}, {"data", message.value("data").toString()},
@@ -1069,7 +1055,7 @@ void RelayClient::trimHistories() {
         for (qsizetype i = 0; i < it->messages.size(); ++i) {
             const auto row = it->messages.at(i).toMap();
             const auto size = row.value("data").toString().size();
-            if (size > 0) {
+            if (size > 0 && QFileInfo(row.value("archivePath").toString()).isFile()) {
                 retained.push_back({it.key(), i, row.value("receivedAt").toLongLong(), size});
                 total += size;
             }
@@ -1078,7 +1064,7 @@ void RelayClient::trimHistories() {
     for (qsizetype i = 0; i < roomMessages_.size(); ++i) {
         const auto row = roomMessages_.at(i).toMap();
         const auto size = row.value("data").toString().size();
-        if (size > 0) {
+        if (size > 0 && QFileInfo(row.value("archivePath").toString()).isFile()) {
             retained.push_back({QStringLiteral("@room"), i, row.value("receivedAt").toLongLong(), size});
             total += size;
         }
@@ -1511,7 +1497,7 @@ bool RelayClient::applyResponse(const QJsonObject &response, const QString &sent
         const auto peer = raw.toObject();
         const auto id = peer.value("id").toString();
         if (!isId(id) || id == id_ || !peer.value("online").isBool()) continue;
-        if (!peers_.contains(id) && peers_.size() >= kMaxPeers) {
+        if (!peers_.contains(id) && std::count_if(peers_.cbegin(),peers_.cend(),[](const Peer &p){return p.messages.isEmpty()&&!p.retainedChat;}) >= kMaxPeers) {
             auto victim = std::find_if(peers_.begin(), peers_.end(), [this](const Peer &item) {
                 return !item.online && !item.retainedChat && item.messages.isEmpty();
             });
@@ -1585,7 +1571,6 @@ bool RelayClient::applyResponse(const QJsonObject &response, const QString &sent
         if (!isId(id) || !isId(sender) || sender == id_ || seq <= since || seq > newCursor
             || (!part && !validContent(item))) continue;
         if (!peers_.contains(sender)) {
-            if (peers_.size() >= kMaxPeers) continue;
             peers_[sender].name = tr("Internet peer");
             peers_[sender].messages = history_.load(sender);
             peers_[sender].discardedIncoming = history_.discardedIncoming(sender);

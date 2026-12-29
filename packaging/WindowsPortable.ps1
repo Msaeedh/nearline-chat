@@ -139,6 +139,26 @@ if (-not $SkipLaunchCheck) {
 $name = "NearlineChat-$Version-windows-x64.zip"
 $zip = Join-Path $OutputDirectory $name
 Compress-Archive -LiteralPath $stage -DestinationPath $zip -Force
+# Query the actual ZIP rather than relying on an SDK-linked launch. Disposable
+# old-format data is created and migrated inside the executable probe.
+if (-not $SkipLaunchCheck) {
+    $proofDir = Join-Path $build ('indexed-storage-zip-proof-' + [guid]::NewGuid().ToString('N'))
+    Expand-Archive -LiteralPath $zip -DestinationPath $proofDir -Force
+    $proofExes = @(Get-ChildItem -Path $proofDir -Recurse -File -Filter 'NearlineChat.exe')
+    if ($proofExes.Count -ne 1) { throw 'Expected one app executable in portable ZIP' }
+    $proofExe = $proofExes[0].FullName
+    $proofFolder = Split-Path -Parent $proofExe
+    if (!(Test-Path (Join-Path $proofFolder 'sqldrivers/qsqlite.dll'))) { throw 'Portable ZIP is missing QSQLITE driver' }
+    $savedPath = $env:PATH; $savedPlugins = $env:QT_PLUGIN_PATH; $savedPlatform = $env:QT_QPA_PLATFORM
+    try {
+        $env:PATH = "$env:SystemRoot/System32;$env:SystemRoot"; $env:QT_PLUGIN_PATH = ''
+        if (Test-Path (Join-Path $proofFolder 'platforms/qoffscreen.dll')) { $env:QT_QPA_PLATFORM = 'offscreen' }
+        $process = Start-Process -FilePath $proofExe -ArgumentList @('--smoke','--sql-storage-preview') -WorkingDirectory $proofFolder -PassThru
+        if (-not $process.WaitForExit(30000)) { Stop-Process -Id $process.Id -ErrorAction SilentlyContinue; throw 'Portable ZIP indexed-storage probe timed out' }
+        if ($process.ExitCode -ne 0) { throw "Portable ZIP QSQLITE migration probe failed (code $($process.ExitCode))" }
+    } finally { $env:PATH=$savedPath; $env:QT_PLUGIN_PATH=$savedPlugins; $env:QT_QPA_PLATFORM=$savedPlatform }
+}
+
 $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
 Set-Content -LiteralPath "$zip.sha256" -Encoding ascii -Value "$hash  $name"
 Write-Output "Portable x64 ZIP: $zip"

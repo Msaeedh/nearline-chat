@@ -221,6 +221,8 @@ private:
     void startSystemMicCapture();
     void tickSystemMic();
     void playSystemMic(const QByteArray &pcm);
+    void drainSystemMic();
+    void failSystemMic(NearlineDiagnostics::Code code, const QString &message);
     void resetSystemMic();
     void setState(const QString &state, const QString &message);
     QVariantMap statusRoute(const QString &id) const;

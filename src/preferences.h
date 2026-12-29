@@ -25,6 +25,7 @@ class Preferences final : public QObject {
     Q_PROPERTY(int chatFontSize READ chatFontSize WRITE setChatFontSize NOTIFY chatFontSizeChanged FINAL)
     Q_PROPERTY(bool profilePhotoShared READ profilePhotoShared NOTIFY profilePhotoSharedChanged FINAL)
     Q_PROPERTY(QVariantMap conversationState READ conversationState NOTIFY conversationStateChanged FINAL)
+    Q_PROPERTY(QVariantMap nearbyManualOrder READ nearbyManualOrder WRITE setNearbyManualOrder NOTIFY nearbyManualOrderChanged FINAL)
     Q_PROPERTY(QStringList conversationPins READ conversationPins WRITE setConversationPins NOTIFY conversationPinsChanged FINAL)
 public:
     explicit Preferences(QObject *parent = nullptr) : QObject(parent) {
@@ -53,6 +54,13 @@ public:
     }
     Q_INVOKABLE void saveConversationDraft(const QString &key, const QString &text) {
         writeConversationField(key, QStringLiteral("draft"), text.isEmpty() ? QVariant() : QVariant(text));
+    }
+
+    QVariantMap nearbyManualOrder() const { return settings_.value(QStringLiteral("chat/nearbyManualOrder")).toMap(); }
+    void setNearbyManualOrder(const QVariantMap &order) {
+        if (nearbyManualOrder() == order) return;
+        settings_.setValue(QStringLiteral("chat/nearbyManualOrder"), order);
+        emit nearbyManualOrderChanged();
     }
 
     QStringList conversationPins() const { return settings_.value(QStringLiteral("chat/pins")).toStringList(); }
@@ -195,6 +203,7 @@ public:
 signals:
     void conversationStateChanged();
     void conversationPinsChanged();
+    void nearbyManualOrderChanged();
     void languageChanged();
     void chatWallpaperChanged();
     void notifyHostOnlineChanged();

@@ -34,6 +34,7 @@ public:
     void setSelf(const QString &id, const QString &displayName, const QString &platform);
     void setRoutes(const QVariantList &routes);
     QString verifiedPeer(const QByteArray &certificatePin) const;
+    QString localDeviceType() const { return selfType_; }
     QVariantList devices() const;
     QVariantList knownDevices() const;
     QVariantList unpairedDevices() const;

@@ -47,7 +47,9 @@
 #endif
 
 namespace {
-constexpr int kVoiceSeconds = 30;
+// Bound local disk usage separately from the legacy voice transport limits.
+constexpr qint64 kVoiceCaptureBytes = NearlineAttachment::maxBytes;
+constexpr qint64 kVoiceCaptureReserve = 256 * 1024;
 #ifdef Q_OS_ANDROID
 QString incomingShareCacheRoot() {
     // Qt 6.8 returns a typed context wrapper; object-returning Java methods
@@ -282,8 +284,8 @@ Attachments::Attachments(QObject *parent) : QObject(parent) {
     connect(&tick_, &QTimer::timeout, this, [this] {
         if (!recording_) return;
         const QString path = recorder_->actualLocation().toLocalFile();
-        if (elapsed_.elapsed() >= kVoiceSeconds * 1000
-            || (!path.isEmpty() && QFileInfo(path).size() >= NearlineAttachment::maxVoiceBytes - 128 * 1024)) {
+        if (!path.isEmpty() && QFileInfo(path).size() >= kVoiceCaptureBytes - kVoiceCaptureReserve) {
+            captureLimitReached_ = true;
             stopRecording();
         } else {
             emit stateChanged();
@@ -609,11 +611,15 @@ void Attachments::recordAuthorized() {
         return;
     }
     recorder_->setMediaFormat(format);
-    recorder_->setAudioBitRate(64000);
+    // AAC-LC in M4A is the existing interoperable compressed format.
+    // Set an explicit bitrate (not the default constant-quality mode, which can ignore it).
+    recorder_->setEncodingMode(QMediaRecorder::AverageBitRateEncoding);
+    recorder_->setAudioBitRate(96000);
     recorder_->setAudioChannelCount(1);
     recorder_->setAudioSampleRate(44100);
     recorder_->setOutputLocation(QUrl::fromLocalFile(recordingDir_->filePath(recordingName_)));
     voiceDraft_.clear();
+    captureLimitReached_ = false;
     discard_ = false;
     starting_ = true;
     startDeadline_.start(3000);
@@ -642,25 +648,45 @@ void Attachments::completeRecording() {
     startDeadline_.stop();
     const bool captured = recording_ && !discard_ && elapsed_.isValid() && elapsed_.elapsed() >= 350;
     starting_ = recording_ = false;
+    QString path;
     QByteArray bytes;
+    qint64 size = 0;
+    bool valid = false;
     if (captured) {
-        QString path = recorder_->actualLocation().toLocalFile();
+        path = recorder_->actualLocation().toLocalFile();
         if (path.isEmpty() && recordingDir_) path = recordingDir_->filePath(recordingName_);
-        bytes = readBounded(path, NearlineAttachment::maxVoiceBytes);
+        QFile original(path);
+        if (original.open(QIODevice::ReadOnly)) {
+            size = original.size();
+            valid = NearlineAttachment::voiceContainerMatches(recordingName_, original.read(44));
+        }
+        if (valid && size <= NearlineAttachment::maxVoiceBytes)
+            bytes = readBounded(path, NearlineAttachment::maxVoiceBytes);
     }
-    recordingDir_.reset();
-    if (!NearlineAttachment::voiceContainerMatches(recordingName_, bytes)) {
+    if (!valid) {
+        recordingDir_.reset();
         notice(discard_ ? QString{} : tr("No voice note was captured. Hold the recording a little longer."));
         emit recordingFinalized();
         return;
     }
     voiceDraft_ = packet("voice", recordingName_, bytes);
-    notice(tr("Voice note ready to send."));
+    voiceDraft_.insert("archivePath", path);
+    voiceDraft_.insert("size", size);
+    // Keep the original file until the user sends or explicitly discards it.
+    // Oversized drafts remain playable and exportable without base64 expansion.
+    if (bytes.isEmpty())
+        notice(captureLimitReached_
+            ? tr("Recording reached the local size limit. Save the original, then send it as a file.")
+            : tr("This recording exceeds the 5 MiB voice-note limit. Save the original, then send it as a file."), 0);
+    else
+        notice(tr("Voice note ready to send."));
     emit recordingFinalized();
 }
 
 void Attachments::clearVoiceDraft() {
+    if (playbackKey_ == QStringLiteral("@draft") || playbackKey_ == QStringLiteral("account-voice-draft")) clearPlayback();
     voiceDraft_.clear();
+    recordingDir_.reset();
     notice({});
 }
 
@@ -726,7 +752,15 @@ void Attachments::playAs(const QVariantMap &payload, const QString &key) {
         if (archived.open(QIODevice::ReadOnly) && archived.size() <= NearlineAttachment::maxVoiceBytes)
             bytes = archived.read(NearlineAttachment::maxVoiceBytes);
     }
-    if (!NearlineAttachment::voiceContainerMatches(name, bytes)) {
+    QUrl localDraft;
+    const auto path = payload.value("archivePath").toString();
+    if (bytes.isEmpty() && !path.isEmpty() && path == voiceDraft_.value("archivePath").toString()
+            && recordingDir_) {
+        QFile original(path);
+        if (original.open(QIODevice::ReadOnly) && NearlineAttachment::voiceContainerMatches(name, original.read(44)))
+            localDraft = QUrl::fromLocalFile(path);
+    }
+    if (localDraft.isEmpty() && !NearlineAttachment::voiceContainerMatches(name, bytes)) {
         notice(tr("This voice note is unavailable or uses an unsupported format."));
         return;
     }
@@ -745,6 +779,14 @@ void Attachments::playAs(const QVariantMap &payload, const QString &key) {
         });
     }
     clearPlayback();
+    if (!localDraft.isEmpty()) {
+        notice({});
+        playbackKey_ = key;
+        emit playbackChanged();
+        player_->setSource(localDraft);
+        if (playbackKey_ == key) player_->play();
+        return;
+    }
     const auto suffix = name.endsWith(".wav", Qt::CaseInsensitive) ? ".wav" : ".m4a";
     playbackFile_ = std::make_unique<QTemporaryFile>(QDir::temp().filePath(QStringLiteral("nearline-XXXXXX") + suffix));
     if (!playbackFile_->open() || playbackFile_->write(bytes) != bytes.size() || !playbackFile_->flush()) {

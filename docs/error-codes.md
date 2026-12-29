@@ -81,6 +81,10 @@ In 1.7.4 the four Windows storage-access codes moved to NL-1364–1367; older re
 | NL-1365 | Windows denied access to the selected drive or directory. |
 | NL-1366 | Nearline could not verify the Windows mount as the selected local volume. |
 | NL-1367 | Windows could not enumerate the selected directory. |
+| NL-1368 | Phone microphone capture was interrupted or returned an invalid frame. |
+| NL-1369 | Windows virtual microphone output failed or disappeared. |
+| NL-1370 | Windows received no microphone audio for 12 seconds. |
+| NL-1371 | The PC locked during a microphone session. |
 | NL-1345 | The source file could not be opened or read. |
 | NL-1346 | The file size was missing or invalid. |
 | NL-1347 | The download could not be written locally; check free space and folder access. |

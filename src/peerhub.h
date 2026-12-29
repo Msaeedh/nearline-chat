@@ -1,9 +1,13 @@
 #pragma once
 
 #include "chathistory.h"
+#include "linkedtextjournal.h"
+#include "accountidentityindex.h"
+#include <memory>
 #include "uploadmeter.h"
 
 #include <QElapsedTimer>
+#include <QJsonArray>
 #include <QHash>
 #include <QHostAddress>
 #include <QObject>
@@ -26,6 +30,7 @@ class PeerHub final : public QObject {
     Q_PROPERTY(QUrl temporaryProfilePhoto READ temporaryProfilePhoto NOTIFY effectiveProfileChanged)
     Q_PROPERTY(QVariantList peers READ peers NOTIFY peersChanged)
     Q_PROPERTY(QVariantList messages READ messages NOTIFY messagesChanged)
+    Q_PROPERTY(QVariantList experimentalUnifiedGroups READ experimentalUnifiedGroups NOTIFY experimentalUnifiedChanged)
     Q_PROPERTY(QString selectedPeerId READ selectedPeerId NOTIFY selectedPeerChanged)
     Q_PROPERTY(QString selectedPeerName READ selectedPeerName NOTIFY selectedPeerChanged)
     Q_PROPERTY(bool selectedPeerSupportsInteractions READ selectedPeerSupportsInteractions NOTIFY selectedPeerChanged)
@@ -50,6 +55,7 @@ public:
         bool dropLoopbackDiscovery = false;
         // Test the desktop/mobile handshake with two loopback peers.
         bool loopbackSimulatedPhone = false;
+        bool loopbackMemberEvidenceFixture = false;
         bool loopbackLegacyTextLimit = false;
     };
 
@@ -90,6 +96,76 @@ public:
     void setNearbyTaskPort(quint16 port);
     QVariantList offlinePairingRoutes() const;
     QVariantList nearbyTaskRoutes() const;
+    // First-stage paired text history snapshots; never trigger message delivery.
+    QJsonArray exportLinkedTextHistory(const QString &after, int limit, bool reactions = false, bool pins = false, bool longText = false, bool replies = false) const;
+    QByteArray linkedTextHistoryDigest() const;
+    void setLinkedTextHistoryEnabled(bool enabled);
+    void setAccountMemberEvidenceEnabled(bool enabled) { accountMemberEvidenceEnabled_=enabled; }
+    bool accountMemberEvidenceEnabled() const { return accountMemberEvidenceEnabled_; }
+    QJsonObject accountMembershipOffer(const QString &peerId,const QByteArray &pin,const QByteArray &scope) const;
+    bool receiveAccountMembershipOffer(const QJsonObject &offer,const QString &peerId,const QByteArray &pin,const QByteArray &scope);
+    QJsonObject ownMemberCredential() const;
+    // New plain text only, using an independently authenticated recipient.
+    // Retry must reuse the caller's durable operation UUID.
+    QString sendAccountTextDirect(const QString &sourceRecordKey,const QString &text,const QString &operation);
+    bool directAccountTextAuthority(const QString &peerId,const QString &reference) const;
+    void setVerifiedAccountMembership(const QString &type,
+        const QList<NearlineAccountIdentity::Pair> &verifiedPairs, const QString &preferredPc = {});
+    QString experimentalAccountPrincipal() const { return accountMembership_.account(); }
+    bool accountLinkAllowed(const QString &id, const QByteArray &pin, const QByteArray &scope) const;
+    // Development read-only grouped view; original chat histories stay in place.
+    QVariantList experimentalAccountConversations() const;
+    void setExperimentalUnifiedUi(bool enabled);
+    QVariantList experimentalUnifiedGroups() const;
+    Q_INVOKABLE QString sendExperimentalUnified(const QString &conversation, const QString &text);
+    Q_INVOKABLE QString sendExperimentalUnifiedReply(const QString &conversation,const QString &targetRecordKey,const QString &text);
+    Q_INVOKABLE bool readExperimentalUnified(const QString &conversation, const QString &recordKey);
+    Q_INVOKABLE bool reactExperimentalUnified(const QString &conversation,const QString &recordKey,const QString &emoji);
+    Q_INVOKABLE bool pinExperimentalUnified(const QString &conversation,const QString &recordKey,bool pinned);
+    Q_INVOKABLE QString mutateExperimentalUnified(const QString &conversation,const QString &recordKey,const QString &text,bool deleted,int expectedRevision);
+    QVariantMap experimentalAccountRoute(const QString &recordKey) const;
+    QString queueAccountRead(const QString &recordKey);
+    QString queueAccountText(const QString &recordKey, const QString &text);
+    QString queueAccountReply(const QString &targetRecordKey,const QString &text);
+    bool sendAccountReply(const QString &targetRecordKey,const QString &text);
+    QVariantList accountReplyOutbox(const QString &targetRecordKey = {}) const;
+    QString queueAccountReaction(const QString &recordKey,const QString &emoji);
+    QString queueAccountPin(const QString &recordKey,bool pinned);
+    QString queueAccountMutation(const QString &recordKey,const QString &text,bool deleted);
+    QString queueAccountEdit(const QString &recordKey,const QString &text);
+    QString queueAccountDelete(const QString &recordKey);
+    QVariantMap routedMutationStatus(const QString &recordKey) const;
+    bool experimentalRoutedMutationAuthority(const QString &peerId,const QString &messageId) const;
+    bool experimentalRoutedReactionAuthority(const QString &peerId,const QString &messageId,bool outgoing) const;
+    QString queueAccountIntent(const QString &recordKey, const QString &text, bool send,bool reply = false);
+    QString accountReadStatus(const QString &operation) const;
+    QString accountTextSourceMessage(const QString &operation) const;
+    bool experimentalRoutedTextAuthority(const QString &peerId,const QString &messageId) const;
+    QJsonObject nextAccountRead(const QString &origin, const QByteArray &pin, const QByteArray &scope, bool allowSend = false, bool allowReaction = false, bool allowPin = false, bool allowLongText = false, bool allowMutation = false, bool allowReply = false) const;
+    QJsonObject acceptAccountRead(const QJsonObject &intent, const QString &requester, const QByteArray &pin, const QByteArray &scope, bool allowSend = false, bool allowReaction = false, bool allowPin = false, bool allowLongText = false, bool allowMutation = false, bool allowReply = false);
+    bool confirmAccountRead(const QJsonObject &intent, const QJsonObject &receipt, const QString &origin, const QByteArray &pin, const QByteArray &scope, bool allowSend = false, bool allowReaction = false, bool allowPin = false, bool allowLongText = false, bool allowMutation = false, bool allowReply = false);
+
+    void setAccountAttachmentCatalogEnabled(bool enabled) { linkedAttachmentCatalogEnabled_=enabled; }
+    QJsonObject accountAttachmentCatalog(const QString &verifiedRequester) const;
+    bool accountAttachmentNeeds(const QString &verifiedOrigin,const QString &record) const;
+    bool accountAttachmentMember(const QString &verifiedRequester) const;
+    LinkedAttachmentStore::Manifest accountAttachmentLookup(const QString &verifiedRequester,const QString &record);
+    QString accountAttachmentSource(const QString &verifiedRequester,const LinkedAttachmentStore::Manifest &manifest);
+    QJsonObject accountAttachmentMetadata(const QString &verifiedRequester,const LinkedAttachmentStore::Manifest &manifest);
+    bool accountAttachmentMetadataAllowed(const QString &verifiedOrigin,const LinkedAttachmentStore::Manifest &manifest,const QJsonObject &metadata) const;
+    bool materializeAccountAttachment(const LinkedAttachmentStore &store,const QString &scope,const LinkedAttachmentStore::Manifest &manifest,
+        const QString &verifiedOrigin,const QJsonObject &metadata,const LinkedAttachmentStore::Authorize &authorized);
+    bool refreshLinkedTextJournal(int protocol = 0);
+    quint64 linkedHistoryCapturePasses(int protocol) const;
+    quint64 linkedHistoryIdentityPasses() const { return linkedHistoryIdentityPasses_; }
+    bool migrateAccountIndex();
+    qint64 linkedTextJournalHead(bool reactions = false, bool pins = false, bool longText = false, bool replies = false) const;
+    qint64 linkedTextCheckpoint(const QString &scope, bool reactions = false, bool pins = false, bool longText = false, bool replies = false) const;
+    QJsonArray linkedTextOperationPage(qint64 after, qint64 through, int limit, bool reactions = false, bool pins = false, bool longText = false, bool replies = false) const;
+    bool receiveLinkedTextOperations(const QString &scope, const QJsonArray &operations, const QString &verifiedOrigin, bool reactions = false, bool pins = false, bool longText = false, bool replies = false);
+    QString linkedTextJournalError(bool reactions = false, bool pins = false, bool longText = false, bool replies = false) const;
+
+    bool importLinkedTextHistory(const QJsonArray &rows, const QString &verifiedOrigin, bool reactions = false, bool pins = false, bool longText = false, bool replies = false);
     QVariantList deviceSessionRoutes() const;
     QPair<QHostAddress, quint16> localTransferRoute(const QString &peerId) const;
     bool localTransferPeer(const QString &peerId, const QHostAddress &source) const;
@@ -145,6 +221,7 @@ signals:
     void effectiveProfileChanged();
     void peersChanged();
     void messagesChanged();
+    void experimentalUnifiedChanged();
     void attachmentUploadChanged();
     void queuedStreamCanceled(const QString &transferId);
     void selectedPeerChanged();
@@ -165,7 +242,7 @@ signals:
     void profilePhotoReady(const QString &peerId, const QUrl &photo);
 
 private:
-    bool sendTextTo(const QString &recipient, const QString &message, const QString &replyTo);
+    bool sendTextTo(const QString &recipient, const QString &message, const QString &replyTo,const QString &sourceReplyKey = {});
     bool markReadRows(const QString &peerId, const QStringList &ids, bool all);
     struct Peer {
         QString name;
@@ -194,18 +271,26 @@ private:
         bool canAttach = false;
         bool largeFiles = false;
         bool messageMutation = false;
+        QByteArray verifiedMutationPin;
+        int verifiedMutationTextBytes = 3072;
         int maxChatTextBytes = 3072;
         bool interactions = false;
         quint16 transferPort = 0;
         quint16 offlinePairPort = 0, nearbyTaskPort = 0;
         bool nearbyTaskReminders = false;
         bool nearbyTaskStatus = false;
+        int linkedTextSync = 0, authenticatedLinkedTextSync = 0;
         int authenticatedTaskPort = -1; // -1 until the running peer supplies a TLS proof.
         bool deviceSessionSupported = false, deviceSessionReady = false;
         QByteArray avatarHash, advertisedCertificate;
         QByteArray trustedAvatarHash, cachedAvatar, cachedAvatarHash;
         QString appVersion, verifiedPairingName, verifiedPairingType;
         QString profileOwnerId;
+        // Current direct authenticated proof; never persisted as a transport pin.
+        bool memberEvidenceSupported=false, memberRosterAuthoritative=false;
+        QString memberOwnerId, memberScopeCommitment, acceptedAccountPrincipal, acceptedMembershipScope;
+        QByteArray memberOwnerPin;
+        qint64 memberEvidenceExpires=0, acceptedMembershipExpires=0;
         QByteArray profileOwnerPin;
         QHash<QString, QByteArray> linkedProfileMembers;
         qint64 profileClaimAt = -1;
@@ -228,7 +313,7 @@ private:
     int advertisedTextLimit() const;
     QJsonObject discoveryAnnouncement() const;
     QByteArray discoveryStamp() const;
-    void appendLinkedProfileMetadata(QJsonObject &) const;
+    void appendLinkedProfileMetadata(QJsonObject &,bool peerSupportsEvidence=false) const;
     QString verifiedLinkedProfileOwner(const QString &, const Peer &) const;
     bool observePeer(const QJsonObject &announcement, const QHostAddress &sender,
                      const QHostAddress &local, quint16 discoveryPort, bool trustedRoute);
@@ -259,7 +344,14 @@ private:
     void removeAttachmentBytes(const QVariant &entry);
     bool applyInteraction(const QString &peerId, const QString &targetId, const QString &targetOwner,
                           const QString &event, const QString &emoji, int revision);
+    QHash<QString,QJsonObject> latestMutationRequests(const QString &account = {}) const;
+    QVariantMap mutationRequestState(const QString &recordKey,const QJsonObject &request) const;
+    bool rememberSettledReplyObservation(const QString &origin,const QString &peerId,const QVariantMap &row);
+    bool uniqueOriginalReplyAnchor(const QString &peerId,const QString &id,bool outgoing,bool requireVisible) const;
+    QString originalReplyTarget(const QString &peerId,const QVariantMap &row) const;
+    bool accountReplyAvailable(const QString &peerId,const QString &targetKey,const QString &origin) const;
     bool mutateOutgoing(const QString &messageId, const QString &text, bool deleted);
+    bool mutateOutgoingForPeer(const QString &peerId,const QString &messageId,const QString &text,bool deleted);
     bool applyMessageMutation(const QString &peerId, const QString &messageId,
                               const QString &text, bool deleted, int revision);
     void acknowledgeInteraction(const QString &peerId, const QString &operationId);
@@ -304,6 +396,29 @@ private:
     bool deviceSessionReady_ = false;
     bool offlinePairingReady_ = false;
     quint64 sequence_ = 0;
+    bool linkedTextHistoryEnabled_ = false, linkedAttachmentCatalogEnabled_ = false;
+    bool accountMemberEvidenceEnabled_ = false, memberRosterComplete_ = false;
+    QString memberCredentialPath() const;
+    bool directAccountReferenceEligible(const QString &peerId,const QString &reference) const;
+    mutable QHash<QString,QJsonObject> memberOfferCache_;
+    bool experimentalUnifiedUi_ = false;
+    QString replyReceiptAccount_;
+    QHash<QString,QString> replyReceiptPaths_;
+    std::unique_ptr<LinkedTextJournal> linkedTextJournal_, linkedReactionJournal_, linkedPinJournal_, linkedLongTextJournal_, linkedReplyTextJournal_;
+    std::unique_ptr<NearlineAccountIdentity::Index> accountIdentityIndex_;
+    NearlineAccountIdentity::Membership accountMembership_;
+    QString journalAccount_;
+    QTimer linkedHistoryCaptureTimer_;
+    unsigned linkedHistoryDirty_ = 0;
+    quint64 linkedHistoryPasses_[5] = {};
+    quint64 linkedHistoryIdentityPasses_ = 0;
+    void scheduleLinkedHistoryCapture();
+    void sourceHistoryPersisted(const QString &peerId,const QVariantMap &row);
+    bool reconcileLinkedTextJournals(unsigned mask);
+    static int linkedHistoryGeneration(int protocol);
+    bool observeAccountRecord(const QString &peerId, const QVariantMap &row, bool reassertedOrigin = false);
+    bool openAccountJournal();
+    bool redactAccountHistory(const QString &peerId, const QString &record = {});
     qsizetype attachmentHistoryBytes_ = 0;
     int activeInbound_ = 0;
     int activeOutbound_ = 0;

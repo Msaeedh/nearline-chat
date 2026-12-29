@@ -80,9 +80,9 @@ done
 assert_launch() {
     local scenario="$1"
     echo "Starting Android launch check: $scenario"
-    timeout 35 "$adb" -s "$device" shell am start -W -n "$package/$package.NearlineActivity"
+    timeout 35 "$adb" -s "$device" shell am start -W -n "$package/$package.NearlineActivity" --ez nearline_indexed_storage_probe true
     local ready=false crashes runtime_log activities pid
-    local tls_ready=false main_window=false task_alarm=false live_pid=false foreground=false observation='not yet available'
+    local tls_ready=false main_window=false task_alarm=false storage_ready=false live_pid=false foreground=false observation='not yet available'
     # ARM translation and first-run initialization can be slow on a busy runner.
     # Require the exact TLS marker, a live process, resumed Activity, and no crash;
     # wait for readiness rather than assuming an eight-second disk/CPU budget.
@@ -105,7 +105,7 @@ assert_launch() {
             echo 'The installed app reported an unusable TLS backend or identity.' >&2
             exit 1
         fi
-        tls_ready=false; main_window=false; task_alarm=false; live_pid=false; foreground=false
+        tls_ready=false; main_window=false; task_alarm=false; storage_ready=false; live_pid=false; foreground=false
         if grep -Fq 'Nearline secure transport ready' <<< "$runtime_log"; then tls_ready=true; fi
         if grep -Fq 'Nearline main window created' <<< "$runtime_log"; then main_window=true; fi
         if grep -Fq 'Nearline Android task alarm unavailable' <<< "$runtime_log"; then
@@ -113,12 +113,14 @@ assert_launch() {
             exit 1
         fi
         if grep -Fq 'Nearline Android task alarm ready' <<< "$runtime_log"; then task_alarm=true; fi
+        if grep -Fq 'Nearline indexed storage unavailable' <<< "$runtime_log"; then echo 'The installed APK failed its isolated QSQLITE migration probe.' >&2; exit 1; fi
+        if grep -Fq 'Nearline indexed storage ready' <<< "$runtime_log"; then storage_ready=true; fi
         if pid="$(timeout 8 "$adb" -s "$device" shell pidof "$package")" &&
            grep -Eq '[0-9]+' <<< "$pid"; then live_pid=true; fi
         if activities="$(timeout 8 "$adb" -s "$device" shell dumpsys activity activities)" &&
            grep -Ei '(topResumedActivity|mResumedActivity).*com\.saeed\.nearlinechat' <<< "$activities"; then foreground=true; fi
-        observation="attempt=$attempt TLS=$tls_ready window=$main_window alarm=$task_alarm PID=$live_pid foreground=$foreground"
-        if [[ "$tls_ready $main_window $task_alarm $live_pid $foreground" == "true true true true true" ]]; then
+        observation="attempt=$attempt TLS=$tls_ready window=$main_window alarm=$task_alarm storage=$storage_ready PID=$live_pid foreground=$foreground"
+        if [[ "$tls_ready $main_window $task_alarm $storage_ready $live_pid $foreground" == "true true true true true true" ]]; then
             ready=true
             break
         fi
@@ -128,7 +130,7 @@ assert_launch() {
         echo "The installed app did not remain resumed with a ready TLS backend in $scenario ($observation)." >&2
         exit 1
     fi
-    echo 'The installed ARM64 APK opened and initialized secure transport and the To-do alarm bridge on Android API 35.'
+    echo 'The installed ARM64 APK opened and initialized secure transport, indexed storage and the To-do alarm bridge on Android API 35.'
 }
 
 assert_alarm_permission() {
@@ -149,6 +151,52 @@ if [[ "${NEARLINE_TEST_ANDROID_ALARM:-}" == 1 ]]; then
     assert_alarm_permission
 fi
 assert_launch online
+
+# A live process and top Activity may still show an empty native window.
+# Check the actual screen pixels (not just old startup log lines) after
+# repeated Home/Settings round trips on the same live process. Raw screencap
+# includes width, height, format plus 0/4 bytes of colour-space metadata.
+assert_nonblank_screen() {
+    local shot="$state_dir/resume-screen.raw"
+    for attempt in $(seq 1 12); do
+        if timeout 8 "$adb" -s "$device" exec-out screencap > "$shot" &&
+            python3 - "$shot" <<'PYSCREEN'
+import struct, sys
+data = open(sys.argv[1], "rb").read()
+if len(data) < 16:
+    sys.exit(1)
+w, h, fmt = struct.unpack_from("<III", data)
+if not (0 < w <= 8192 and 0 < h <= 8192) or fmt not in (1, 2):
+    sys.exit(1)
+header = len(data) - w*h*4
+if header not in (12, 16):
+    sys.exit(1)
+# Ignore status/navigation bars. Uniform theme/splash is a failure.
+pixels = {data[header + 4*(y*w+x):header + 4*(y*w+x)+3]
+          for y in range(h//8, 7*h//8, 3) for x in range(w//12, 11*w//12, 3)}
+sys.exit(0 if len(pixels) >= 30 else 1)
+PYSCREEN
+        then return 0
+        fi
+        sleep 2
+    done
+    echo "Nearline resumed but no nonblank content was visible." >&2
+    return 1
+}
+assert_nonblank_screen
+original_pid="$("$adb" -s "$device" shell pidof "$package" | tr -d '\r')"
+for attempt in $(seq 1 6); do
+    if (( attempt % 2 == 0 )); then
+        "$adb" -s "$device" shell am start -W -a android.settings.SETTINGS
+    else
+        "$adb" -s "$device" shell input keyevent KEYCODE_HOME
+    fi
+    sleep 2
+    assert_launch "warm resume $attempt"
+    [[ "$("$adb" -s "$device" shell pidof "$package" | tr -d '\r')" == "$original_pid" ]]
+    assert_nonblank_screen
+done
+echo 'Six warm resumes passed with visible screen content and the original app process.'
 
 # Exercise a real cold start with both Internet transports unavailable.
 "$adb" -s "$device" shell am force-stop "$package"

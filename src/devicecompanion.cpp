@@ -210,7 +210,8 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, Lane lane, 
             const auto cables = NearlineSystemMic::cablePlaybackDevices();
             if (std::none_of(cables.cbegin(), cables.cend(), [this](const QAudioDevice &device) {
                     return device.id() == systemMicEndpoint_;
-                })) stop();
+                })) failSystemMic(DiagnosticCode::SystemMicCableInterrupted,
+                    tr("The selected VB-CABLE output was removed or disabled on this PC. Check Sound settings and retry."));
         }
         emit systemMicOutputsChanged();
     });
@@ -453,6 +454,8 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, Lane lane, 
         androidApprovalAge_.invalidate();
         extendedDisplayOptions_.clear();
         windows_.stop();
+        const bool micWasActive = state_ == "systemMicSending" || state_ == "systemMicReceiving";
+        const bool micWasReceiving = state_ == "systemMicReceiving";
         const bool waitingLock = requestedLock() && (state_ == "connecting" || state_ == "waitingLock");
         const auto lockMessage = state_ == "lockReported" ? message_ : QString();
         const bool waitingShutdown = requested_ == Policy::Shutdown && state_ == "shutdownWaiting" && !incomingTrustedSession_;
@@ -469,6 +472,9 @@ DeviceCompanion::DeviceCompanion(LocalPairing *store, PeerHub *mesh, Lane lane, 
                        tr("No shutdown receipt was received. The PC may already be shutting down."))
                    : wire_.failure() != SessionFailure::None ? sessionFailureText(wire_.failure(), wire_.incoming(), wire_.finishedCapabilities())
                    : waitingLock ? withCode(DiagnosticCode::DeviceLockSessionEnded, tr("Lock was not confirmed. The request ended."))
+                   : micWasActive ? (micWasReceiving
+                         ? tr("Microphone session ended. If unexpected, check the phone's Device Tools for details.")
+                         : tr("Microphone session ended. If unexpected, check the PC's Device Tools for details."))
                                  : sessionFailureText(SessionFailure::None));
     });
 }
@@ -1106,12 +1112,24 @@ void DeviceCompanion::tick() {
         return;
     }
 #endif
-    if (state_ == "systemMicReceiving" && (Win::lockState() != Win::LockState::Unlocked
-            || !systemMicLastPacket_.isValid() || systemMicLastPacket_.elapsed() >= 5000
-            || !audioSink_ || audioSink_->error() != QAudio::NoError)) {
-        if (audioSink_) audioSink_->reset();
-        stop();
-        return;
+    if (state_ == "systemMicReceiving") {
+        if (Win::lockState() != Win::LockState::Unlocked) {
+            failSystemMic(DiagnosticCode::SystemMicPcLocked,
+                          tr("The Windows PC locked. Unlock it and start the microphone again."));
+            return;
+        }
+        if (!systemMicLastPacket_.isValid()
+                || NearlineSystemMic::packetTimedOut(systemMicLastPacket_.elapsed())) {
+            failSystemMic(DiagnosticCode::SystemMicPacketsTimedOut,
+                          tr("The PC received no microphone audio for 12 seconds. Check the phone capture and local network."));
+            return;
+        }
+        if (!audioSink_ || !audioOutput_ || audioSink_->state() == QAudio::StoppedState
+                || (audioSink_->error() != QAudio::NoError && audioSink_->error() != QAudio::UnderrunError)) {
+            failSystemMic(DiagnosticCode::SystemMicCableInterrupted,
+                          tr("The Windows virtual microphone output stopped. Check VB-CABLE and try again."));
+            return;
+        }
     }
     if (lane_ == Lane::Microphone) return;
     if (requested_ == Policy::Shutdown && shutdownAge_.isValid() && shutdownAge_.elapsed() >= 7000) {
@@ -1235,7 +1253,11 @@ void DeviceCompanion::tick() {
 }
 
 void DeviceCompanion::audioTick() {
-    if (granted_ == Policy::SystemMic) { tickSystemMic(); return; }
+    if (granted_ == Policy::SystemMic) {
+        if (state_ == "systemMicReceiving") drainSystemMic();
+        else tickSystemMic();
+        return;
+    }
     if (state_ == "audioListening" && granted_ == Policy::Audio) { drainPlayback(); return; }
     if (state_ != "audioSharing" || granted_ != Policy::Audio) { stop(); return; }
 #ifdef Q_OS_ANDROID
@@ -1437,8 +1459,15 @@ bool DeviceCompanion::startSystemMicCable(const QString &peer) {
         stereo.setChannelCount(2);
         stereo.setSampleFormat(QAudioFormat::Int16);
         audioSink_ = std::make_unique<QAudioSink>(cable, stereo);
-        audioSink_->setBufferSize(2 * NearlineSystemMic::QueueLimitBytes);
+        // This lane has its own live jitter FIFO. Use the same small bounded
+        // buffer as playback, rather than treating a short write as failure.
+        // Live voice gets a slightly larger prebuffer than ordinary playback
+        // to absorb short Wi-Fi and UI stalls without stuttering.
+        playbackJitter_.reset(NearlineSystemMic::Rate, 2, 80, 200, 90);
+        playbackClock_.start();
+        audioSink_->setBufferSize(playbackJitter_.bytesForMs(110));
         audioOutput_ = audioSink_->start();
+        audioTimer_.setInterval(10);
         if (!audioOutput_ || audioSink_->error() != QAudio::NoError) return false;
         systemMicEndpoint_ = selected;
         return true;
@@ -1452,10 +1481,16 @@ bool DeviceCompanion::startSystemMicCable(const QString &peer) {
 void DeviceCompanion::startSystemMicCapture() {
 #ifdef Q_OS_ANDROID
     if (QGuiApplication::applicationState() == Qt::ApplicationActive && localLockState() == LockState::Unlocked) {
+        audioTimer_.setInterval(10);
         systemMicNative_ = QJniObject::callStaticMethod<jboolean>(callMicrophone, "start", "()Z");
         if (systemMicNative_) {
             audioTimer_.start();
             setState("systemMicSending", tr("Microphone is live to the paired PC. Stop it here or leave Nearline to turn it off."));
+            return;
+        }
+        if (QJniObject::callStaticMethod<jboolean>(callMicrophone, "isStopping", "()Z")) {
+            failSystemMic(DiagnosticCode::SystemMicCaptureInterrupted,
+                          tr("The previous microphone capture is still stopping. Try again shortly."));
             return;
         }
         const auto inputDevice = QMediaDevices::defaultAudioInput();
@@ -1482,22 +1517,35 @@ void DeviceCompanion::startSystemMicCapture() {
 
 void DeviceCompanion::tickSystemMic() {
 #ifdef Q_OS_ANDROID
-    if (state_ != "systemMicSending" || (!systemMicNative_ && (!systemMicInput_ || !systemMicSource_
-            || systemMicSource_->error() != QAudio::NoError))
-            || QGuiApplication::applicationState() != Qt::ApplicationActive) {
+    if (state_ != "systemMicSending" || QGuiApplication::applicationState() != Qt::ApplicationActive) {
         stop();
         return;
     }
-    for (int i = 0; i != 3; ++i) {
+    if (!systemMicNative_ && (!systemMicInput_ || !systemMicSource_
+            || systemMicSource_->state() == QAudio::StoppedState
+            || (systemMicSource_->error() != QAudio::NoError && systemMicSource_->error() != QAudio::UnderrunError))) {
+        failSystemMic(DiagnosticCode::SystemMicCaptureInterrupted,
+                      tr("The phone's microphone capture stopped. Check microphone access and retry."));
+        return;
+    }
+    for (int i = 0; i != 5; ++i) {
         const auto remaining = NearlineSystemMic::PacketBytes - systemMicPartial_.size();
         QByteArray part;
         if (systemMicNative_) {
             const auto chunk = QJniObject::callStaticObjectMethod(callMicrophone, "read", "(I)[B", jint(remaining));
-            if (!chunk.isValid()) { stop(); return; }
+            if (!chunk.isValid()) {
+                failSystemMic(DiagnosticCode::SystemMicCaptureInterrupted,
+                              tr("Android interrupted microphone capture. Check microphone access and retry."));
+                return;
+            }
             QJniEnvironment jni;
             auto array = chunk.object<jbyteArray>();
             const auto count = jni->GetArrayLength(array);
-            if (count < 0 || count > remaining) { stop(); return; }
+            if (count < 0 || count > remaining) {
+                failSystemMic(DiagnosticCode::SystemMicCaptureInterrupted,
+                              tr("Android returned an invalid microphone frame. Retry the microphone."));
+                return;
+            }
             part.resize(count);
             if (count) jni->GetByteArrayRegion(array, 0, count, reinterpret_cast<jbyte *>(part.data()));
         } else {
@@ -1518,21 +1566,68 @@ void DeviceCompanion::tickSystemMic() {
 
 void DeviceCompanion::playSystemMic(const QByteArray &pcm) {
 #ifdef Q_OS_WIN
-    if (state_ != "systemMicReceiving" || granted_ != Policy::SystemMic || !audioSink_ || !audioOutput_
-            || !NearlineSystemMic::validPacket(pcm) || Win::lockState() != Win::LockState::Unlocked) {
-        stop();
+    if (state_ != "systemMicReceiving" || granted_ != Policy::SystemMic) return;
+    if (Win::lockState() != Win::LockState::Unlocked) {
+        failSystemMic(DiagnosticCode::SystemMicPcLocked,
+                      tr("The Windows PC locked. Unlock it and start the microphone again."));
+        return;
+    }
+    if (!audioSink_ || !audioOutput_) {
+        failSystemMic(DiagnosticCode::SystemMicCableInterrupted,
+                      tr("The Windows virtual microphone output stopped. Check VB-CABLE and try again."));
+        return;
+    }
+    if (!NearlineSystemMic::validPacket(pcm)) {
+        failSystemMic(DiagnosticCode::SystemMicCaptureInterrupted,
+                      tr("The PC received an invalid microphone frame. Retry the microphone."));
         return;
     }
     systemMicLastPacket_.restart();
-    const auto stereo = NearlineSystemMic::stereoPacket(pcm);
-    if (audioSink_->bytesFree() >= stereo.size() && audioOutput_->write(stereo) != stereo.size()) {
-        audioSink_->reset();
-        stop();
-    }
+    const auto stereo = NearlineSystemMic::stereoPacket(pcm, true);
+    if (playbackJitter_.append(stereo, playbackClock_.elapsed()) && !audioTimer_.isActive())
+        audioTimer_.start();
 #else
     Q_UNUSED(pcm)
     stop();
 #endif
+}
+
+void DeviceCompanion::drainSystemMic() {
+#ifdef Q_OS_WIN
+    if (Win::lockState() != Win::LockState::Unlocked) {
+        failSystemMic(DiagnosticCode::SystemMicPcLocked,
+                      tr("The Windows PC locked. Unlock it and start the microphone again."));
+        return;
+    }
+#endif
+    // The timer is active only while this particular mic lane has audio.
+    // Preserve partial writes, tolerate temporary starvation and drop only
+    // old whole PCM frames when the bounded FIFO is full.
+    if (!audioSink_ || !audioOutput_ || audioSink_->state() == QAudio::StoppedState
+            || (audioSink_->error() != QAudio::NoError && audioSink_->error() != QAudio::UnderrunError)) {
+        failSystemMic(DiagnosticCode::SystemMicCableInterrupted,
+                      tr("The Windows virtual microphone output stopped. Check VB-CABLE and try again."));
+        return;
+    }
+    const auto free = audioSink_->bytesFree();
+    const auto queued = std::max<qsizetype>(0, audioSink_->bufferSize() - free);
+    const auto budget = playbackJitter_.budget(free, queued, audioSink_->state() == QAudio::IdleState,
+                                                playbackClock_.elapsed());
+    if (budget > 0) {
+        const auto written = audioOutput_->write(playbackJitter_.data(), budget);
+        if (written < 0) {
+            failSystemMic(DiagnosticCode::SystemMicCableInterrupted,
+                          tr("The Windows virtual microphone could not accept audio. Check VB-CABLE and retry."));
+            return;
+        }
+        playbackJitter_.consume(written);
+    }
+    if (!playbackJitter_.size()) audioTimer_.stop();
+}
+
+void DeviceCompanion::failSystemMic(NearlineDiagnostics::Code code, const QString &message) {
+    stop();
+    setState("idle", withCode(code, message));
 }
 
 void DeviceCompanion::resetSystemMic() {

@@ -46,6 +46,11 @@ ApplicationWindow {
     function finishDelete(id, ok) {
         selection.complete(id, ok)
     }
+    property int quickLikes: 0
+    property int removedReactions: 0
+    property string pinnedChoice: ""
+    property string removedPin: ""
+    QtObject { id: history; property var expandedMessages: ({}) }
     property var rows: [{messageId: "a", outgoing: false, text: "Hello"}]
 
     ListView {
@@ -62,17 +67,24 @@ ApplicationWindow {
             width: ListView.view.width
             height: modelData.kind === "voice" ? 140 : 80
             color: win.raised
-            Label {
+            ExpandableMessageText {
                 anchors.centerIn: parent
+                width: parent.width - 30
                 visible: message.modelData.kind !== "voice"
-                text: message.modelData.text || "File attachment"
-                color: win.ink
+                app: win
+                historyController: history
+                messageId: message.modelData.messageId
+                bodyText: message.modelData.text || "File attachment"
+                likeMessage: !selection.active && !win.reason && message.modelData.kind === "text"
+                    ? () => { ++win.quickLikes } : null
             }
             MessageInteractions {
                 width: parent.width
                 anchors.bottom: parent.bottom
                 app: win
                 message: message.modelData
+                removeOwnReaction: !selection.active && !win.reason
+                    ? () => { ++win.removedReactions } : null
             }
             Loader {
                 active: message.modelData.kind === "voice"
@@ -122,6 +134,20 @@ ApplicationWindow {
         app: win
         objectName: "selectionTestSearch"
         rows: win.rows
+    }
+
+    ConversationBrowser {
+        objectName: "testPins"
+        app: win
+        mode: "pins"
+        rows: win.rows.filter(row => row.pinnedLocal)
+        unpinLocal: row => {
+            win.removedPin = row.messageId
+            win.rows = win.rows.map(item => item.messageId === row.messageId
+                ? Object.assign({}, item, {pinnedLocal: false}) : item)
+            return true
+        }
+        onChosen: row => win.pinnedChoice = row.messageId
     }
 
     IncomingShare {

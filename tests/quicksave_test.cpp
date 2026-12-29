@@ -5,6 +5,11 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QMediaDevices>
+#include <QAudioDevice>
+#include <QElapsedTimer>
+#include <QThread>
+#include "../src/attachmentpayload.h"
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -36,6 +41,43 @@ int main(int argc, char **argv) {
     CHECK(QStandardPaths::writableLocation(QStandardPaths::MoviesLocation) == directory.filePath("Videos"));
 
     Attachments attachments;
+    if (app.arguments().contains(QStringLiteral("--long-recording"))) {
+        // Opt-in test requires an isolated virtual source, never a real microphone.
+        CHECK(QMediaDevices::defaultAudioInput().description().contains("Nearline Test Monitor"));
+        auto waitUntil = [&](auto condition, int milliseconds) {
+            QElapsedTimer timer;
+            timer.start();
+            while (!condition() && timer.elapsed() < milliseconds) {
+                app.processEvents();
+                QThread::msleep(20);
+            }
+            return condition();
+        };
+        attachments.startRecording();
+        CHECK(waitUntil([&] { return attachments.recording(); }, 6000));
+        CHECK(waitUntil([&] { return attachments.recordingSeconds() >= 33; }, 35500));
+        CHECK(attachments.recording());
+        attachments.stopRecording();
+        CHECK(waitUntil([&] { return !attachments.recording() && !attachments.voiceDraft().isEmpty(); }, 6000));
+        const auto draft = attachments.voiceDraft();
+        CHECK(draft.value("kind").toString() == "voice");
+        QFile original(draft.value("archivePath").toString());
+        CHECK(original.open(QIODevice::ReadOnly));
+        const auto bytes = original.readAll();
+        CHECK(NearlineAttachment::voiceContainerMatches(draft.value("name").toString(), bytes));
+        CHECK(QByteArray::fromBase64(draft.value("data").toByteArray()) == bytes);
+        const auto saved = directory.filePath(draft.value("name").toString());
+        CHECK(attachments.save(draft, QUrl::fromLocalFile(saved)));
+        QFile exported(saved);
+        CHECK(exported.open(QIODevice::ReadOnly) && exported.readAll() == bytes);
+        attachments.play(draft);
+        CHECK(waitUntil([&] { return attachments.playbackDuration() >= 30000; }, 6000));
+        std::fprintf(stdout, "Recorded %s, %lld bytes, duration %lld ms; saved exact bytes and played back.\n",
+                     qPrintable(draft.value("name").toString()), static_cast<long long>(bytes.size()),
+                     static_cast<long long>(attachments.playbackDuration()));
+        attachments.clearVoiceDraft();
+        return 0;
+    }
     auto save = [&](const QVariantMap &payload) {
         QEventLoop loop;
         QString message;

@@ -11,6 +11,7 @@ ColumnLayout {
     property string bodyText: ""
     property string suffix: ""
     property real textSize: 15
+    property var likeMessage: null
     readonly property bool lengthy: bodyText.length > 200 || bodyText.split("\n", 7).length > 6
     readonly property bool expanded: !!historyController.expandedMessages[messageId]
     readonly property bool collapsed: lengthy && !expanded
@@ -24,6 +25,7 @@ ColumnLayout {
     }
     spacing: 1
     Label {
+        objectName: "messageText_" + block.messageId
         Layout.fillWidth: true
         Layout.minimumWidth: 0
         text: block.displayedText
@@ -33,6 +35,12 @@ ColumnLayout {
         wrapMode: Text.Wrap
         maximumLineCount: block.collapsed ? 6 : 2147483647
         elide: block.collapsed ? Text.ElideRight : Text.ElideNone
+        TapHandler {
+            enabled: !!block.likeMessage && block.enabled
+            acceptedButtons: Qt.LeftButton
+            gesturePolicy: TapHandler.DragThreshold
+            onDoubleTapped: if (block.likeMessage) block.likeMessage()
+        }
     }
     NLButton {
         objectName: "expandMessage_" + block.messageId

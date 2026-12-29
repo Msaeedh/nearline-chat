@@ -327,5 +327,27 @@ int main(int argc, char **argv) {
     CHECK(click("conversationSearchType_2"));
     CHECK(await([&] { return combo->property("currentIndex").toInt() == 2; }));
     CHECK(QMetaObject::invokeMethod(search, "close"));
+    CHECK(await([&] { return !search->property("opened").toBool(); }));
+    window->setProperty("rows", QVariantList{QVariantMap{{"messageId", "a"}, {"kind", "text"},
+        {"text", "Hello"}, {"pinnedLocal", true}, {"myReaction", QString::fromUtf8("👍")}}});
+    CHECK(await([&] { return control("messageText_a"); }));
+    settleLayout();
+    touchTap(window, center(control("messageText_a")), touchscreen);
+    touchTap(window, center(control("messageText_a")), touchscreen);
+    CHECK(await([&] { return window->property("quickLikes").toInt() == 1; }));
+    settleLayout();
+    auto *badge = findVisible(window->contentItem(), QString::fromUtf8("reactionBadge_👍"));
+    CHECK(badge);
+    mouseClick(window, center(badge));
+    CHECK(await([&] { return window->property("removedReactions").toInt() == 1; }));
+    auto *pins = window->findChild<QObject *>(QStringLiteral("testPins"));
+    CHECK(pins && QMetaObject::invokeMethod(pins, "open"));
+    CHECK(await([&] { return control("conversationResult_a"); }));
+    CHECK(click("conversationResult_a"));
+    CHECK(await([&] { return window->property("pinnedChoice").toString() == "a"; }));
+    CHECK(QMetaObject::invokeMethod(pins, "open"));
+    CHECK(await([&] { return control("unpinLocal_a"); }));
+    CHECK(click("unpinLocal_a"));
+    CHECK(await([&] { return window->property("removedPin").toString() == "a" && !control("unpinLocal_a"); }));
     return 0;
 }
