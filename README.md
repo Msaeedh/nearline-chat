@@ -36,12 +36,12 @@ The 1.0 release candidate adds a room Invite layout that keeps the complete QR c
 
 ## Downloads and release history
 
-**Current Preview: [v1.7.3](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.7.3).**
-Includes distinct pinned-message styling, Open with, forwarding options, photo/video/audio Presenter, microphone route detection, transient notices and expanded Quit cleanup. This Preview does not replace Stable. Unified linked-account chat, live website/HTML Presenter and full physical-device acceptance remain in [Issue #30](https://github.com/Msaeedh/nearline-chat/issues/30).
+**Current Preview: [v1.7.4](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.7.4).**
+Compact Shared Area menus, separate Downloads, chat selection and reordering, double-tap reactions, pin navigation, multiline composition, longer voice recordings, live microphone and Android resume repairs, and Connection Health. Experimental account synchronization is disabled by default; full account and Rooms parity, website/HTML presentation and physical paired-device acceptance remain open in [Issue #31](https://github.com/Msaeedh/nearline-chat/issues/31). This Preview does not replace Stable.
 
-- [Preview Windows x64 ZIP](https://github.com/Msaeedh/nearline-chat/releases/download/v1.7.3/NearlineChat-v1.7.3-windows-x64.zip)
-- [Preview Android ARM64 APK](https://github.com/Msaeedh/nearline-chat/releases/download/v1.7.3/NearlineChat-v1.7.3-android-arm64-preview.apk)
-- [Preview test CI](https://github.com/Msaeedh/nearline-chat/actions/runs/51045590428) · [Publication CI](https://github.com/Msaeedh/nearline-chat/actions/runs/51045752829) · [Issue and release audit](docs/issue-release-audit-2026-12-22.md)
+- [Preview Windows x64 ZIP](https://github.com/Msaeedh/nearline-chat/releases/download/v1.7.4/NearlineChat-v1.7.4-windows-x64.zip)
+- [Preview Android ARM64 APK](https://github.com/Msaeedh/nearline-chat/releases/download/v1.7.4/NearlineChat-v1.7.4-android-arm64-preview.apk)
+- [Preview test CI](https://github.com/Msaeedh/nearline-chat/actions/runs/52611640167) · [Publication CI](https://github.com/Msaeedh/nearline-chat/actions/runs/52617938534) · [Issue and release audit](docs/issue-release-audit-2026-12-22.md)
 
 The preceding [v1.7.1 Preview](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.7.1) introduced Daylight Blue, a compact sidebar, offline paired devices in My Devices, touchpad improvements, and less idle Android work.
 
@@ -55,6 +55,7 @@ The preceding [v1.7.1 Preview](https://github.com/Msaeedh/nearline-chat/releases
 
 | Version | Changes |
 | --- | --- |
+| [**v1.7.4 Preview**](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.7.4) | Shared Area and Downloads UX, chat ordering and reactions, multiline input, voice/mic and Android resume repairs, Connection Health; experimental account sync remains default-off. |
 | [**v1.7.3 Preview**](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.7.3) | Compact Device Tools, stacked and grouped Device Settings, offline paired-device history, and verified-target Windows Quit cleanup. Real-device checks remain in Issue #31. |
 | [**v1.7.2 Preview**](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.7.2) | Pinned-message styling, Open with, optional attribution on forwarding, media Presenter, improved mic routes and notices; partial Quit cleanup. |
 | [**v1.7.1 Preview**](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.7.1) | Compact sidebar, RTL containment, offline My Devices, Daylight Blue, touchpad and reduced idle work. |
@@ -137,7 +138,7 @@ Captured from the running app at phone width with demo rooms, alerts, and a real
 2. Open Nearline on two devices connected to the same Wi-Fi or LAN. Each person chooses a display name on first launch. Profile photos are optional; saving a chosen photo shares it with people in Nearby and joined rooms.
 3. Choose a person and send a text, attach a file, or record a voice note. Voice notes are drafts until you send them. Open **Settings** to customize appearance, chat font size, and the keyboard.
 
-On Windows, extract the **x64 ZIP** before opening the executable. On Android, install the **arm64 APK** on a device you control; Android may ask you to allow installation from the app that opened the file. GitHub APKs are sideloaded, not distributed through Google Play. If Android refuses an in-place update because the older APK has another signer, **do not uninstall first**. Make and verify a backup outside Nearline’s app storage, save important files separately, then follow the [current Preview backup guide](https://github.com/Msaeedh/nearline-chat/blob/v1.7.3/docs/account-backup.md). Uninstalling erases the app's local data; old pairing credentials may need to be established again.
+On Windows, extract the **x64 ZIP** before opening the executable. On Android, install the **arm64 APK** on a device you control; Android may ask you to allow installation from the app that opened the file. GitHub APKs are sideloaded, not distributed through Google Play. If Android refuses an in-place update because the older APK has another signer, **do not uninstall first**. Make and verify a backup outside Nearline’s app storage, save important files separately, then follow the [current Preview backup guide](https://github.com/Msaeedh/nearline-chat/blob/v1.7.4/docs/account-backup.md). Uninstalling erases the app's local data; old pairing credentials may need to be established again.
 
 If nobody appears, check that Nearline is open on both devices, that they're on the same trusted private network, and that your network allows devices to see each other. Guest Wi-Fi often blocks this. On Windows, if asked, allow access on **Private networks** only. Reopen or refresh the nearby list after changing networks.
 
@@ -335,12 +336,12 @@ If CMake can’t locate Qt, set `CMAKE_PREFIX_PATH` to the Qt installation for y
 
 ### دانلود و تاریخچهٔ نسخه‌ها
 
-**پیش‌نمایش فعلی: [v1.7.3](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.7.3).**
-نمایش متمایز پیام‌های سنجاق‌شده، باز کردن فایل با برنامهٔ دلخواه، گزینه‌های فوروارد، ارائهٔ عکس و فیلم و صدا، تشخیص مسیر میکروفون و بهبود اعلان و خروج. این نسخه جای نسخهٔ پایدار را نمی‌گیرد. یکپارچه‌سازی گفت‌وگوی حساب‌های متصل، ارائهٔ زندهٔ HTML و وب‌سایت و بررسی عملی روی دستگاه‌ها در [Issue #30](https://github.com/Msaeedh/nearline-chat/issues/30) باقی مانده‌اند.
+**پیش‌نمایش فعلی: [v1.7.4](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.7.4).**
+منوهای جمع‌وجور فایل‌های اشتراکی، صفحهٔ مستقل دانلودها، انتخاب و جابه‌جایی گفت‌وگوها، واکنش با دوبار لمس، دسترسی به پیام‌های سنجاق‌شده، نوشتن چندخطی، ضبط طولانی‌تر پیام صوتی، اصلاحات میکروفون و بازگشت به برنامه در اندروید و بررسی سلامت اتصال. همگام‌سازی حساب همچنان آزمایشی و به‌طور پیش‌فرض خاموش است؛ تکمیل همگام‌سازی، ارائهٔ زندهٔ وب و آزمون دستگاه‌های واقعی در [Issue #31](https://github.com/Msaeedh/nearline-chat/issues/31) باقی مانده‌اند. این نسخه جای نسخهٔ پایدار را نمی‌گیرد.
 
-- [دانلود پیش‌نمایش Windows x64 ZIP](https://github.com/Msaeedh/nearline-chat/releases/download/v1.7.3/NearlineChat-v1.7.3-windows-x64.zip)
-- [دانلود پیش‌نمایش Android ARM64 APK](https://github.com/Msaeedh/nearline-chat/releases/download/v1.7.3/NearlineChat-v1.7.3-android-arm64-preview.apk)
-- [پایپ‌لاین آزمون](https://github.com/Msaeedh/nearline-chat/actions/runs/51045590428) · [پایپ‌لاین انتشار](https://github.com/Msaeedh/nearline-chat/actions/runs/51045752829) · [گزارش بررسی Issueها و انتشارها](docs/issue-release-audit-2026-12-22.md)
+- [دانلود پیش‌نمایش Windows x64 ZIP](https://github.com/Msaeedh/nearline-chat/releases/download/v1.7.4/NearlineChat-v1.7.4-windows-x64.zip)
+- [دانلود پیش‌نمایش Android ARM64 APK](https://github.com/Msaeedh/nearline-chat/releases/download/v1.7.4/NearlineChat-v1.7.4-android-arm64-preview.apk)
+- [پایپ‌لاین آزمون](https://github.com/Msaeedh/nearline-chat/actions/runs/52611640167) · [پایپ‌لاین انتشار](https://github.com/Msaeedh/nearline-chat/actions/runs/52617938534) · [گزارش بررسی Issueها و انتشارها](docs/issue-release-audit-2026-12-22.md)
 
 در [پیش‌نمایش v1.7.1](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.7.1)، پوستهٔ Daylight Blue، نوار کناری کوچک‌تر، نمایش دستگاه‌های قطع‌شده در My Devices، بهبود تاچ‌پد و کاهش کار اضافی اندروید اضافه شدند.
 
@@ -352,6 +353,7 @@ If CMake can’t locate Qt, set `CMAKE_PREFIX_PATH` to the Qt installation for y
 
 | نسخه | تغییرات |
 | --- | --- |
+| [v1.7.4](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.7.4) | بهبود فایل‌های اشتراکی، دانلودها، ترتیب گفت‌وگوها، واکنش‌ها، نوشتن چندخطی، صدا، میکروفون و بازگشت به برنامه در اندروید؛ همگام‌سازی آزمایشی به‌طور پیش‌فرض خاموش است. |
 | [v1.7.3](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.7.3) | ابزارهای دستگاه جمع‌وجور، صفحهٔ مستقل تنظیمات و دسته‌بندی دسترسی‌ها، سابقهٔ گفت‌وگوی دستگاه‌های جفت‌شده در حالت آفلاین و بهبود خروج کامل ویندوز. بررسی دستگاه واقعی در Issue #31 باقی مانده است. |
 | [v1.7.2](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.7.2) | نمایش متمایز پیام سنجاق‌شده، بازکردن فایل با برنامهٔ دلخواه، فوروارد، ارائهٔ رسانه، بهبود مسیر میکروفون و اعلان و بخشی از خروج. |
 | [v1.7.1](https://github.com/Msaeedh/nearline-chat/releases/tag/v1.7.1) | نوار کناری جمع‌وجور، چیدمان فارسی، دستگاه‌های آفلاین، پوستهٔ Daylight Blue، تاچ‌پد و کاهش کار اضافی. |
