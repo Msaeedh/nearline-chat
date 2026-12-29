@@ -2114,6 +2114,8 @@ int main(int argc, char **argv) {
         QPointer<QQuickItem> nearbyRow;
         QElapsedTimer holdTimer;
         QPointF holdPoint;
+        QString heldPeer;
+        QPointer<QQuickItem> holdGrab;
         const auto holdEvent = [&](bool down) {
             const QPointF global = window->mapToGlobal(holdPoint.toPoint());
             QMouseEvent event(down ? QEvent::MouseButtonPress : QEvent::MouseButtonRelease,
@@ -2178,7 +2180,10 @@ int main(int argc, char **argv) {
                     app.exit(37); return;
                 }
                 if (!capture) {
-                    holdPoint = nearbyRow->mapToScene(QPointF(nearbyRow->width() * 0.55, nearbyRow->height()/2));
+                    heldPeer = peer;
+                    holdGrab = findVisual(findVisual, nearbyRow, QStringLiteral("nearbyReorderGrab_") + heldPeer);
+                    if (!holdGrab || !holdGrab->isVisible()) return;
+                    holdPoint = holdGrab->mapToScene(QPointF(holdGrab->width() * 0.55, holdGrab->height()/2));
                     holdEvent(true);
                     holdTimer.start();
                     step = 22;
@@ -2187,25 +2192,48 @@ int main(int argc, char **argv) {
                 step = 25;
             }
             if (step == 22) {
-                if (holdTimer.elapsed() < 1100) return;
-                holdEvent(false);
-                if (!window->property("selectingHomeChats").toBool() ||
+                // Wait for the real first hold, not a platform-specific timer
+                // guess. The selected toolbar may relayout the list.
+                if (!window->property("selectingHomeChats").toBool() || !nearbyRow ||
                     !nearbyRow->property("chosen").toBool()) {
+                    if (holdTimer.elapsed() < 2500) return;
+                    holdEvent(false);
                     qCritical("Chat layout: first Nearby long press did not enter selected mode");
                     app.exit(37); return;
                 }
-                holdPoint = nearbyRow->mapToScene(QPointF(nearbyRow->width() * 0.55, nearbyRow->height()/2));
+                holdEvent(false);
+                holdTimer.restart();
+                step = 24;
+                return;
+            }
+            if (step == 24) {
+                // A distinct second gesture begins only after the release,
+                // layout polish and selected-row geometry have settled.
+                if (holdTimer.elapsed() < 300) return;
+                nearbyRow = findNearbyRow(heldPeer);
+                holdGrab = nearbyRow ? findVisual(findVisual, nearbyRow, QStringLiteral("nearbyReorderGrab_") + heldPeer) : nullptr;
+                if (!nearbyRow || !holdGrab || !holdGrab->isVisible() ||
+                    !nearbyRow->property("chosen").toBool() || holdGrab->width()<=0 || holdGrab->height()<=0) {
+                    if (holdTimer.elapsed() < 2500) return;
+                    qCritical("Chat layout: selected Nearby row not ready for a second press");
+                    app.exit(37); return;
+                }
+                holdPoint = holdGrab->mapToScene(QPointF(holdGrab->width() * 0.55, holdGrab->height()/2));
                 holdEvent(true);
                 holdTimer.restart();
                 step = 23;
                 return;
             }
             if (step == 23) {
-                if (holdTimer.elapsed() < 1100) return;
                 auto *list = window->findChild<QQuickItem *>(QStringLiteral("peerList"));
-                if (!list || list->property("dragId").toString().isEmpty()) {
+                if (!list || list->property("dragId").toString() != heldPeer) {
+                    if (holdTimer.elapsed() < 2500) return;
+                    qCritical()<<"Chat layout: second Nearby long press did not arm drag; pressed"
+                               <<(holdGrab && holdGrab->property("pressed").toBool())
+                               <<"wasChosen"<<(holdGrab && holdGrab->property("wasChosen").toBool())
+                               <<"didHold"<<(holdGrab && holdGrab->property("didHold").toBool())
+                               <<"scrolling"<<(holdGrab && holdGrab->property("scrolling").toBool());
                     holdEvent(false);
-                    qCritical("Chat layout: second Nearby long press did not arm drag");
                     app.exit(37); return;
                 }
                 holdEvent(false);

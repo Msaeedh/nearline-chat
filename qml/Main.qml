@@ -1904,7 +1904,8 @@ ApplicationWindow {
                                                     property string dragId: ""
                                                     property real dragY: 0
                                                     property var originalOrder: []
-                                                    interactive: !dragId.length
+                                                    // The row owns its pointer grab during reordering. Toggling
+                                                    // Flickable.interactive here can cancel an active grab on Windows.
                                                     onVisibleChanged: if (!visible) cancelReorder()
                                                     moveDisplaced: Transition {
                                                         NumberAnimation { properties: "x,y"; duration: preferences.reduceMotion ? 0 : 140; easing.type: Easing.OutQuad }
@@ -2047,10 +2048,13 @@ ApplicationWindow {
                                                         // before its timer, so own row gestures and forward scrolling.
                                                         MouseArea {
                                                             id: reorderGrab
+                                                            objectName: "nearbyReorderGrab_" + peerRow.nearbyPeerId
                                                             anchors.fill: parent
                                                             z: 1
                                                             acceptedButtons: Qt.LeftButton
                                                             preventStealing: true
+                                                            // One consistent deliberate hold on desktop and handheld.
+                                                            pressAndHoldInterval: 650
                                                             property bool didHold: false
                                                             property bool wasChosen: false
                                                             property bool scrolling: false
