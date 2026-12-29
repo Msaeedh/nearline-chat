@@ -1791,7 +1791,7 @@ ApplicationWindow {
                                         spacing: 5
                                             ColumnLayout {
                                                 Layout.fillWidth: true
-                                                visible: win.ownConversationDevices.length > 0
+                                                visible: !win.selectingHomeChats && win.ownConversationDevices.length > 0
                                                 spacing: 3
                                                 BadgeText { text: qsTr("My Device Chats"); Layout.fillWidth: true }
                                                 ListView {
@@ -1813,6 +1813,7 @@ ApplicationWindow {
                                                 }
                                             }
                                             RowLayout {
+                                                visible: !win.selectingHomeChats
                                                 Layout.fillWidth: true
                                                 spacing: 6
                                                 ColumnLayout {
@@ -1831,7 +1832,7 @@ ApplicationWindow {
                                             }
                                             Item {
                                                 objectName: "nearbyRadarPanel"
-                                                visible: !win.typingOnPhone
+                                                visible: !win.selectingHomeChats && !win.typingOnPhone
                                                 readonly property bool tight: win.height < 630
                                                 readonly property int contacts: win.nearbyOnlineContactCount
                                                 id: nearbyRadarPanel
@@ -1883,7 +1884,7 @@ ApplicationWindow {
 
                                             SmallText {
                                                 objectName: "nearbyVpnNotice"
-                                                visible: lanMesh.vpnDetected
+                                                visible: !win.selectingHomeChats && lanMesh.vpnDetected
                                                 Layout.fillWidth: true
                                                 wrapMode: Text.WordWrap
                                                 text: qsTr("VPN may block Nearby. Turn off the VPN or add Nearline to its bypass list.")
@@ -1904,6 +1905,19 @@ ApplicationWindow {
                                                     property string dragId: ""
                                                     property real dragY: 0
                                                     property var originalOrder: []
+                                                    // Selection actions occupy space above the list. Keep the
+                                                    // selected row reachable even on compact Windows layouts.
+                                                    property string revealSelectedId: ""
+                                                    function revealSelectedRow() {
+                                                        if (!revealSelectedId.length || dragId.length) return
+                                                        for (let i=0; i<nearbyRows.count; ++i) {
+                                                            if (nearbyRows.get(i).nearbyPeerId === revealSelectedId) {
+                                                                positionViewAtIndex(i, ListView.Contain)
+                                                                return
+                                                            }
+                                                        }
+                                                    }
+                                                    onHeightChanged: if (win.selectingHomeChats) Qt.callLater(revealSelectedRow)
                                                     // The row owns its pointer grab during reordering. Toggling
                                                     // Flickable.interactive here can cancel an active grab on Windows.
                                                     onVisibleChanged: if (!visible) cancelReorder()
@@ -2083,6 +2097,8 @@ ApplicationWindow {
                                                                 else {
                                                                     win.selectingHomeChats = true
                                                                     if (!peerRow.chosen) win.chooseHomeChat(peerRow.chatKey)
+                                                                    peopleList.revealSelectedId = peerRow.nearbyPeerId
+                                                                    Qt.callLater(peopleList.revealSelectedRow)
                                                                 }
                                                             }
                                                             onPositionChanged: mouse => {

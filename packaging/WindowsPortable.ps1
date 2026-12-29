@@ -38,6 +38,9 @@ if (-not $SkipRegressionChecks) {
     try {
         $env:PATH = "$(Join-Path $qt 'bin');$sslBin;$testPath"
         $env:QT_FORCE_STDERR_LOGGING = '1'
+        # Fail fast on the real-pointer UI smoke before long identity/network tests.
+        & ctest --test-dir $build -C Release --output-on-failure --no-tests=error -R '^nearline-qml-chat-layout$'
+        if ($LASTEXITCODE) { throw 'Nearby chat gesture regression check failed' }
         # Run every configured Nearline test, including new acceptance tests.
         & ctest --test-dir $build -C Release --output-on-failure --no-tests=error -R '^nearline-'
         if ($LASTEXITCODE) { throw 'One or more Nearline regression checks failed' }

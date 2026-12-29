@@ -2218,8 +2218,25 @@ int main(int argc, char **argv) {
                     qCritical("Chat layout: selected Nearby row not ready for a second press");
                     app.exit(37); return;
                 }
-                holdPoint = holdGrab->mapToScene(QPointF(holdGrab->width() * 0.55, holdGrab->height()/2));
+                // Only a point intersecting the clipped list viewport is
+                // a real user-reachable hit, regardless of platform font metrics.
+                auto *list = window->findChild<QQuickItem *>(QStringLiteral("peerList"));
+                if (!list) { app.exit(37); return; }
+                const QRectF viewport(list->mapToScene(QPointF(0,0)), QSizeF(list->width(),list->height()));
+                const QRectF rowRect(holdGrab->mapToScene(QPointF(0,0)), QSizeF(holdGrab->width(),holdGrab->height()));
+                const QRectF reachable = rowRect.intersected(viewport).intersected(QRectF(0,0,window->width(),window->height()));
+                if (reachable.width() < 12 || reachable.height() < 12) {
+                    if (holdTimer.elapsed() < 2500) return;
+                    qCritical() << "Chat layout: selected row clipped out of viewport" << rowRect << viewport;
+                    app.exit(37); return;
+                }
+                holdPoint = QPointF(reachable.left()+reachable.width()*0.55, reachable.center().y());
                 holdEvent(true);
+                if (!holdGrab->property("pressed").toBool() || !holdGrab->property("wasChosen").toBool()) {
+                    qCritical() << "Chat layout: second pointer press not delivered to selected row"
+                                << holdPoint << rowRect << viewport;
+                    holdEvent(false); app.exit(37); return;
+                }
                 holdTimer.restart();
                 step = 23;
                 return;
