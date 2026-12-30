@@ -121,6 +121,15 @@ assert_source
 tap_action 'Share clipboard'
 wait_log CLIP_FRESH_MATCH
 assert_source
+# Verify URI-backed image copied by a distinct package, as a screenshot would be.
+"${a[@]}" logcat -c
+"${a[@]}" shell am force-stop "$source"
+"${a[@]}" shell am start -W -n "$source/.SourceActivity" --ez image true
+wait_log SOURCE_CLIP_COPIED
+sleep 3
+tap_action 'Share clipboard'
+wait_log CLIP_IMAGE_MATCH
+assert_source
 # Repeat with a sensitive clipboard entry; the action must not read/send it.
 "${a[@]}" logcat -c
 "${a[@]}" shell am force-stop "$source"
@@ -133,4 +142,4 @@ assert_source
 if "${a[@]}" logcat -d -s NearlineActionLab | grep -Fq CLIP_FRESH_MATCH; then
   echo 'Sensitive clipboard was processed' >&2; exit 1
 fi
-echo 'PASS: notification action receiver stayed background, clipboard read required focus, one tap read fresh text and returned to prior app, sensitive data rejected.'
+echo 'PASS: notification action receiver stayed background, clipboard read required focus, one tap read fresh text and image, returned to prior app, sensitive data rejected.'

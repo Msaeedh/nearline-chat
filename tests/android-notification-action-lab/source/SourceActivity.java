@@ -17,7 +17,9 @@ public final class SourceActivity extends Activity {
         super.onWindowFocusChanged(focused);
         if (!focused || copied) return;
         copied = true;
-        ClipData data = ClipData.newPlainText("fixture", "nearline-fresh-fixture-3498");
+        ClipData data = getIntent().getBooleanExtra("image", false)
+            ? ClipData.newUri(getContentResolver(), "synthetic image", android.net.Uri.parse("content://com.nearline.notificationlabsource.image/fixture.png"))
+            : ClipData.newPlainText("fixture", "nearline-fresh-fixture-3498");
         if (getIntent().getBooleanExtra("sensitive", false)) {
             PersistableBundle extras = new PersistableBundle();
             extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
